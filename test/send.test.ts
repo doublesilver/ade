@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { box, clean, send, type Door } from '../src/send.ts';
+import { prompt } from '../src/prompt.ts';
+import { clean, send, type Door } from '../src/send.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, terms, wait, row } = r;
@@ -11,17 +12,19 @@ after(() => r.close());
 /** 그 세션이 받은 말들 */
 const said = (term: string) => readFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), 'utf8').split('\n').filter((l) => l.includes('"type":"user"')).map((l) => JSON.parse(l).message.content as string);
 const answer = (term: string, text: string) => hub.answer({ term, sid: row(term)!.sid, ids: [], text });
-const draft = async (term: string) => box(await terms.text(term, 60, true));
-const typed = async (term: string, d: string, want: string) => { await terms.type(term, d); await wait(async () => (await draft(term))?.draft === want, `입력 칸이 「${want}」`); };
+const draft = async (term: string) => prompt(await terms.text(term, 60, true));
+const typed = async (term: string, d: string, want: string) => { await terms.type(term, d); await wait(async () => (await draft(term)).draft === want, `입력 칸이 「${want}」`); };
 
 test('입력 칸을 화면에서 알아본다: 세션 이름이 적힌 줄금, 여러 줄, 아래 붙는 상태줄', () => {
   const rule = '─'.repeat(40), named = `${'─'.repeat(28)} 크롤러 손보기 ─`;
-  assert.deepEqual(box(`답\n\n${rule}\n❯\n${rule}\n  ⏵⏵ auto mode on`), { draft: '', stashed: false });
-  assert.deepEqual(box(`본문 ${rule}\n   ◐ medium · /effort · draft stashed\n${named}\n❯ 첫 줄\n  둘째 줄\n${rule}\n  [Opus] 12%\n  ◯ ade-build  ▰▰▱▱  1/2`), { draft: '첫 줄\n  둘째 줄', stashed: true });
-  assert.equal(box(`${rule}\n  Showing detailed transcript · ctrl+o to toggle`), null, '기록 보기');
-  assert.equal(box(`${rule}\n! ls\n${rule}`), null, '셸 명령 칸');
-  assert.equal(box('sh-3.2$ '), null);
-  assert.equal(box(''), null);
+  const box = (s: string) => { const { draft, stashed, shell } = prompt(s); return [draft, stashed, shell]; };
+  assert.deepEqual(box(`답\n\n${rule}\n❯\n${rule}\n  ⏵⏵ auto mode on`), ['', false, false]);
+  assert.deepEqual(box(`본문 ${rule}\n   ◐ medium · /effort · draft stashed\n${named}\n❯ 첫 줄\n  둘째 줄\n${rule}\n  [Opus] 12%\n  ◯ ade-build  ▰▰▱▱  1/2`), ['첫 줄\n  둘째 줄', true, false]);
+  assert.deepEqual(box(`${rule}\n! ls\n${rule}`), ['! ls', false, true], '셸 명령 칸');
+  for (const s of [`${rule}\n  Showing detailed transcript · ctrl+o to toggle`, 'sh-3.2$ ', '']) assert.equal(prompt(s).draft, null, s);
+  // 창이 뜬 채 글이 남은 화면. 선택지의 ❯ 는 입력 칸이 아니다
+  const ask = ` Do you want to proceed?\n ❯ 1. Yes\n   2. No\n`;
+  assert.deepEqual([prompt(`${rule}\n${ask}\n tab to amend`).draft, prompt(`${ask}\n  Send or clear your message to answer · ctrl+s to stash\n     ctrl+g to edit in Vim\n${rule}\n❯ 남은 글\n${rule}\n  ⏸ manual`).blocked], [null, true]);
 });
 
 test('쓰다 만 글은 치워 두었다가 되돌려 놓고, 보낸 말에 섞이지 않는다', async () => {
@@ -29,7 +32,7 @@ test('쓰다 만 글은 치워 두었다가 되돌려 놓고, 보낸 말에 섞�
   await typed(t, '쓰던 글', '쓰던 글');
   assert.equal((await answer(t, '첫 답')).how, 'sent');
   assert.deepEqual(said(t), ['첫 답']);
-  await wait(async () => (await draft(t))?.draft === '쓰던 글', '쓰던 글이 돌아옴');
+  await wait(async () => (await draft(t)).draft === '쓰던 글', '쓰던 글이 돌아옴');
 });
 
 test('은석님이 이미 치워 두신 글이 있어도 섞이거나 사라지지 않는다', async () => {
@@ -38,14 +41,14 @@ test('은석님이 이미 치워 두신 글이 있어도 섞이거나 사라지�
   await typed(t, '\x13', '');
   assert.equal((await answer(t, '답만 나간다')).how, 'sent');
   assert.deepEqual(said(t), ['답만 나간다'], '치워 둔 글이 답 앞에 붙지 않는다');
-  await wait(async () => (await draft(t))?.draft === '아끼는 초안', '초안이 돌아옴');
+  await wait(async () => (await draft(t)).draft === '아끼는 초안', '초안이 돌아옴');
   // 치우는 자리가 찼는데 새 글까지 쓰시는 중이면 건드리지 않는다
   await typed(t, '\x13', '');
   await typed(t, '새 글', '새 글');
   const no = await answer(t, '이건 못 나간다');
   assert.equal(no.how, 'refused');
   assert.match(no.why, /둘 중 하나를/);
-  assert.deepEqual([said(t).length, (await draft(t))?.draft, (await draft(t))?.stashed], [1, '새 글', true]);
+  assert.deepEqual([said(t).length, (await draft(t)).draft, (await draft(t)).stashed], [1, '새 글', true]);
 });
 
 test('입력 칸이 안 보이는 화면에는 아무것도 치지 않는다', async () => {

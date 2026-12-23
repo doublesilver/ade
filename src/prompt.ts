@@ -1,0 +1,43 @@
+// Claude 의 입력 칸을 화면에서 읽는다. Claude 의 화면 모양(2.1.357 에서 잰 것)에 기대는 곳은 여기뿐이다.
+
+/** 화면은 좁으면 글을 접으므로 빈칸을 모두 빼고 견준다 */
+export const squeeze = (s: string): string => s.replace(/\s+/g, '');
+
+export type Prompt = {
+  /** 쓰다 만 글. 입력 칸이 안 보이면(기록 보기, 고르는 창 …) null */
+  draft: string | null;
+  /** 셸 명령 칸(!)이다. 여기에 넣은 글은 명령으로 실행된다 */
+  shell: boolean;
+  /** Ctrl+S 로 치워 둔 글이 있다. 자리는 하나뿐이라 또 치우면 먼저 것이 사라진다 */
+  stashed: boolean;
+  /** 창이 떴는데 입력 칸에 글이 남아 있어 창에 답을 못 하는 상태 */
+  blocked: boolean;
+  /** 입력 칸 밖의 화면(빈칸을 뺀 것) */
+  rest: string;
+};
+
+/** 입력 칸은 화면 맨 아래 두 줄금 사이에 있고, 위 줄금에는 세션 이름이 적히기도 한다 */
+function find(screen: string): { ls: string[]; from: number; to: number } | null {
+  const ls = screen.split('\n'), to = ls.findLastIndex((l) => /^─{10,}$/.test(l.trim())), from = ls.slice(0, Math.max(to, 0)).findLastIndex((l) => /^─{3}.*─$/.test(l.trim()));
+  return from >= 0 && /^[❯!]/.test(ls[from + 1]) ? { ls, from, to } : null;
+}
+
+/** solid 는 흐린 글자를 뺀 화면이다. 자리 표시와 추천 글은 흐리므로, 여기에 남은 것만 진짜로 쓴 글이다. plain 은 보이는 그대로 */
+export function prompt(solid: string, plain = solid): Prompt {
+  const s = find(solid), p = find(plain), text = s && s.ls.slice(s.from + 1, s.to).join('\n').trim();
+  return {
+    draft: text?.startsWith('❯') ? text.slice(1).trim() : text, shell: !!text?.startsWith('!'),
+    stashed: !!p?.ls[p.from - 1]?.includes('draft stashed'),
+    blocked: !!p && squeeze(p.ls.slice(Math.max(0, p.from - 4), p.from).join('')).includes('Sendorclearyourmessage'),
+    rest: squeeze(p ? [...p.ls.slice(0, p.from), ...p.ls.slice(p.to + 1)].join('') : plain),
+  };
+}
+
+const lines = new Map<string, Promise<unknown>>();
+/** 한 터미널에 기계가 글을 넣는 일은 한 번에 하나씩만 한다. 답과 우편 알림이 함께 들어가면 글이 섞인다 */
+export function inTurn<T>(term: string, f: () => Promise<T>): Promise<T> {
+  const next = (lines.get(term) ?? Promise.resolve()).then(f, f);
+  lines.set(term, next);
+  void next.finally(() => { if (lines.get(term) === next) lines.delete(term); }).catch(() => {});
+  return next;
+}

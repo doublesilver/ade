@@ -333,7 +333,7 @@ export class Hub {
       const i = this.#infos.get(r.term);
       return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: this.#liveOf(r.term)?.sid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
     }),
-    text: (id, lines) => this.terms.text(id, lines),
+    text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
     hold: async (id) => {
       const l = (await live(this.#shells())).find((x) => x.term === id);

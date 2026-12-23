@@ -1,0 +1,111 @@
+#!/bin/sh
+':' //; for n in "$ADE_NODE" /opt/homebrew/bin/node /usr/local/bin/node; do [ -x "$n" ] && exec "$n" "$0" "$@"; done
+':' //; command -v node >/dev/null 2>&1 && exec node "$0" "$@"
+':' //; echo 'orca: Node 를 찾지 못했습니다. ADE_NODE 에 node 경로를 적어 주십시오.' >&2; exit 127
+// 대역 orca. 새 앱이 맡는 명령은 서버(cli.sock)에 넘기고, 나머지는 정품 오르카에 그대로 넘긴다.
+// launchd·cron 처럼 PATH 가 비어 있어도 돌아야 해서 위 세 줄이 node 를 직접 찾는다.
+const fs = process.getBuiltinModule('node:fs');
+const os = process.getBuiltinModule('node:os');
+const path = process.getBuiltinModule('node:path');
+const http = process.getBuiltinModule('node:http');
+const { spawn } = process.getBuiltinModule('node:child_process');
+
+const argv = process.argv.slice(2);
+const env = process.env;
+const REAL = env.ADE_REAL_ORCA || '/Applications/Orca.app/Contents/Resources/bin/orca';
+const SOCK = env.ADE_SOCK || path.join(env.GYEOLJAE_STATE || path.join(os.homedir(), '.local', 'state', 'gyeoljae'), 'cli.sock');
+const [group, sub] = argv;
+const name = [group, sub].filter(Boolean).join(' ');
+const has = (flag) => argv.some((a) => a === flag || a.startsWith(`${flag}=`));
+const ours = (group === 'orchestration' && ['check', 'send', 'reply', 'inbox'].includes(sub))
+  || (group === 'terminal' && ['list', 'read', 'send'].includes(sub))
+  || (group === 'skills' && sub === 'get' && argv[2] === 'orchestration');
+
+// `| head` 로 받는 쪽이 먼저 닫아도 조용히 끝낸다
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
+
+function fail(code, message) {
+  if (has('--json')) process.stdout.write(`${JSON.stringify({ ok: false, error: { code, message } })}\n`);
+  process.stderr.write(`error: ${code}: ${message}\n`);
+  process.exitCode = 1;
+}
+
+function pass() {
+  // 새 앱 세션에서 대상을 안 적고 넘기면 정품은 화면에 떠 있는 남의 터미널을 골라, 그 편지를 가져가거나 닫는다
+  const guess = env.ADE_SOCK && !has('--help') && (
+    (group === 'orchestration' && sub && !sub.startsWith('-') && !['worker-list', 'worker-show', 'worker-read', 'task-list', 'gate-list'].includes(sub) && !has('--from') && !has('--terminal'))
+    || (group === 'terminal' && ['close', 'show', 'wait', 'switch', 'focus', 'rename', 'split', 'clear'].includes(sub) && !has('--terminal')));
+  if (guess) return fail('not_supported', `'${name}' 은 새 앱 터미널에서는 아직 안 됩니다. 정품 오르카의 터미널을 대상으로 하려면 --from 이나 --terminal 을 적으십시오.`);
+  if (!fs.existsSync(REAL)) return fail('not_supported', `정품 오르카가 없어 '${name}' 은 할 수 없습니다. 새 앱이 맡는 명령은 orchestration check·send·reply·inbox, terminal list·read·send 입니다.`);
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('ORCA_')));
+  clean.PATH = [clean.PATH, '/usr/bin:/bin'].filter(Boolean).join(':');
+  const child = spawn(REAL, argv, { stdio: 'inherit', env: clean });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+  child.on('error', (e) => fail('runtime_unavailable', `정품 오르카를 실행하지 못했습니다: ${e.message}`));
+  child.on('exit', (code, sig) => { process.exit(code ?? 128 + os.constants.signals[sig]); });
+}
+
+/** 한 번 묻는다. code 가 null 이면 답이 끝나기 전에 끊긴 것이다 */
+const post = (body) => new Promise((done) => {
+  const r = { code: null, pass: false, printed: false, refused: false };
+  const req = http.request({ socketPath: SOCK, method: 'POST', path: '/cli', agent: false }, (res) => {
+    let rest = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk) => {
+      const parts = (rest + chunk).split('\n');
+      rest = parts.pop();
+      for (const line of parts) {
+        const m = JSON.parse(line);
+        if (m.out !== undefined) { r.printed = true; process.stdout.write(m.out); }
+        if (m.err !== undefined) process.stderr.write(m.err);
+        if (m.code !== undefined) r.code = m.code;
+        if (m.pass) r.pass = true;
+      }
+    });
+    res.on('error', () => {});
+    res.on('close', () => done(r));
+  });
+  req.on('error', (e) => { r.refused = e.code === 'ECONNREFUSED' || e.code === 'ENOENT'; done(r); });
+  req.end(JSON.stringify(body));
+});
+
+const down = () => fail('runtime_unavailable', `새 앱 서버가 꺼져 있습니다(${SOCK}). 앱을 켠 뒤 다시 실행하십시오.`);
+
+async function main() {
+  const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null };
+  if (!ours) {
+    if (!argv.some((a) => /^(--[a-z-]+=)?term_[\w-]+$/.test(a))) return pass();
+    const r = await post(body);
+    if (r.pass || r.refused) return pass();
+    process.exitCode = r.code ?? 1;
+    return;
+  }
+  const i = argv.findIndex((a) => a === '--body-file' || a.startsWith('--body-file='));
+  if (i >= 0) {
+    const file = argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : argv[i + 1];
+    if (file !== undefined) {
+      try { body.stdin = fs.readFileSync(file === '-' ? 0 : path.resolve(file), 'utf8'); } catch (e) { return fail('invalid_argument', `본문 파일을 읽지 못했습니다: ${e.message}`); }
+    }
+  }
+  const waiting = name === 'orchestration check' && has('--wait');
+  const at = argv.findLastIndex((a) => a === '--timeout-ms' || a.startsWith('--timeout-ms='));
+  const asked = at < 0 ? 120000 : Number(argv[at].includes('=') ? argv[at].split('=')[1] : argv[at + 1]);
+  const deadline = Date.now() + asked;
+  let attached = false;
+  for (;;) {
+    const r = await post(body);
+    if (r.code !== null) { process.exitCode = r.code; return; }
+    if (r.refused && !attached) return down();
+    if (!r.refused) attached = true;
+    // 답의 일부를 이미 찍었으면 다시 묻지 않는다
+    if (r.printed) return;
+    if (!waiting) return fail('runtime_unavailable', '새 앱 서버와 도중에 끊겼습니다. 처리됐는지 모르니 inbox 로 확인한 뒤 다시 하십시오.');
+    // 서버가 다시 켜지는 중이면 남은 시간만큼 이어서 기다린다
+    const left = deadline - Date.now();
+    if (left <= 0) return down();
+    await new Promise((ok) => setTimeout(ok, Math.min(500, left)));
+    body.argv = [...argv, '--timeout-ms', String(Math.max(1, deadline - Date.now()))];
+  }
+}
+main();

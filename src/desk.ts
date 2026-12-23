@@ -17,8 +17,8 @@ export type DeskTerm = {
 export type Desk = {
   /** 끝나지 않은 터미널 전부 */
   list(): Promise<DeskTerm[]>;
-  /** 화면 아래쪽 lines 줄 */
-  text(id: string, lines: number): Promise<string>;
+  /** 화면 아래쪽 lines 줄. solid 면 흐린 글자를 빈칸으로 바꾼 것 */
+  text(id: string, lines: number, solid?: boolean): Promise<string>;
   /** 받은 글자를 그대로 넣는다. 줄바꿈도 붙여넣기 표시도 더하지 않는다 */
   type(id: string, d: string): Promise<void>;
   /** 지금 이 터미널에 기계가 글을 넣으면 안 되는 까닭(확인창이 떠 있음, 쓰다 만 글이 있음, Claude 가 아님 …). 넣어도 되면 '' */
