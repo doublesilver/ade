@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { board, type Board, type Card } from './cards.ts';
 import type { Desk, DeskTerm } from './desk.ts';
 import type { Info } from './host.ts';
+import { branchOf } from './git.ts';
 import { command, spec, typeWhenReady } from './launch.ts';
 import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { send, type Sent } from './send.ts';
-import { toSession, transcriptOf } from './sources.ts';
+import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
 import type { Terms } from './terms.ts';
@@ -32,7 +33,12 @@ export type Row = {
   fresh: boolean;
   sid: string;
 };
-export type View = { tabs: readonly Tab[]; rows: Row[]; closed: { term: string; name: string; folder: string; at: number }[]; error: string };
+export type View = {
+  tabs: readonly Tab[]; rows: Row[]; error: string;
+  /** 폴더마다 지금 보고 있는 브랜치. 저장소가 아니면 없다 */
+  branches: Record<string, string>;
+  closed: { term: string; name: string; folder: string; at: number }[];
+};
 export type Push = { ev: 'view'; view: View } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
 export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[] };
@@ -62,7 +68,7 @@ export class Hub {
   /** 화면마다 지금 보고 계신 터미널 */
   readonly looking = new Map<object, { terms: string[]; front: boolean }>();
   on: (p: Push) => void = () => {};
-  view: View = { tabs: [], rows: [], closed: [], error: '' };
+  view: View = { tabs: [], rows: [], closed: [], branches: {}, error: '' };
   board: Board = { cards: [], error: '' };
   #infos = new Map<string, Info>();
   #lives: Live[] = [];
@@ -71,6 +77,8 @@ export class Hub {
   #boot = new Map<string, number>();
   /** 여는 중이라 아직 배치에 적히지 않은 터미널 */
   #opening = new Set<string>();
+  /** 다른 앱(오르카)에서 돌다가 사라진 세션. 계정을 바꾸느라 잠깐 꺼진 것인지 보고 나서 「닫은 세션」에 올린다 */
+  #left = new Map<string, { l: Live; at: number; title: string }>();
   #told: Set<string> | null = null;
   #sent = { view: '', board: '', badge: -1 };
   #run: Promise<void> | null = null;
@@ -110,7 +118,11 @@ export class Hub {
       const infos = await this.terms.list();
       this.#infos = new Map(infos.map((i) => [i.id, i]));
       const lives = await live(this.#shells());
-      for (const old of this.#lives) if (old.term && !lives.some((l) => l.term === old.term)) this.#boot.set(old.term, now);
+      for (const old of this.#lives) {
+        if (old.term) { if (!lives.some((l) => l.term === old.term)) this.#boot.set(old.term, now); continue; }
+        const card = this.board.cards.find((c) => c.sid === old.sid);
+        if (!lives.some((l) => l.pid === old.pid)) this.#left.set(old.sid, { l: old, at: now, title: card?.by === 'model' ? card.title : '' });
+      }
       this.#lives = lives;
       const cards = await board(await Promise.all(lives.map(toSession)), now);
       for (const i of infos) {
@@ -120,6 +132,7 @@ export class Hub {
         if (i.exit === 0 && this.tabs.terms[i.id]) { this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
       }
       const rows = await Promise.all(Object.keys(this.tabs.terms).map((t) => this.#row(t, cards, now)));
+      await this.#adopt(now);
       this.board = { cards: [...cards, ...rows.flatMap((r) => this.#gate(r))], error: '' };
       this.#show(rows, '');
     } catch (e) {
@@ -159,6 +172,19 @@ export class Hub {
       state, asks: items.length, line, since, fresh: state === 'idle' && since > m.seen, sid: m.sid,
     };
   }
+  /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
+  async #adopt(now: number): Promise<void> {
+    for (const [sid, { l, at, title }] of this.#left) {
+      if (now - at < sys.leftFor) continue;
+      this.#left.delete(sid);
+      const path = await transcriptOf(sid), first = await this.#first(sid);
+      // 말을 나눈 적 없는 세션은 이을 것이 없다
+      if (!path || !(await digest(path)).human) continue;
+      // 계정을 바꾸면 같은 대화가 새 번호로 이어진다. 닫으신 것이 아니다
+      if (first && (await Promise.all(this.#lives.map((x) => this.#first(x.sid)))).includes(first)) continue;
+      this.tabs.remember({ term: `other_${sid}`, sid, folder: l.cwd, name: '', title: title || first || plainName(l.name), born: at, seen: at, at });
+    }
+  }
   #first = async (sid: string) => { const p = await transcriptOf(sid); return p ? mask((await digest(p)).first) : ''; };
   /** 칸에 적어 둔 대화 번호·이름·폴더를 지금 도는 것에 맞춘다 */
   async #follow(term: string, m: Meta, l: Live, card: Card | undefined): Promise<void> {
@@ -184,7 +210,11 @@ export class Hub {
   #watched = (term: string) => [...this.looking.values()].some((v) => v.front && v.terms.includes(term));
 
   #show(rows: Row[], error: string): void {
-    this.view = { tabs: this.tabs.tabs, rows, closed: this.tabs.closed.map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })), error };
+    this.view = {
+      tabs: this.tabs.tabs, rows, error,
+      branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
+      closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
+    };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board);
     if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view }); }
     if (b !== this.#sent.board) { this.#sent.board = b; this.on({ ev: 'board', board: this.board }); }
@@ -249,9 +279,9 @@ export class Hub {
     void this.refresh();
     return null;
   }
-  /** 닫은 세션을 되살린다. 고르지 않으면 가장 나중에 닫은 것 */
+  /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것 */
   async reopen(term = ''): Promise<string | null> {
-    const c: Closed | undefined = term ? this.tabs.closed.find((x) => x.term === term) : this.tabs.closed[0];
+    const c: Closed | undefined = this.tabs.closed.find((x) => (term ? x.term === term : !x.term.startsWith('other_')));
     if (!c) return null;
     const id = await this.open({ folder: c.folder, claude: true, sid: c.sid });
     this.tabs.set(id, { name: c.name, title: c.title, sid: c.sid });
@@ -301,7 +331,7 @@ export class Hub {
   readonly desk: Desk = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: '', tab: r.tab, sid: this.#liveOf(r.term)?.sid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: this.#liveOf(r.term)?.sid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
     }),
     text: (id, lines) => this.terms.text(id, lines),
     type: (id, d) => this.terms.type(id, d),

@@ -17,6 +17,7 @@ export type Meta = {
   /** 마지막으로 이 터미널을 보신 때 */
   seen: number;
 };
+/** term 이 「other_」로 시작하면 다른 앱(오르카)에서 닫으신 세션이다 */
 export type Closed = Meta & { term: string; at: number };
 type Saved = { tabs: Tab[]; terms: Record<string, Meta>; closed: Closed[] };
 
@@ -35,7 +36,10 @@ export class Tabs {
   get tabs(): readonly Tab[] { return this.#s.tabs; }
   get closed(): readonly Closed[] { return this.#s.closed; }
   get terms(): Readonly<Record<string, Meta>> { return this.#s.terms; }
-  #save(): void { writeState('tabs.json', this.#s); }
+  #save(): void {
+    this.#s.closed = this.#s.closed.filter((c) => c.at > Date.now() - KEEP);
+    writeState('tabs.json', this.#s);
+  }
 
   tabOf(term: string): Tab | undefined { return this.#s.tabs.find((t) => termsIn(t.layout).includes(term)); }
   /** near 를 주면 그 칸을 나눠 옆이나 아래에 놓고, 아니면 새 탭으로 연다 */
@@ -73,9 +77,12 @@ export class Tabs {
       if (rest) tab.layout = rest; else this.#s.tabs = this.#s.tabs.filter((t) => t !== tab);
     }
     // 빈 셸은 되살릴 것이 없다
-    if (meta?.sid) this.#s.closed.unshift({ ...meta, term, at: now });
-    this.#s.closed = this.#s.closed.filter((c) => c.at > now - KEEP);
     delete this.#s.terms[term];
+    if (meta?.sid) this.remember({ ...meta, term, at: now }); else this.#save();
+  }
+  /** 닫은 것으로 적어 둔다 */
+  remember(c: Closed): void {
+    this.#s.closed = [c, ...this.#s.closed.filter((x) => x.term !== c.term)].sort((a, b) => b.at - a.at);
     this.#save();
   }
   /** 닫은 것 하나를 꺼낸다. 고르지 않으면 가장 나중에 닫은 것 */

@@ -15,7 +15,7 @@ const store = {
   set: (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v)),
 };
 
-let view: View = { tabs: [], rows: [], closed: [], error: '' };
+let view: View = { tabs: [], rows: [], closed: [], branches: {}, error: '' };
 let cards = new Map<string, Card>(), order: string[] = [], boardError = '', ready = false;
 /** 지금 보는 탭. '' 이면 결재함 */
 let tab = store.get('tab', '');
@@ -122,14 +122,14 @@ function grabFolder(e: PointerEvent, at: number): void {
 function side(): void {
   const box = $('sessions'), top = box.scrollTop, now = tab ? panes.focus : '';
   const all = [...groups()], short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
-  box.replaceChildren(...all.map(([folder, rows], at) => el('section', {},
-    el('h2', { onpointerdown: (e: PointerEvent) => grabFolder(e, at) }, el('span', { title: folder }, twin(folder) ? folder.split('/').slice(-2).join('/') : short(folder)), el('button', { type: 'button', class: 'plus', title: `${folder} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', folder) }, '+')),
+  box.replaceChildren(...all.map(([folder, rows], at) => { const branch = view.branches[folder]; return el('section', {},
+    el('h2', { onpointerdown: (e: PointerEvent) => grabFolder(e, at) }, el('span', { title: folder }, twin(folder) ? folder.split('/').slice(-2).join('/') : short(folder)), branch && !/^(main|master)$/.test(branch) ? el('small', { title: `브랜치 ${branch}` }, branch) : null, el('button', { type: 'button', class: 'plus', title: `${folder} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', folder) }, '+')),
     ...rows.map((r) => {
       const [cls, word] = r.asks ? ['wants', '답을 기다림'] : MARK[r.state], mates = view.rows.filter((x) => x.tab === r.tab).length > 1;
       return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-term': r.term, 'data-tab': r.tab, 'aria-current': String(r.term === now), onclick: () => goTerm(r.term), ondblclick: () => rename(r.term), onpointerdown: (e: PointerEvent) => grab(e, r.tab) },
         el('i', { title: word, 'aria-label': word }), el('b', {}, r.name), r.asks ? el('em', {}, String(r.asks)) : null,
         el('small', {}, r.line || (r.state === 'shell' ? '빈 셸' : word)), r.state === 'shell' ? null : el('time', {}, ago(r.since)));
-    }))));
+    })); }));
   box.scrollTop = top;
   const n = board().filter(mine).length;
   $('inbox-count').textContent = n ? String(n) : '';
@@ -147,7 +147,7 @@ function head(): void {
   const r = here(), c = r && cardOf(r.term);
   $('head').replaceChildren(...(r ? [
     el('button', { type: 'button', class: 'name', title: '이름 바꾸기 (⌘R)', onclick: () => rename(r.term) }, r.name),
-    el('span', { class: 'where', title: r.folder }, r.folder.replace(/^\/Users\/[^/]+/, '~')), el('span', { class: 'line' }, r.asks ? '' : r.line),
+    el('span', { class: 'where', title: r.folder }, [r.folder, view.branches[r.folder]].filter(Boolean).join(' · ')), el('span', { class: 'line' }, r.asks ? '' : r.line),
     c ? el('button', { type: 'button', class: r.asks ? 'asks' : '', 'aria-expanded': String(drawer), onclick: () => openDrawer(!drawer) }, r.asks ? `물음 ${r.asks} · ${r.line}` : '보고 보기', el('kbd', {}, '⌘J')) : null,
   ].filter((x): x is HTMLButtonElement | HTMLSpanElement => !!x) : []));
 }
@@ -234,7 +234,7 @@ async function palette(only: 'all' | 'folder' | 'closed'): Promise<void> {
   const d = dialog(only === 'folder' ? '새 터미널' : only === 'closed' ? '닫은 세션' : '찾아가기', input, list);
   d.classList.add('palette');
   const sessions: Choice[] = only !== 'all' ? [] : view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}`, act: () => goTerm(r.term) }));
-  const closed: Choice[] = only === 'folder' ? [] : view.closed.map((c) => ({ text: c.name, sub: `${before(c.at)}에 닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void ask<{ term: string }>('reopen', { term: c.term }).then((r) => come(r?.term)) }));
+  const closed: Choice[] = only === 'folder' ? [] : view.closed.map((c) => ({ text: c.name, sub: `${before(c.at)}에 ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void ask<{ term: string }>('reopen', { term: c.term }).then((r) => come(r?.term)) }));
   let folders: Choice[] = [], at = 0, shown: Choice[] = [];
   const draw = () => {
     const words = input.value.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);

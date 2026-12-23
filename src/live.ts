@@ -19,6 +19,8 @@ type Entry = { pid: number; sessionId: string; cwd: string; name?: string; statu
 /** 밖에 기대는 것. 시험에서 바꿔 끼운다 */
 export const sys = {
   home: homedir(),
+  /** 다른 앱의 세션이 사라지고 이만큼 지나도 돌아오지 않으면 닫으신 것으로 본다(ms) */
+  leftFor: 60_000,
   alive: (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } },
   run: (cmd: string, args: string[]) => new Promise<string>((ok, no) => {
     execFile(cmd, args, { timeout: 15_000, maxBuffer: 32 * 1024 * 1024 }, (e, out) => (e && !out ? no(new Error(`${cmd} ${args[0]} 실행 실패`)) : ok(out)));
