@@ -29,6 +29,21 @@ const talked = async (text: string) => { const t = await r.claude(); await say(t
 const quit = async (t: string, sid: string) => { hub.keyed.set(t, Date.now()); await terms.type(t, '/quit'); await sleep(80); await terms.type(t, '\r'); await wait(() => !count(sid), '나감'); };
 const host = async () => (await sys.run('/usr/sbin/lsof', ['-t', join(r.home, 'state', readdirSync(join(r.home, 'state')).find((f) => /^host-.*sock$/.test(f))!)])).split('\n').map(Number).find((p) => p && p !== process.pid)!;
 
+test('Claude 가 뜨기 전에 막아선 창은 결재함에 올라오고, 그 글이 화면에 남아도 끝나면 내려간다', async () => {
+  // 앞의 글은 진짜 2.1.357 이 띄우는 창의 제목이다
+  for (const [title, line] of [['Trust this folder?', /믿을지/], ['This conversation belongs to another account', /다른 계정/], ['Resume full session as-is', /요약해서/]] as const) {
+    const t = await hub.open({ folder: r.home, claude: false });
+    await wait(() => row(t)?.state === 'shell', '셸');
+    await terms.type(t, `echo '${title}'; cat\r`);
+    await wait(() => row(t)?.state === 'window' && card(t), title);
+    assert.deepEqual([card(t)!.lane, row(t)!.name], ['손이 필요한 것', '새 세션']);
+    assert.match(row(t)!.line, line);
+    await terms.type(t, '\x04');
+    await wait(() => row(t)?.state === 'shell' && !card(t), `${title} 끝남`);
+    await hub.close(t, true);
+  }
+});
+
 test('목록을 읽는 사이에 연 터미널은 끊긴 것으로 보이지 않는다', async () => {
   const { list, open } = terms, on = hub.on, seen: string[] = [];
   hub.on = (p) => { if (p.ev === 'view') seen.push(...p.view.rows.map((x) => x.state)); else on(p); };

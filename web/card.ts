@@ -57,7 +57,8 @@ export class CardView {
       if (!e.repeat) go();
     });
     this.el.addEventListener('input', () => { this.#strange = 0; });
-    this.el.addEventListener('pointerdown', () => { if (Date.now() - this.#strange > 1000) this.#strange = 0; });
+    // 자판으로 고르시면 click 만 온다
+    for (const ev of ['pointerdown', 'click']) this.el.addEventListener(ev, () => { if (Date.now() - this.#strange > 1000) this.#strange = 0; });
   }
   /** 답을 보내면 다음 카드로 넘어온다. 한 번 더 누르신 ⌘⏎ 나 두 번 누르신 단추가 거기 쓰다 두신 글을 보내면 안 된다 */
   #sure(): boolean {

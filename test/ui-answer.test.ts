@@ -124,6 +124,24 @@ test('⌘⏎ 를 누른 채 두시거나 한 번 더 누르셔도 다음 카드�
   await wait(() => got(next).at(-1) === '아직 쓰는 중', '한 번 더 누르시면 감');
 });
 
+test('스스로 넘어온 카드에서 자판으로 고르셔도 ⌘⏎ 한 번에 나간다', async () => {
+  const two = [await asks(), await asks()];
+  await go();
+  const [first, next] = (await keys()).filter((k) => two.includes(k));
+  await write(first, '첫 답');
+  await send();
+  await wait(() => got(first).at(-1) === '첫 답', '첫 답이 감');
+  await wait(async () => (await p.picked()) === next, '다음 카드로 넘어옴');
+  await sleep(1100); // 넘어오자마자 고르신 것은 앞 카드를 보고 누르신 것일 수 있어 한 번 더 여쭌다
+  await c.js(`document.querySelector('.card .picks button').focus()`);
+  const space = { code: 'Space', key: ' ', windowsVirtualKeyCode: 32 };
+  await c.cmd('Input.dispatchKeyEvent', { type: 'keyDown', ...space, text: ' ' });
+  await c.cmd('Input.dispatchKeyEvent', { type: 'keyUp', ...space });
+  await c.until(`${answer}.includes('→ 진행')`);
+  await send();
+  await wait(() => got(next).at(-1)!.includes('→ 진행'), '한 번에 감', 4000);
+});
+
 test('고친 줄 위에서 다른 단추를 누르셔도 서로 어긋나는 답 두 줄이 되지 않는다', async () => {
   const x = await asks(), pick = (n: number) => c.js(`document.querySelectorAll('.card .picks')[${n}].querySelector('button').click()`);
   await go();

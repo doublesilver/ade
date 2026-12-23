@@ -265,7 +265,7 @@ export class Hub {
     if (since > m.seen && this.#watched(term)) this.tabs.set(term, { seen: now });
     const first = l && !m.name && !m.title ? await this.#first(l.sid) : '';
     return {
-      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid ? '새 세션' : '셸'), named: !!m.name,
+      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
       state, asks: items.length, line, since, fresh: state === 'idle' && since > m.seen, sid: m.sid,
     };
   }

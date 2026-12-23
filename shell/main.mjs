@@ -1,6 +1,6 @@
 // 맥 앱 껍데기: 창 하나, 메뉴, 알림, Dock 숫자. 판단은 서버가 하고 여기는 몇 달에 한 번 바뀐다.
 import { app, BrowserWindow, Menu, Notification, ipcMain, net, screen, session, shell, systemPreferences } from 'electron'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -271,7 +271,10 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => openWindow())
   app.on('activate', () => openWindow())
-  app.on('before-quit', () => { quitting = true })
+  // 쓰시던 답은 화면의 저장소에 있다. 아래에서 강제로 끝내기 전에 파일로 옮겨 둔다
+  app.on('before-quit', () => { quitting = true; session.defaultSession.flushStorageData() })
+  // 창이 사라진 뒤에도 크로미움이 뒤쪽 저장을 기다리며 30초 넘게 남은 적이 있다. 남아 있는 동안은 앱을 다시 켜실 수 없다
+  app.on('quit', () => { spawn('/bin/sh', ['-c', `sleep 3; kill -9 ${process.pid}`], { detached: true, stdio: 'ignore' }).unref() })
   app.on('window-all-closed', () => {})
   ipcMain.on('ade:hide', () => win?.close()) // 전체 화면에서 빠져나오는 일까지 닫기와 똑같이 한다
   ipcMain.on('ade:open', (_e, url) => openOutside(url))

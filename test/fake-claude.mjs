@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
-let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, status = 'idle', history = false, queue = [];
+let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [];
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', procStart: String(process.pid) })); };
@@ -29,7 +29,10 @@ function submit(t) {
   if (status === 'busy') { line({ type: 'queue-operation', operation: 'enqueue', content: t }); queue.push(t); return; }
   // 닫혀도 잠깐 더 살아 있는 Claude
   if (t.includes('늦게 꺼')) process.on('SIGHUP', () => setTimeout(() => process.exit(0), 1200));
-  line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: t } });
+  // 여러 줄을 붙여 넣으면 진짜는 그 부분을 꼬리표로 감싸 적는다
+  const long = pasted.split('\n').length > 3 || pasted.length > 800 ? pasted : '';
+  pasted = '';
+  line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: long ? t.replace(long, () => `\n\n<pasted_content id="b3c0">\n${long}\n</pasted_content id="b3c0">`) : t } });
   mark('busy');
   print(`받음: ${t.replaceAll('\n', '⏎')}`);
   setTimeout(() => {
@@ -56,7 +59,7 @@ process.stdin.on('data', (b) => {
     else if (p === '\x7f') text = [...text].slice(0, -1).join('');
     else if (p === '\r' && !pasting && text.endsWith('\\')) text = `${text.slice(0, -1)}\n`;
     else if (p === '\r' && !pasting) { const t = text; if (t) { text = stash; stash = ''; submit(t); } }
-    else text += p.replace(/\r/g, '\n').replace(/\x1b\[[\d;?]*[A-Za-z]/g, '');
+    else { const s = p.replace(/\r/g, '\n').replace(/\x1b\[[\d;?]*[A-Za-z]/g, ''); text += s; if (pasting) pasted += s; }
   }
   if (!history) { wipe(); box(); }
 });

@@ -444,3 +444,17 @@ test('창 크기를 기억한다', async () => {
   assert.deepEqual(await b.main(`E.BrowserWindow.getAllWindows()[0].getBounds()`), { x: 130, y: 140, width: 1100, height: 700 });
   await b.quit();
 });
+
+test('끄기가 붙들려도 몇 초 안에 끝나고, 끄기 직전에 쓰신 글은 남는다', async () => {
+  const a = await launch(bundle);
+  await recovered(a);
+  await a.main(`E.app.on('quit', () => { for (const t = Date.now(); Date.now() - t < 30_000;); }); 1`);
+  await a.page(`localStorage.setItem('쓰던 답', '끄기 직전 글'); 1`);
+  const at = Date.now();
+  await a.quit();
+  assert.ok(Date.now() - at < 12_000, `${Date.now() - at}ms`);
+  const b = await launch(bundle);
+  await recovered(b);
+  assert.equal(await b.page(`localStorage.getItem('쓰던 답')`), '끄기 직전 글');
+  await b.quit();
+});

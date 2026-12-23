@@ -28,8 +28,8 @@ export const clean = (s: string) => s.normalize('NFC').replace(/\r\n?/g, '\n').r
 /** 맨 앞의 ! 는 셸 명령으로 실행되고, 맨 끝의 \ 는 Enter 를 줄바꿈으로 바꾼다. 한 칸 띄우면 둘 다 글자로만 읽힌다 */
 export const plain = (s: string) => `${s.startsWith('!') ? ' ' : ''}${s}${s.endsWith('\\') ? ' ' : ''}`;
 const paste = (s: string) => `\x1b[200~${s}\x1b[201~`;
-/** Claude 는 보이지 않는 글자를 빼고 적는다 */
-const bare = (s: string) => squeeze(s).replace(/[\u200b-\u200d\u2060]/g, '');
+/** Claude 는 보이지 않는 글자를 빼고, 붙여 넣은 여러 줄은 꼬리표로 감싸 적는다. 앞에 친 한 줄까지 걷어 내야 보낸 글만 남는다 */
+const bare = (s: string) => squeeze(s.replace(/<\/?pasted_content[^>]*>/g, '')).replace(/[\u200b-\u200d\u2060]/g, '').replace(squeeze(LEAD), '');
 
 /** 기록에 새로 붙은 줄 가운데 보낸 글이 사람 글로 들어 있는지. 일하는 중이면 줄 선 글(queue-operation)로만 남는다 */
 async function arrived(path: string, from: number, text: string): Promise<'read' | 'queued' | null> {
