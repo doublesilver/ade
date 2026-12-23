@@ -2,6 +2,7 @@
 import type { Card } from '../src/cards.ts';
 import type { Event } from '../src/host.ts';
 import type { View } from '../src/hub.ts';
+import { dial } from './key.ts';
 
 export type TermEvent = Exclude<Event, { ev: 'changed' }>;
 export type Tell = { do: 'type'; id: string; d: string } | { do: 'size'; id: string; cols: number; rows: number } | { do: 'ack'; id: string; size: number };
@@ -20,7 +21,7 @@ export class Wire {
 
   constructor() { this.#open(); }
   #open(): void {
-    const ws = this.#ws = new WebSocket(`ws://${location.host}/ws`);
+    const ws = this.#ws = dial();
     ws.onopen = () => {
       this.#wait = 300;
       this.state(true);

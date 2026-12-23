@@ -51,9 +51,9 @@ const NOT_TYPED = /^(?:\x1b\[(?:[IO]|<[\d;]+[Mm]|M[\s\S]{3}))+$/;
 
 export type App = { server: Server; url(): string; close(): void };
 export function app(port: number, hub: Hub, token: string): App {
-  // 주소에 실리는 열쇠는 한 번 쓰면 버린다 — 방문 기록에 남아도 다시 쓸 수 없다
-  let ticket = randomBytes(24).toString('hex');
-  const url = () => `http://127.0.0.1:${port}/?k=${ticket}`;
+  // 주소에는 한 번짜리 표만 싣는다 — 방문 기록에 남아도 다시 쓸 수 없다. 화면이 이것을 열쇠로 바꿔 간다(web/key.ts)
+  let ticket = '';
+  const url = () => `http://127.0.0.1:${port}/?k=${ticket = randomBytes(24).toString('hex')}`;
   const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
   const shells = new Set<ServerResponse>(), views = new Set<WebSocket>();
 
@@ -92,42 +92,42 @@ export function app(port: number, hub: Hub, token: string): App {
     },
     bring: (b: { key: string; sid: string }) => hub.bring(b.key, b.sid),
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
-    ticket: () => { ticket = randomBytes(24).toString('hex'); return { url: url() }; },
+    ticket: () => ({ url: url() }),
   };
 
-  const reply = (res: ServerResponse, code: number, type: string, data: string | Buffer, extra: Record<string, string> = {}) => {
+  const reply = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
     res.writeHead(code, {
       'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
       // 터미널 부품이 색과 자리를 style 로 넣는다. 스크립트는 우리 파일만 돈다
       'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${hosts.map((h) => `ws://${h}`).join(' ')}; img-src 'self' data: blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-      ...extra,
     });
     res.end(data);
   };
   const json = (res: ServerResponse, code: number, v: unknown) => reply(res, code, 'application/json; charset=utf-8', JSON.stringify(v ?? {}));
   const plain = (res: ServerResponse, code: number, s: string) => reply(res, code, 'text/plain; charset=utf-8', s);
-  const allowed = (req: IncomingMessage) => {
-    const cookie = /(?:^|;\s*)gyeoljae=([0-9a-f]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '', bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
-    return same(cookie, token) || same(bearer, token);
-  };
+  const allowed = (req: IncomingMessage) => same(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? /^ade, ?(\S+)$/.exec(req.headers['sec-websocket-protocol'] ?? '')?.[1] ?? '', token);
 
   const server = createServer(async (req, res) => {
     try {
       const host = req.headers.host ?? '';
       // 다른 사이트가 이 주소로 이름을 돌려 읽어 가는 것(DNS rebinding)을 막는다
       if (!hosts.includes(host)) return json(res, 403, { error: '허용되지 않은 주소' });
-      const { pathname, searchParams } = new URL(req.url ?? '/', `http://${host}`), k = searchParams.get('k');
-      if (req.method === 'GET' && pathname === '/' && k) {
-        if (!ticket || !same(k, ticket)) return plain(res, 403, '이미 쓴 주소입니다. 터미널에서 다시 열어 주세요.');
-        ticket = '';
-        return reply(res, 303, 'text/plain', '', { location: '/', 'set-cookie': `gyeoljae=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` });
-      }
+      const { pathname, searchParams } = new URL(req.url ?? '/', `http://${host}`);
+      // 화면 파일에는 은석님 것이 하나도 없어 열쇠를 묻지 않는다. 열쇠는 화면이 뜬 뒤에 받는다
+      const s = req.method === 'GET' && STATIC[pathname.startsWith('/s/') ? '/' : pathname];
+      if (s) return reply(res, 200, s[1], file(s[0]));
       // 붙는 쪽이 열쇠를 보내기 전에, 여기가 이 번호를 차지한 다른 프로그램이 아닌지 묻는다
       if (req.method === 'GET' && pathname === '/hello') {
         const n = searchParams.get('n') ?? '';
         return /^[0-9a-f]{32,64}$/.test(n) ? plain(res, 200, proof(token, port, n)) : plain(res, 400, '물음의 꼴이 맞지 않습니다');
       }
-      if (!allowed(req)) return plain(res, 401, '열쇠가 없습니다. 터미널에서 다시 열어 주세요.');
+      if (req.method === 'POST' && pathname === '/enter' && req.headers.origin === `http://${host}`) {
+        const { k } = JSON.parse((await body(req, 1024)).toString('utf8')) as { k?: unknown };
+        if (!ticket || !same(String(k ?? ''), ticket)) return json(res, 403, { error: '이미 쓴 주소입니다' });
+        ticket = '';
+        return json(res, 200, { key: token });
+      }
+      if (!allowed(req)) return plain(res, 401, '열쇠가 없습니다');
       if (req.method === 'GET') {
         if (pathname === '/shell/events') {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -138,8 +138,7 @@ export function app(port: number, hub: Hub, token: string): App {
         }
         if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
         if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
-        const s = STATIC[pathname.startsWith('/s/') ? '/' : pathname];
-        return s ? reply(res, 200, s[1], file(s[0])) : plain(res, 404, '');
+        return plain(res, 404, '');
       }
       if (req.method !== 'POST') return json(res, 405, { error: '없는 기능' });
       // 다른 사이트의 화면이 은석님 이름으로 누르지 못하게 한다
@@ -216,7 +215,7 @@ if (process.argv[1] === import.meta.filename) {
   process.on('unhandledRejection', note);
   server.once('error', async (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EADDRINUSE') throw e;
-    const r = await probe(at, token) !== 'ours' ? null : await fetch(`${at}/api/ticket`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
+    const r = await probe(at, token) !== 'ours' ? null : await fetch(`${at}/api/ticket`, { method: 'POST', headers: { authorization: `Bearer ${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
     // 돌려받은 주소를 그대로 열지 않는다. 표만 꺼내 우리 주소에 붙인다
     const k = /\?k=([0-9a-f]{48})$/.exec(String(r?.url))?.[1];
     if (!k) { console.error(`${port}번을 다른 프로그램이 쓰고 있습니다. PORT=4500 npm start 처럼 다른 번호로 띄워 주세요.`); process.exit(1); }

@@ -58,7 +58,7 @@ export async function chrome() {
     /** 같은 크롬에 창을 하나 더 연다 */
     another: async (url: string) => {
       const t = await (await fetch(`${at}/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json() as Tab, w = await attach(t.webSocketDebuggerUrl);
-      return { ...w, close: () => { w.close(); void fetch(`${at}/close/${t.id}`); } };
+      return { ...w, close: () => { w.close(); void fetch(`${at}/close/${t.id}`).catch(() => {}); } };
     },
     close: () => { first.close(); p.kill(); },
   };

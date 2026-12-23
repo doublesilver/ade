@@ -2,6 +2,7 @@
 import type { CloseAsk, Coming, Row } from '../src/hub.ts';
 import { mine } from './card.ts';
 import { ago, before, el, post } from './dom.ts';
+import { request } from './key.ts';
 import { ask, cardOf, MARK, nav, note, rowOf, S } from './model.ts';
 
 export function dialog(title: string, ...kids: (Node | null)[]): HTMLDialogElement {
@@ -105,7 +106,7 @@ export async function palette(only: keyof typeof ASK): Promise<void> {
   draw();
   input.focus();
   if (only === 'closed') return;
-  const r = await fetch('/api/folders').then((x) => x.json() as Promise<{ folders: string[] }>).catch(() => ({ folders: [] as string[] }));
+  const r = await request('/api/folders').then((x) => x.json() as Promise<{ folders: string[] }>).catch(() => ({ folders: [] as string[] }));
   folders = [...new Set([now, ...r.folders])].map(place);
   draw();
 }
@@ -153,7 +154,7 @@ export async function theirs(changed: () => void): Promise<void> {
     el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => choose((t) => t.status === 'idle') }, '쉬는 것 모두 고르기'), el('button', { type: 'button', onclick: () => choose(() => false) }, '모두 풀기')));
   d.classList.add('wide');
   d.addEventListener('change', count);
-  const r = await fetch('/api/theirs').then((x) => x.json() as Promise<{ theirs?: Coming[]; error?: string }>).catch(() => ({ theirs: undefined, error: '서버와 이어지지 않습니다' }));
+  const r = await request('/api/theirs').then((x) => x.json() as Promise<{ theirs?: Coming[]; error?: string }>).catch(() => ({ theirs: undefined, error: '서버와 이어지지 않습니다' }));
   rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: ['busy', 'waiting', 'gone'].includes(t.status), checked: t.status === 'idle' }) }));
   list.replaceChildren(...(rows.length ? rows.map(({ t, box }) => el('label', { class: box.disabled ? 'off' : '' }, box, el('b', {}, t.name), el('span', { class: t.status === 'shell' ? 'warn' : '' }, t.asks ? `물음 ${t.asks}` : STATE[t.status]), el('small', {}, t.line || t.folder), el('time', {}, before(t.since))))
     : [el('p', { class: 'empty' }, r.error ?? '오르카에 옮겨 올 세션이 없습니다.')]));

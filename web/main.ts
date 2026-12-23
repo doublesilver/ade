@@ -5,11 +5,16 @@ import { $, ago, before, due, el, fill, post, today } from './dom.ts';
 import { drafts } from './draft.ts';
 import { drag, moved } from './drag.ts';
 import { finder } from './find.ts';
+import { enter, request } from './key.ts';
 import { ask, board, broken, cardOf, groups, MARK, nav, note, rowOf, S, shell, store, tabIds } from './model.ts';
 import { Panes } from './panes.ts';
 import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, sweep, theirs } from './windows.ts';
 import { Wire } from './wire.ts';
 import './app.css';
+
+// 브라우저로 여셨으면 열쇠부터 받는다. 받지 못하면 붙어 보지 않고 그렇다고 알린다
+const shut = await enter(!!shell);
+if (shut) { fill($('asks'), el('p', { class: 'empty' }, shut)); await new Promise(() => {}); }
 
 /** 지금 보는 탭. '' 이면 결재함 */
 let tab = '';
@@ -27,7 +32,7 @@ const here = () => rowOf(panes.focus);
 const files = {
   note,
   savePicture: async (p: Blob) => {
-    const r = await fetch('/api/picture', { method: 'POST', headers: { 'content-type': p.type }, body: p }).then((x) => x.json() as Promise<{ path?: string; error?: string }>);
+    const r = await request('/api/picture', { method: 'POST', headers: { 'content-type': p.type }, body: p }).then((x) => x.json() as Promise<{ path?: string; error?: string }>);
     if (!r.path) throw new Error(r.error ?? '저장하지 못했습니다');
     return r.path;
   },

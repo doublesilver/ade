@@ -16,6 +16,7 @@ test('쉬는 것만 미리 골라져 있고, 고르신 것만 차례로 옮겨 �
   o.write('tabsByWorktree', 'repo::/x', [{ id: 'a1', customTitle: '크롤러 작업' }, { id: 'b2', customTitle: '배포 준비' }, { id: 'c3', customTitle: '로그 정리' }, { id: 'd4', customTitle: '문서' }]);
   o.write('terminalLayoutsByTabId', 'a1', { root: split('vertical', leaf('11'), leaf('12')) });
   const one = await o.claude('a1:11', T(1), folder), two = await o.claude('a1:12', T(2), folder), busy = await o.claude('b2:21', T(3), folder), back = await o.claude('c3:31', T(4), folder), left = await o.claude('d4:41', T(5), folder);
+  o.asleep('d4:49', '기록이-지워진-대화', folder);
   await busy.say('오래 걸리는 일');
   await back.say('뒤에서 돌려');
   await wait(() => busy.status() === 'busy' && back.status() === 'shell', '일함');
@@ -23,8 +24,8 @@ test('쉬는 것만 미리 골라져 있고, 고르신 것만 차례로 옮겨 �
   await go();
   await c.until(`document.getElementById('theirs').textContent.startsWith('오르카에 세션 5개')`);
   await click('#theirs button');
-  await c.until(`document.querySelectorAll('.sweep label').length === 5`);
-  assert.deepEqual(await lines(), [['크롤러 작업', '쉬는 중', true, false], ['크롤러 작업', '쉬는 중', true, false], ['배포 준비', '일하는 중', false, true], ['로그 정리', '뒤에서 도는 것이 끊김', false, false], ['문서', '쉬는 중', true, false]]);
+  await c.until(`document.querySelectorAll('.sweep label').length === 6`);
+  assert.deepEqual(await lines(), [['크롤러 작업', '쉬는 중', true, false], ['크롤러 작업', '쉬는 중', true, false], ['배포 준비', '일하는 중', false, true], ['로그 정리', '뒤에서 도는 것이 끊김', false, false], ['문서', '쉬는 중', true, false], ['문서', '기록이 지워져 이을 수 없음', false, true]]);
   // 하나는 고르신 뒤에 새 말을 쓰기 시작하셨다
   o.draft(T(5), '쓰는 중');
   await press('3개 옮겨 오기', 'dialog');

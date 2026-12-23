@@ -33,7 +33,7 @@ test('화면이 다시 읽혀도, 앱을 껐다 켜도 쓰시던 카드와 글�
   await c.until(`${answer} === '둘째 카드에 쓰던 글'`);
   assert.equal(await p.picked(), other);
   // 새 창은 앱을 껐다 켠 것과 같다. 창마다 따로인 저장소는 비어 있다
-  const w = await c.another(p.at());
+  const w = await c.another(p.web.url());
   await wait(async () => (await w.js(answer)) === '둘째 카드에 쓰던 글', '새 창에도 있음');
   w.close();
   // 지운 글은 되살아나지 않는다

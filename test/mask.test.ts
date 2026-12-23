@@ -50,7 +50,7 @@ const LEAK: [string, string, string][] = [
   ['붙여 쓴 주민번호', '확인 9001011234567', '9001011234567'],
   ['쿠키', 'PHPSESSID=q8f7a6b5c4d3e2f1a0zz 로 확인', 'q8f7a6b5'],
   ['쿠키 줄', 'Cookie: theme=dark; sid=q8f7a6b5c4d3; lang=ko', 'q8f7a6b5'],
-  ['이 앱의 쿠키', `cookie: gyeoljae=${'0123456789abcdef'.repeat(3)}`, '89abcdef'],
+  ['쿠키에 든 긴 값', `cookie: gyeoljae=${'0123456789abcdef'.repeat(3)}`, '89abcdef'],
   ['이름 없는 접속 주소', 'redis://:Zebra7788@cache.example:6379/0', 'Zebra7788'],
   ['비밀번호에 @ 가 든 접속 주소', 'mysql://shop:Ze@bra7788@db.example/main', 'bra7788'],
   ['PGPASSWORD', 'PGPASSWORD=Zebra7788 psql -h db.example', 'Zebra7788'],

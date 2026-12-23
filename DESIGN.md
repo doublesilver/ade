@@ -90,7 +90,7 @@
 
 - `conn.json` 0600: `{"url":"http://127.0.0.1:4417","token":"…"}`. 서버가 켜질 때 쓴다(다른 이름으로 쓴 뒤 rename).
 - 열쇠를 보내기 전에 저쪽이 먼저 열쇠를 안다는 것을 보인다: `GET /hello?n=<새 값, 16진 32~64자>` → `HMAC-SHA256(열쇠, "ade:<포트>:<n>")`. 맞지 않으면 우리 포트를 차지한 다른 프로그램으로 보고 열쇠를 보내지 않는다. `/hello` 가 없는 옛 서버도 그렇게 보이므로, 서버를 크게 바꿔 넣을 때는 옛것을 먼저 끈다.
-- 맥 앱은 요청마다 `Authorization: Bearer <token>` 을 붙인다. 브라우저는 한 번짜리 주소로 쿠키를 받는다. 서버는 Host·Origin 도 본다.
+- 맥 앱은 요청마다 `Authorization: Bearer <token>` 을 붙인다. 브라우저로 열면 주소에 실린 한 번짜리 표를 `POST /enter` 로 열쇠와 바꿔 그 탭의 sessionStorage 에 둔다. 쿠키는 같은 맥의 다른 포트로도 실려 가므로 쓰지 않는다. 연결 줄에는 `Sec-WebSocket-Protocol: ade, <token>` 으로 싣는다. 서버는 Host·Origin 도 본다. 열쇠를 묻지 않는 것은 화면 파일 셋(`/`·`/app.js`·`/app.css`)과 `/hello`·`/enter` 뿐이다.
 - `GET /shell/events` 는 text/event-stream. 붙자마자 지금 숫자를 한 번 준다.
   `{"type":"badge","count":3}` · `{"type":"notify","id":"…","title":"…","body":"…","path":"/s/term_…"}` · `{"type":"reload"}`
 - 화면이 쓰는 것: `window.ade?.contract`, `ade.hide()`, `ade.onGoto((path) => …)`, `ade.openExternal(url)`, `ade.pathOf(file)`. 없으면 보통 브라우저로 보고 그대로 돈다.

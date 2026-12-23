@@ -1,5 +1,7 @@
 // 화면을 진짜 크롬으로 눌러 본다: 카드에 답하고, 터미널을 열고 나누고 닫고, 목록을 옮긴다.
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LEAD } from '../src/words.ts';
@@ -282,4 +284,22 @@ test('읽는 중에는 「답하실 것이 없습니다」라고 하지 않는�
     put(...calm);
     await c.until(`${empty} === '답하실 것이 없습니다.'`);
   } finally { Object.assign(hub, { first, board, on, refresh }); hub.start(); }
+});
+
+test('브라우저로 여신 화면의 열쇠는 그 탭에만 남고, 이 맥에서 도는 다른 서버로 실려 가지 않는다', async () => {
+  const seen: string[] = [], other = createServer((q, a) => { seen.push(JSON.stringify(q.headers)); a.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); a.end('<p>다른 서버</p>'); });
+  await new Promise<void>((ok) => other.listen(0, '127.0.0.1', ok));
+  try {
+    const w = await c.another(p.web.url());
+    await w.until(`document.querySelectorAll('.sess').length === ${hub.view.rows.length} && document.querySelectorAll('.sess').length > 0`);
+    assert.equal(await w.js(`location.search + document.cookie`), '', '주소창에도 쿠키에도 남지 않는다');
+    await w.cmd('Page.navigate', { url: `http://127.0.0.1:${(other.address() as AddressInfo).port}/` });
+    await w.until(`document.body?.textContent === '다른 서버'`);
+    assert.deepEqual([seen.length > 0, seen.some((h) => h.includes(p.token)), await w.js(`sessionStorage.length + localStorage.length`)], [true, false, 0]);
+    w.close();
+    const x = await c.another(p.at());
+    await x.until(`document.querySelector('#asks .empty').textContent.includes('npm start 로 다시 열어 주세요')`);
+    assert.deepEqual(x.errors, [], '열쇠 없이는 붙어 보지도 않는다');
+    x.close();
+  } finally { other.closeAllConnections(); other.close(); }
 });

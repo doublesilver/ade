@@ -1,5 +1,6 @@
 // 화면을 만드는 작은 도구들. 세션 글은 전부 글자로만 넣는다. 보고에 섞인 태그가 화면에서 실행되면 안 된다.
 import type { Sent } from '../src/send.ts';
+import { request } from './key.ts';
 
 type Kid = Node | string | null | undefined | false;
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: Kid[]): HTMLElementTagNameMap[K] {
@@ -40,7 +41,7 @@ export type Reply<T> = T & { error?: string; cut?: boolean };
 export async function post<T extends object = object>(what: string, body: object = {}): Promise<Reply<T>> {
   const none = (error: string, cut: boolean) => ({ error, cut }) as Reply<T>;
   let r: Response;
-  try { r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); } catch { return none('서버와 끊겼습니다', true); }
+  try { r = await request(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); } catch { return none('서버와 끊겼습니다', true); }
   try { return await r.json() as Reply<T>; } catch { return none(r.status === 401 ? '열쇠가 맞지 않습니다. 앱을 껐다 켜 주세요' : `서버가 이상한 답을 했습니다(${r.status})`, r.ok); }
 }
 /** 답을 보낸다. 연결이 끊기면 같은 번호(n)로 다시 묻는다. 서버는 같은 번호를 두 번 보내지 않고 처음 결과를 준다 */

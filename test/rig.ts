@@ -35,7 +35,7 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) 
   };
   const at = () => `http://127.0.0.1:${port}`;
   const post = async (what: string, body: object, headers: Record<string, string> = {}) => {
-    const r = await fetch(`${at()}/api/${what}`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at(), 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const r = await fetch(`${at()}/api/${what}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, origin: at(), 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json() as any };
   };
   const row = (term: string) => hub.view.rows.find((r) => r.term === term);

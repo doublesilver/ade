@@ -19,7 +19,9 @@ export async function page(o: Parameters<typeof rig>[0] = {}) {
   const size = (width: number, height: number) => c.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await size(1440, 900);
   await c.cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await c.cmd('Network.setCookie', { name: 'gyeoljae', value: r.token, url: r.at() });
+  // 터미널에서 여실 때와 같은 길로 들어간다. 열쇠는 이 탭에 남는다
+  await c.cmd('Page.navigate', { url: web.url() });
+  await c.until(`!!sessionStorage.getItem('key')`);
 
   const go = async (path = '/') => { await c.cmd('Page.navigate', { url: r.at() + path }); await c.until(`document.getElementById('alert')?.hidden && document.querySelectorAll('.sess').length === ${hub.view.rows.length}`); };
   const key = async (code: string, ...mods: (keyof typeof MOD)[]): Promise<void> => {

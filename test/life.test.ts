@@ -85,6 +85,20 @@ test('닫은 세션을 두 번 눌러 되열어도 하나만 뜬다', async () =
   assert.equal(count(sid), 1);
 });
 
+test('되열기는 이미 다른 칸에 떠 있는 대화를 건너뛰고 그 앞에 닫은 것을 연다', async () => {
+  const a = await talked('먼저 닫은 일'), b = await talked('나중에 닫은 일');
+  await hub.close(a.t, true);
+  await hub.close(b.t, true);
+  await wait(() => !count(a.sid) && !count(b.sid), '둘 다 꺼짐');
+  const c = await hub.open({ folder: r.home, claude: true, sid: b.sid });
+  await wait(() => row(c)?.state === 'idle', '다른 칸에 뜸');
+  const got = await hub.reopen();
+  await wait(() => count(a.sid), '먼저 닫은 것이 되살아남');
+  assert.deepEqual([row(got!.term)?.sid, count(b.sid)], [a.sid, 1]);
+  await hub.close(got!.term, true);
+  await hub.close(c, true);
+});
+
 test('끊긴 칸을 두 번 눌러 되살려도 명령 글이 Claude 에게 가지 않는다', async () => {
   const { t, sid } = await talked('둘째 일');
   await quit(t, sid);
@@ -186,6 +200,13 @@ test('되살리는 동안은 띄우는 중으로 보이고, 끝내 뜨지 않으
   await hub.revive(t);
   assert.deepEqual(await hub.revive(t), { note: '이미 띄우는 중입니다' });
   assert.deepEqual(await watch(() => row(t)?.state === 'idle'), ['starting', 'idle']);
+  // 맥이 바빠 늦어지면, 앞에서 도는 것이 있는 동안은 더 기다린다
+  await quit(t, sid);
+  [shell.claude, sys.bootFor] = [bare, 2500];
+  shell.claude = slow(3);
+  await wait(() => row(t)?.state === 'shell', '빈 셸');
+  await hub.revive(t);
+  assert.deepEqual(await watch(() => row(t)?.state === 'idle'), ['starting', 'idle']);
   await quit(t, sid);
   [shell.claude, sys.bootFor] = ['false', 700];
   await wait(() => row(t)?.state === 'shell', '빈 셸');
@@ -237,9 +258,11 @@ test('Claude 를 여는 사이에 치신 글은 명령에 붙지 않고 뜬 뒤�
   const port = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
   const { on } = hub, web = app(port, hub, r.token);
   await new Promise<void>((ok) => web.server.listen(port, '127.0.0.1', ok));
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: `gyeoljae=${r.token}`, origin: `http://127.0.0.1:${port}` } });
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { authorization: `Bearer ${r.token}`, origin: `http://127.0.0.1:${port}` } });
   await new Promise((ok) => ws.once('open', ok));
   const t = await hub.open({ folder: r.home, claude: true });
+  // 다른 세션이 곧바로 넣은 글이 명령 앞에 남아 있으면 없는 명령이 된다
+  await terms.type(t, '다른 세션의 말 ');
   ws.send(JSON.stringify({ do: 'watch', id: t }));
   for (const d of '크롤러 로그를') { ws.send(JSON.stringify({ do: 'type', id: t, d })); await sleep(60); }
   await wait(() => row(t)?.state === 'idle', '뜸');
@@ -388,7 +411,7 @@ test('화면이 처음 붙을 때 빈 목록을 받지 않는다', async () => {
   const h2 = new Hub(new Terms()), port = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
   const web = app(port, h2, r.token);
   await new Promise<void>((ok) => web.server.listen(port, '127.0.0.1', ok));
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: `gyeoljae=${r.token}`, origin: `http://127.0.0.1:${port}` } });
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { authorization: `Bearer ${r.token}`, origin: `http://127.0.0.1:${port}` } });
   const v = await new Promise<{ view: { rows: unknown[] } }>((ok) => ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.ev === 'view') ok(m); }));
   assert.ok(v.view.rows.length > 0);
   ws.close(); web.close(); h2.stop(); h2.terms.close();

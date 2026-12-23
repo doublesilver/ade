@@ -15,7 +15,7 @@ const r = await rig(), { hub, wait, row, card } = r;
 const { server, url } = await r.serve();
 hub.start();
 after(() => r.close());
-const port = Number(new URL(r.at()).port), cookie = `gyeoljae=${r.token}`, origin = r.at();
+const port = Number(new URL(r.at()).port), key = { authorization: `Bearer ${r.token}` }, origin = r.at();
 type Res = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
 /** Host 까지 마음대로 적어 보낸다. fetch 로는 못 한다 */
 const call = (path: string, o: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}) => new Promise<Res>((ok, no) => {
@@ -27,25 +27,31 @@ const call = (path: string, o: { method?: string; headers?: Record<string, strin
   q.end(o.body);
 });
 const status = async (...a: Parameters<typeof call>) => (await call(...a)).status;
-const json = { cookie, origin, 'content-type': 'application/json' };
+const json = { ...key, origin, 'content-type': 'application/json' };
 
 test('열쇠 주소는 한 번만 통하고, 열쇠 없이는 아무것도 읽거나 시킬 수 없다', async () => {
   assert.equal((server.address() as { address: string }).address, '127.0.0.1', '이 맥에서만 열린다');
-  for (const p of ['/', '/app.js', '/s/term_1', '/api/folders', '/shell/events']) assert.equal(await status(p), 401, p);
-  assert.equal(await status('/api/ticket', { method: 'POST', headers: { ...json, cookie: '' }, body: '{}' }), 401);
-  const key = new URL(url()).search, first = await call(`/${key}`), set = String(first.headers['set-cookie']);
-  assert.equal(first.status, 303);
-  assert.match(set, /HttpOnly; SameSite=Strict/);
-  assert.equal(await status(`/${key}`), 403);
-  assert.equal(await status('/', { headers: { cookie: set.split(';')[0] } }), 200);
-  assert.equal(await status('/', { headers: { authorization: `Bearer ${r.token}` } }), 200, '맥 앱이 들어오는 길');
-  assert.equal(await status('/', { headers: { authorization: 'Bearer 아님' } }).catch(() => 401), 401);
-  const again = new URL((JSON.parse((await call('/api/ticket', { method: 'POST', headers: json, body: '{}' })).body) as { url: string }).url);
-  assert.equal(await status(`/${again.search}`), 303, '켜져 있을 때 다시 열 수 있다');
+  // 화면 파일 셋에는 은석님 것이 없다. 나머지는 모두 열쇠가 있어야 한다
+  for (const p of ['/', '/?k=x', '/app.js', '/app.css', '/s/term_1']) assert.equal(await status(p), 200, p);
+  for (const p of ['/api/folders', '/api/theirs', '/shell/events', '/token', '/app.js/x']) assert.equal(await status(p), 401, p);
+  const bare = { origin, 'content-type': 'application/json' };
+  assert.equal(await status('/api/ticket', { method: 'POST', headers: bare, body: '{}' }), 401);
+  for (const h of [{ authorization: 'Bearer cd' }, { cookie: `gyeoljae=${r.token}` }] as Record<string, string>[]) assert.equal(await status('/api/folders', { headers: h }), 401, '쿠키는 이 맥의 다른 서버에도 실려 가므로 받지 않는다');
+  assert.equal(await status('/api/folders', { headers: key }), 200);
+
+  const swap = (u: string, h: Record<string, string> = bare) => call('/enter', { method: 'POST', headers: h, body: JSON.stringify({ k: new URL(u).searchParams.get('k') }) }), one = url();
+  for (const o of ['', 'http://evil.example', `http://127.0.0.1:${port + 1}`]) assert.equal((await swap(one, { ...bare, origin: o })).status, 401, o);
+  for (const k of ['', 'x', 'a'.repeat(48)]) assert.equal((await swap(`http://x/?k=${k}`)).status, 403, k);
+  const first = await swap(one);
+  assert.deepEqual([first.status, JSON.parse(first.body), first.headers['set-cookie']], [200, { key: r.token }, undefined]);
+  assert.equal((await swap(one)).status, 403, '한 번 쓴 표');
+  assert.equal((await swap(`http://x/?k=`)).status, 403, '표를 내지 않은 동안의 빈 표');
+  const { url: again } = JSON.parse((await call('/api/ticket', { method: 'POST', headers: json, body: '{}' })).body) as { url: string };
+  assert.equal((await swap(again)).status, 200, '켜져 있을 때 다시 열 수 있다');
 });
 
 test('다른 사이트가 이름을 돌리거나 대신 누르지 못한다', async () => {
-  assert.equal(await status('/', { headers: { cookie, host: 'evil.example' } }), 403);
+  assert.equal(await status('/', { headers: { ...key, host: 'evil.example' } }), 403);
   const post = (h: Record<string, string>, path = '/api/new') => status(path, { method: 'POST', headers: { ...json, ...h }, body: JSON.stringify({ folder: '~', run: 'shell' }) });
   for (const h of [{ origin: '' }, { origin: 'http://evil.example' }, { origin: `http://127.0.0.1:${port + 1}` }]) assert.equal(await post(h), 403, h.origin);
   assert.equal(await post({ 'content-type': 'text/plain' }), 415);
@@ -53,18 +59,21 @@ test('다른 사이트가 이름을 돌리거나 대신 누르지 못한다', as
   for (const p of ['/api/toString', '/api/__proto__', '/api/', '/new']) assert.equal(await post({}, p), 404, p);
   assert.equal(await status('/api/new', { method: 'PUT', headers: json }), 405);
   assert.equal(await status('/api/name', { method: 'POST', headers: json, body: 'x'.repeat(1024 * 1024 + 1) }), 413);
-  for (const p of ['/../src/server.ts', '/%2e%2e/src/server.ts', '/s/../../package.json']) assert.ok([404, 200].includes(await status(p, { headers: { cookie } })) && !(await call(p, { headers: { cookie } })).body.includes('"dependencies"'), p);
-  const csp = String((await call('/', { headers: { cookie } })).headers['content-security-policy']);
+  for (const p of ['/../src/server.ts', '/%2e%2e/src/server.ts', '/s/../../package.json']) assert.ok([404, 200].includes(await status(p, { headers: key })) && !(await call(p, { headers: key })).body.includes('"dependencies"'), p);
+  const csp = String((await call('/')).headers['content-security-policy']);
   assert.match(csp, /default-src 'none'; script-src 'self';/);
-  const dial = (headers: Record<string, string>) => new Promise<string>((ok) => { const w = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers }); w.on('open', () => { ok('열림'); w.close(); }).on('error', (e) => ok(e.message)); });
+  const dial = (headers: Record<string, string>, with_: string[] = []) => new Promise<string>((ok) => { const w = new WebSocket(`ws://127.0.0.1:${port}/ws`, with_, { headers }); w.on('open', () => { ok(`열림 ${w.protocol}`); w.close(); }).on('error', (e) => ok(e.message)); });
   assert.match(await dial({ origin }), /403/, '열쇠 없는 연결 줄');
-  assert.match(await dial({ cookie, origin: 'http://evil.example' }), /403/, '다른 사이트의 연결 줄');
-  assert.match(await dial({ cookie }), /403/, '출처 없는 연결 줄');
-  assert.equal(await dial({ cookie, origin }), '열림');
+  assert.match(await dial({ ...key, origin: 'http://evil.example' }), /403/, '다른 사이트의 연결 줄');
+  assert.match(await dial(key), /403/, '출처 없는 연결 줄');
+  assert.match(await dial({ origin, cookie: `gyeoljae=${r.token}` }), /403/, '쿠키로는 들어오지 못한다');
+  assert.match(await dial({ origin }, ['ade', 'cd'.repeat(24)]), /403/);
+  assert.equal(await dial({ ...key, origin }), '열림 ', '맥 앱');
+  assert.equal(await dial({ origin }, ['ade', r.token]), '열림 ade', '브라우저. 답에는 열쇠를 되돌려 적지 않는다');
 });
 
 test('연결 줄: 화면을 그대로 이어 받고, 친 글이 닿고, 바뀐 카드만 온다', async () => {
-  const w = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie, origin } }), got: any[] = [];
+  const w = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { ...key, origin } }), got: any[] = [];
   w.on('message', (m) => got.push(JSON.parse(String(m))));
   const tell = (m: object) => w.send(JSON.stringify(m)), of = (ev: string) => got.filter((m) => m.ev === ev), out = (id: string) => got.filter((m) => m.id === id && m.d).map((m) => m.d).join('');
   await wait(() => of('board').length > 0, '첫 소식');
@@ -110,17 +119,17 @@ test('맥 앱에는 숫자와 알림이 가고, 보고 계신 세션은 알리�
 
 test('붙여 넣은 그림은 본인만 읽는 파일로 남고, 그림이 아니면 받지 않는다', async () => {
   const png = Buffer.from('89504e470d0a1a0a00', 'hex');
-  const ok = await call('/api/picture', { method: 'POST', headers: { cookie, origin, 'content-type': 'image/png' }, body: png }), { path } = JSON.parse(ok.body) as { path: string };
+  const ok = await call('/api/picture', { method: 'POST', headers: { ...key, origin, 'content-type': 'image/png' }, body: png }), { path } = JSON.parse(ok.body) as { path: string };
   assert.ok(path.startsWith(join(r.home, 'state/pictures/')) && path.endsWith('.png'));
   assert.deepEqual([readFileSync(path), statSync(path).mode & 0o777], [png, 0o600]);
-  assert.equal(await status('/api/picture', { method: 'POST', headers: { cookie, origin, 'content-type': 'image/svg+xml' }, body: '<svg/>' }), 415);
+  assert.equal(await status('/api/picture', { method: 'POST', headers: { ...key, origin, 'content-type': 'image/svg+xml' }, body: '<svg/>' }), 415);
 });
 
 test('없는 폴더·없는 카드·사라진 칸에는 까닭을 말한다', async () => {
   assert.match((await r.post('new', { folder: '~/없는 폴더', run: 'shell' })).body.error, /없는 폴더/);
   assert.match((await r.post('put', { id: 'x', key: 'y', why: '이미 처리함' })).body.error, /바뀐 카드/);
   assert.equal((await r.post('send', { term: 'term_없음', sid: 'x', ids: [], text: '안녕' })).body.how, 'refused');
-  const { folders } = JSON.parse((await call('/api/folders', { headers: { cookie } })).body) as { folders: string[] };
+  const { folders } = JSON.parse((await call('/api/folders', { headers: key })).body) as { folders: string[] };
   assert.deepEqual(folders, ['~/projects/가나', '~/projects/다라']);
 });
 
@@ -186,7 +195,8 @@ test('열쇠 없는 연결도, 붙잡지 못한 오류도 서버를 끄지 못�
     await b.gone;
     await sleep(100);
     assert.match(b.opened(), new RegExp(`^http://127\\.0\\.0\\.1:${at}/\\?k=[0-9a-f]{48}$`), b.said());
-    assert.equal((await fetch(b.opened(), { redirect: 'manual' })).status, 303);
+    const u = new URL(b.opened()), got = await fetch(`${u.origin}/enter`, { method: 'POST', headers: { origin: u.origin, 'content-type': 'application/json' }, body: JSON.stringify({ k: u.searchParams.get('k') }) });
+    assert.deepEqual(await got.json(), { key: TOKEN });
   } finally { await a.stop(); }
 });
 
