@@ -1,0 +1,13 @@
+@import '@xterm/xterm/css/xterm.css';
+
+.term { width: 100%; height: 100%; overflow: hidden; background: #282c34; }
+.term .xterm { width: 100%; height: 100%; }
+/* 기본값이 검정이라 칸 가장자리에 검은 줄이 비친다. 스크롤바는 xterm 이 따로 그린다 */
+.term .xterm .xterm-viewport { background-color: transparent; overflow-y: hidden; scrollbar-width: none; }
+.term .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider { border-radius: 4px; }
+/* left 가 auto 면 한글 후보 창이 커서에서 벗어난다 */
+.term .xterm .xterm-helpers { left: 0; }
+/* 크기가 0 이면 크롬이 글 칸 속 커서 자리를 잃어, 첫 출력이 오기 전에 친 「ㅇ」이 「아」로 고쳐질 때 앞 낱자가 남는다 */
+.term .xterm .xterm-helper-textarea { width: 1px; height: 1px; caret-color: transparent; }
+/* 색을 정하기 전 한순간도 검은 네모가 보이지 않게 */
+.term .xterm .composition-view { background: #282c34; color: #fff; }

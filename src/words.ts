@@ -5,3 +5,6 @@ export const HOLD = '아래는 아직 답하지 않았습니다. 진행하지 �
 /** 여러 줄을 붙여 넣으면 Claude 는 어딘가에서 옮겨 온 글로 읽는다. 앞에 친 한 줄이 있어야 은석님 말씀으로 읽힌다 */
 export const LEAD = '아래는 제가 보내는 말입니다. ';
 export const needsLead = (s: string) => s.length > 780 || s.split('\n').length > 3;
+/** 다른 세션이 대신 친 글 앞에 붙는다. 없으면 받는 세션도 카드도 은석님 말씀(승인)으로 읽는다. 읽는 쪽은 글 맨 앞에 있을 때만 믿는다 */
+export const relay = (from: string) => `[다른 세션 ${from} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
+export const RELAYED = /^\s*\[다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다\]/;
