@@ -221,3 +221,34 @@ test('일하던 중에 멈춘 세션은 창을 고르라고 하지 않고, 이�
   await wait(() => got(t).at(-1) === '끊긴 곳부터 이어서 해 주세요.', '이어 달라는 말이 도착함');
   await hub.close(t, true);
 });
+
+test('목록에서 줄과 폴더를 끌어 순서를 바꾸고, 놓을 때 그 세션으로 건너가지 않는다', async () => {
+  const other = join(r.home, 'projects/다라'), ts = [await hub.open({ folder: other, claude: false }), await hub.open({ folder: other, claude: false }), await hub.open({ folder: other, claude: false })];
+  await go('/');
+  await wait(() => c.js(`document.querySelectorAll('.sess[data-term="${ts[2]}"]').length`), '셋 다 보임');
+  const list = () => c.js(`[...document.querySelectorAll('.sess')].map((x) => x.dataset.term)`) as Promise<string[]>, mine = async () => (await list()).filter((t) => ts.includes(t));
+  const mid = (sel: string) => c.js(`(() => { const q = document.querySelector('${sel}').getBoundingClientRect(); return [q.left + 60, q.top, q.bottom]; })()`) as Promise<number[]>;
+  const mouse = (type: string, x: number, y: number) => c.cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 });
+  const pull = async (from: string, x: number, y: number, drop = true) => { const [fx, a, b] = await mid(from), m = (a + b) / 2; await mouse('mousePressed', fx, m); await mouse('mouseMoved', fx, m + 10); await mouse('mouseMoved', x, y); if (drop) await mouse('mouseReleased', x, y); };
+  const where = await c.js('location.pathname'), row0 = `.sess[data-term="${ts[0]}"]`, [x, , bottom] = await mid(`.sess[data-term="${ts[2]}"]`);
+  await pull(row0, x, bottom - 4);
+  await wait(async () => (await mine()).join() === [ts[1], ts[2], ts[0]].join(), '첫 줄이 맨 뒤로');
+  assert.equal(await c.js('location.pathname'), where, '끌기만 했으니 보던 곳 그대로다');
+  // Esc 는 없던 일로 한다
+  const [ex, top] = await mid(`.sess[data-term="${ts[1]}"]`);
+  await pull(row0, ex, top + 2, false);
+  assert.equal(await c.js(`document.querySelectorAll('.dragged, .drop-above').length`), 2);
+  await key('Escape');
+  await mouse('mouseReleased', ex, top + 2);
+  assert.deepEqual([(await mine()).join(), await c.js(`document.querySelectorAll('.dragged, .drop-above, .drop-below').length`)], [[ts[1], ts[2], ts[0]].join(), 0]);
+  // 폴더 이름을 끌면 그 폴더의 줄이 모두 따라간다
+  const heads = () => c.js(`[...document.querySelectorAll('#sessions h2 span')].map((h) => h.textContent)`) as Promise<string[]>, was = await heads();
+  assert.equal(was.at(-1), '다라');
+  await c.js(`document.querySelectorAll('#sessions h2').forEach((h, i) => { h.id = 'h' + i; })`);
+  const [hx, htop] = await mid('#h0');
+  await pull(`#h${was.length - 1}`, hx, htop + 1);
+  await wait(async () => (await heads()).join() === ['다라', ...was.slice(0, -1)].join(), '폴더가 맨 앞으로');
+  assert.deepEqual(await mine(), [ts[1], ts[2], ts[0]], '폴더를 옮겨도 안의 차례는 그대로다');
+  for (const t of ts) await hub.close(t, true);
+  assert.deepEqual(c.errors, []);
+});

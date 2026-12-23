@@ -3,6 +3,7 @@ import type { Card } from '../src/cards.ts';
 import type { CloseAsk, Row, View } from '../src/hub.ts';
 import { CardView, kindTag, mine } from './card.ts';
 import { $, ago, before, due, el, post, today } from './dom.ts';
+import { drag, dragging, moved } from './drag.ts';
 import { Panes, termsIn } from './panes.ts';
 import { Wire } from './wire.ts';
 import './app.css';
@@ -101,14 +102,32 @@ const MARK: Record<Row['state'], [string, string]> = {
   window: ['wants', '고르는 창이 떠 있음'], working: ['work', '일하는 중'], background: ['back', '뒤에서 도는 것이 있음'], idle: ['idle', '쉬는 중'],
   shell: ['shell', '셸'], starting: ['back', '띄우는 중'], ended: ['dead', '끝남'], lost: ['dead', '끊김'],
 };
+/** 줄(탭)이나 폴더를 끌어 놓은 뒤의 순서를 적는다. 화면에 보이는 차례 그대로 적어야 폴더 순서까지 뜻대로 된다 */
+function arrange(f: (tabs: string[][]) => string[][]): void {
+  void ask('order', { tabs: f([...groups().values()].map((rs) => [...new Set(rs.map((r) => r.tab))])).flat() });
+}
+function grab(e: PointerEvent, tabId: string): void {
+  const sec = (e.currentTarget as HTMLElement).closest('section')!;
+  drag(e, [...sec.querySelectorAll<HTMLElement>('.sess')], (to, after) => {
+    const t = to?.dataset.tab;
+    if (t && t !== tabId) arrange((all) => all.map((g) => (g.includes(tabId) ? moved(g, tabId, t, after) : g)));
+    side();
+  });
+}
+function grabFolder(e: PointerEvent, at: number): void {
+  if ((e.target as Element).closest('.plus')) return;
+  const all = [...$('sessions').querySelectorAll<HTMLElement>('section')];
+  drag(e, all, (to, after) => { if (to && to !== all[at]) arrange((gs) => moved(gs, gs[at], gs[all.indexOf(to)], after)); side(); });
+}
 function side(): void {
+  if (dragging) return;
   const box = $('sessions'), top = box.scrollTop, now = tab ? panes.focus : '';
   const all = [...groups()], short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
-  box.replaceChildren(...all.map(([folder, rows]) => el('section', {},
-    el('h2', {}, el('span', { title: folder }, twin(folder) ? folder.split('/').slice(-2).join('/') : short(folder)), el('button', { type: 'button', class: 'plus', title: `${folder} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', folder) }, '+')),
+  box.replaceChildren(...all.map(([folder, rows], at) => el('section', {},
+    el('h2', { onpointerdown: (e: PointerEvent) => grabFolder(e, at) }, el('span', { title: folder }, twin(folder) ? folder.split('/').slice(-2).join('/') : short(folder)), el('button', { type: 'button', class: 'plus', title: `${folder} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', folder) }, '+')),
     ...rows.map((r) => {
       const [cls, word] = r.asks ? ['wants', '답을 기다림'] : MARK[r.state], mates = view.rows.filter((x) => x.tab === r.tab).length > 1;
-      return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-term': r.term, 'aria-current': String(r.term === now), onclick: () => goTerm(r.term), ondblclick: () => rename(r.term) },
+      return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-term': r.term, 'data-tab': r.tab, 'aria-current': String(r.term === now), onclick: () => goTerm(r.term), ondblclick: () => rename(r.term), onpointerdown: (e: PointerEvent) => grab(e, r.tab) },
         el('i', { title: word, 'aria-label': word }), el('b', {}, r.name), r.asks ? el('em', {}, String(r.asks)) : null,
         el('small', {}, r.line || (r.state === 'shell' ? '빈 셸' : word)), r.state === 'shell' ? null : el('time', {}, ago(r.since)));
     }))));
