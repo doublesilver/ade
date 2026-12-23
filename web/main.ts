@@ -15,7 +15,7 @@ const store = {
   set: (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v)),
 };
 
-let view: View = { tabs: [], rows: [], closed: [], branches: {}, error: '' };
+let view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '' };
 let cards = new Map<string, Card>(), order: string[] = [], boardError = '', ready = false;
 /** 지금 보는 탭. '' 이면 결재함 */
 let tab = store.get('tab', '');
@@ -134,6 +134,11 @@ function side(): void {
   const n = board().filter(mine).length;
   $('inbox-count').textContent = n ? String(n) : '';
   $('to-inbox').setAttribute('aria-current', String(!tab));
+  $('autos').hidden = !view.autos.length;
+  $('autos').replaceChildren(...view.autos.map((a) => {
+    const bad = a.bad >= 3 || (!a.on && !!a.why);
+    return el('button', { type: 'button', class: bad ? 'warn' : '', title: a.why, onclick: () => auto(a.id) }, a.name, el('small', {}, bad ? (a.on ? '살피지 못함' : '멈춤') : a.on ? (a.at ? ago(a.at) : '곧') : '꺼짐'));
+  }));
   const lost = view.rows.filter((r) => r.state === 'lost');
   $('lost').hidden = !lost.length;
   $('lost').replaceChildren(`끊긴 세션 ${lost.length}개 `, el('button', { type: 'button', onclick: () => void reviveAll(lost) }, '모두 되살리기'));
@@ -268,6 +273,22 @@ function sweep(): void {
     el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => { for (const x of rows) x.box.checked = safe(x); count(); } }, '물음도 도는 일도 없는 것 고르기'), el('span', {}, '닫은 대화는 30일 동안 되살릴 수 있습니다.')));
   d.classList.add('wide');
   d.addEventListener('change', count);
+}
+
+/** 자동 처리 하나를 보고 켜거나 끈다 */
+function auto(id: string): void {
+  const a = view.autos.find((x) => x.id === id)!, note = el('span', { role: 'status' });
+  const turn = el('button', { type: 'button', class: a.on ? '' : 'go', onclick: async () => {
+    turn.disabled = true;
+    note.textContent = a.on ? '끄는 중입니다…' : '오르카 쪽을 확인하고 켜는 중입니다…';
+    const r = await post('auto', { id, on: !a.on });
+    if (r.error) { note.textContent = r.error; turn.disabled = false; } else d.close();
+  } }, a.on ? '끄기' : '켜기');
+  const d = dialog(a.name,
+    el('p', {}, `${a.every}분마다 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
+    a.why ? el('p', { class: 'warn' }, a.why) : null,
+    a.on ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
+    el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); goTerm(a.term); } }, '마지막 세션 보기') : null, note));
 }
 
 function find(): void {

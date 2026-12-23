@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
+import { Autos, type Auto } from './auto.ts';
 import { board, type Board, type Card } from './cards.ts';
 import type { Desk, DeskTerm } from './desk.ts';
 import type { Info } from './host.ts';
@@ -38,11 +39,15 @@ export type View = {
   /** 폴더마다 지금 보고 있는 브랜치. 저장소가 아니면 없다 */
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
+  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { term: string })[];
 };
 export type Push = { ev: 'view'; view: View } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
 export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[] };
-export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number } };
+export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
+  /** 자동 처리가 띄울 때: 그 이름과 셸에 칠 줄 */
+  auto?: { name: string; line: string };
+};
 
 
 /** Claude 가 뜨기 전에 막아서는 창들. 셋 다 기본 선택이 「끝내기」이거나 되돌릴 수 없어, 기계가 대신 누르지 않고 알리기만 한다 */
@@ -68,7 +73,7 @@ export class Hub {
   /** 화면마다 지금 보고 계신 터미널 */
   readonly looking = new Map<object, { terms: string[]; front: boolean }>();
   on: (p: Push) => void = () => {};
-  view: View = { tabs: [], rows: [], closed: [], branches: {}, error: '' };
+  view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '' };
   board: Board = { cards: [], error: '' };
   #infos = new Map<string, Info>();
   #lives: Live[] = [];
@@ -86,6 +91,13 @@ export class Hub {
   #stop: (() => void)[] = [];
   #awake: ChildProcess | null = null;
 
+  readonly autos = new Autos({
+    open: (a, line) => this.open({ folder: a.folder, claude: true, auto: { name: a.name, line } }),
+    busy: (term) => ['working', 'background', 'window', 'starting'].includes(this.view.rows.find((r) => r.term === term)?.state ?? ''),
+    tell: (title, body) => this.on({ ev: 'notify', id: `auto:${Date.now()}`, title, body, path: '/' }),
+    changed: () => void this.refresh(),
+  });
+
   constructor(terms: Terms) { this.terms = terms; }
 
   start(): void {
@@ -95,7 +107,8 @@ export class Hub {
     // 폴더가 아직 없거나 잠깐 사라져도 아래 되풀이가 메운다
     try { const w = watch(join(sys.home, '.claude', 'sessions'), soon); w.on('error', () => {}); this.#stop.push(() => w.close()); } catch { /* 되풀이로 본다 */ }
     const t = setInterval(soon, 2000);
-    this.#stop.push(() => clearInterval(t), () => { if (timer) clearTimeout(timer); }, () => { this.#awake?.kill(); });
+    const auto = setInterval(() => void this.autos.tick(), 20_000);
+    this.#stop.push(() => clearInterval(t), () => clearInterval(auto), () => { if (timer) clearTimeout(timer); }, () => { this.#awake?.kill(); });
     soon();
   }
   stop(): void { this.terms.on = () => {}; for (const f of this.#stop) f(); this.#stop = []; }
@@ -168,7 +181,7 @@ export class Hub {
     if (since > m.seen && this.#watched(term)) this.tabs.set(term, { seen: now });
     const first = l && !m.name && !m.title ? await this.#first(l.sid) : '';
     return {
-      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || (l || m.sid ? '새 세션' : '셸'), named: !!m.name,
+      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid ? '새 세션' : '셸'), named: !!m.name,
       state, asks: items.length, line, since, fresh: state === 'idle' && since > m.seen, sid: m.sid,
     };
   }
@@ -214,6 +227,7 @@ export class Hub {
       tabs: this.tabs.tabs, rows, error,
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
+      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran }) => ({ id, name, on, every, at, bad, why, term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board);
     if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view }); }
@@ -249,7 +263,7 @@ export class Hub {
   /** 새 터미널. claude 면 셸이 뜬 뒤 ccr 를 친다. sid 를 주면 그 대화를 잇는다 */
   async open(o: Open): Promise<string> {
     const id = `term_${randomUUID()}`;
-    await this.#start(id, this.tabs.tabOf(o.near ?? '')?.id ?? randomUUID(), o, () => this.tabs.add(id, { folder: untilde(o.folder) }, o.near, o.dir));
+    await this.#start(id, this.tabs.tabOf(o.near ?? '')?.id ?? randomUUID(), o, () => this.tabs.add(id, { folder: untilde(o.folder), auto: o.auto?.name }, o.near, o.dir));
     return id;
   }
   async #start(id: string, tab: string, o: Open, then: () => void): Promise<void> {
@@ -258,7 +272,7 @@ export class Hub {
     if (o.sid) await this.#notTwice(o.sid);
     this.#opening.add(id);
     try { await this.terms.open(spec(id, tab, cwd, o.size ?? { cols: 120, rows: 40 })); then(); } finally { this.#opening.delete(id); }
-    if (o.claude) { this.#boot.set(id, Date.now() + 10_000); void typeWhenReady(this.terms, id, command(o.sid)).catch(() => {}); }
+    if (o.claude) { this.#boot.set(id, Date.now() + 10_000); void typeWhenReady(this.terms, id, o.auto?.line ?? command(o.sid)).catch(() => {}); }
     void this.refresh();
   }
   /** 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */

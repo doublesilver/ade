@@ -164,7 +164,7 @@ export class CardView {
       ...(c.put ? [el('p', { class: 'bar quiet' }, el('span', {}, `「${c.put}」로 치운 카드입니다.`), el('button', { type: 'button', onclick: () => this.#put(c, null) }, '되돌리기'))]
         : c.items.length && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
       ...(c.report ? [el('section', { class: 'body' }, el('h3', {}, '보고 원문'), markdown(c.report))] : []),
-      ...(c.order ? [el('section', { class: 'body' }, el('h3', {}, `은석님의 마지막 지시 · ${kst(c.orderAt)}`), markdown(c.order))] : []),
+      ...(c.order ? [el('section', { class: 'body' }, el('h3', {}, `마지막 지시 · ${kst(c.orderAt)}`), markdown(c.order))] : []),
     );
     sync();
   }

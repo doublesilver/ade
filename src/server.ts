@@ -71,7 +71,7 @@ export function app(port: number, hub: Hub, token: string): App {
   const badge = () => ({ type: 'badge', count: hub.board.cards.filter((c) => c.lane === '답할 것' || c.lane === '손이 필요한 것').length });
 
   const DO: Record<string, (b: any) => unknown> = {
-    new: async (b: { run: string } & Open) => ({ term: await hub.open({ ...b, claude: b.run === 'claude' }) }),
+    new: async (b: { run: string } & Open) => ({ term: await hub.open({ ...b, claude: b.run === 'claude', auto: undefined }) }),
     close: async (b: { term: string; sure?: boolean }) => ({ ask: await hub.close(b.term, b.sure === true) }),
     reopen: async (b: { term?: string }) => ({ term: await hub.reopen(b.term) }),
     revive: (b: { term: string }) => hub.revive(b.term),
@@ -86,6 +86,7 @@ export function app(port: number, hub: Hub, token: string): App {
       log('오르카에서 열기', c.sid);
       return { open: await openInOrca(c.pid) };
     },
+    auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
     ticket: () => { ticket = randomBytes(24).toString('hex'); return { url: url() }; },
   };
 
@@ -204,6 +205,8 @@ if (process.argv[1] === import.meta.filename) {
     writeState('conn.json', { url: at, token });
     hub.start();
     await serveCli(join(stateDir(), 'cli.sock'), hub.desk);
+    // 처음 켰을 때 한 번, 오르카에 걸어 두신 자동화를 꺼진 채로 옮겨 적는다
+    if (!process.env.GYEOLJAE_STATE && !hub.autos.all.length && hub.autos.orca()) void hub.autos.bring().catch((e: Error) => console.error(e.message));
     console.log(`ADE: ${at}/`);
     show(url());
   });

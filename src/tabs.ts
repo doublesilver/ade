@@ -11,6 +11,8 @@ export type Meta = {
   name: string;
   /** 자동으로 지은 이름. 세션이 꺼진 뒤에도 무엇이었는지 알 수 있게 남긴다 */
   title: string;
+  /** 은석님이 아니라 자동 처리가 띄운 것이면 그 이름 */
+  auto?: string;
   /** 마지막으로 이 터미널에서 돌던 대화 번호. 되살릴 때 쓴다 */
   sid: string;
   born: number;

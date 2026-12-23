@@ -1,6 +1,6 @@
 // 시험용 가짜 Claude. 진짜가 하는 것 가운데 우리가 기대는 것만 흉내 낸다: 등록부, 대화 기록, 입력 칸(붙여넣기·Ctrl+S·Enter), 상태 신호.
 // 입력 칸의 규칙은 진짜(2.1.357)에서 재어 옮겼다: 자리 표시는 흐리게, 빈 칸의 Ctrl+S 는 치워 둔 글을 꺼내고, 글이 있을 때는 먼저 치운 것을 버리고 치운다.
-// 쓰는 법: node fake-claude.mjs <가짜 집> [--resume <대화 번호>]
+// 쓰는 법: node fake-claude.mjs <가짜 집> [--resume <대화 번호>] [첫 지시]
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
@@ -55,3 +55,6 @@ process.stdin.on('data', (b) => {
 });
 mark('idle');
 whole();
+// 앞에 「--무엇」이 없는 인자는 첫 지시다
+const first = process.argv.slice(3).find((a, i, all) => !a.startsWith('--') && !all[i - 1]?.startsWith('--'));
+if (first) submit(first);
