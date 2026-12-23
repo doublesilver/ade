@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { probe } from './boot.ts';
 import type { Card } from './cards.ts';
 import { serveCli } from './cli.ts';
 import { Hub, type Open, type Push } from './hub.ts';
@@ -196,7 +197,7 @@ if (process.argv[1] === import.meta.filename) {
   process.on('unhandledRejection', (e) => console.error(`${new Date().toISOString()} ${(e as Error)?.stack ?? e}`));
   server.once('error', async (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EADDRINUSE') throw e;
-    const r = await fetch(`${at}/api/ticket`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
+    const r = await probe(at, token) !== 'ours' ? null : await fetch(`${at}/api/ticket`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
     if (!r?.url) { console.error(`${port}번을 다른 프로그램이 쓰고 있습니다. PORT=4500 npm start 처럼 다른 번호로 띄워 주세요.`); process.exit(1); }
     console.log('이미 켜져 있어 화면만 엽니다.');
     show(r.url);

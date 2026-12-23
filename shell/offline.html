@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>ADE</title>
+<style>
+  body { margin: 0; padding: 56px; background: #282c34; color: #d7dae0; font: 15px/1.7 -apple-system, sans-serif; }
+  h1 { font-size: 19px; }
+  .why { color: #f0a060; white-space: pre-wrap; }
+  .dim { color: #8b92a0; word-break: break-all; user-select: text; }
+</style>
+<h1 id="now">화면 서버에 붙는 중입니다</h1>
+<p class="why" id="why"></p>
+<p>터미널 세션은 별도 프로세스가 붙들고 있어 그대로 돌고 있습니다. 서버가 켜지면 저절로 넘어갑니다.</p>
+<p class="dim" id="log"></p>
+<script>
+  function show(s) {
+    document.getElementById('now').textContent = s.now
+    document.getElementById('why').textContent = s.why
+    document.getElementById('log').textContent = '기록: ' + s.log
+  }
+</script>
+</html>

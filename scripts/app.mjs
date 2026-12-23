@@ -1,0 +1,194 @@
+// 맥 앱 둘을 만든다. ADE.app 은 창, ADE Host.app 은 공식 node 실행 파일만 담아 맥의 권한이 붙는 자리다.
+//   node scripts/app.mjs build   [--out 폴더] [--sign "서명 이름"]   (서명 이름이 없으면 ad-hoc)
+//   node scripts/app.mjs install [--out 폴더]                        (~/Applications 로 바꿔 넣는다)
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+const repo = resolve(import.meta.dirname, '..');
+const APP = { name: 'ADE', id: 'kr.ingstory.ade' }, HOST = { name: 'ADE Host', id: 'kr.ingstory.ade.host' };
+const NODE = `node-v${process.versions.node}-darwin-arm64`;
+const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const clone = (from, to) => run('/bin/cp', '-Rc', from, to);
+
+function plist(file, values) {
+  for (const [key, v] of Object.entries(values)) run('/usr/bin/plutil', '-replace', key, typeof v === 'boolean' ? '-bool' : '-string', String(v), file);
+}
+const USES = Object.fromEntries(['NSDesktopFolderUsageDescription', 'NSDocumentsFolderUsageDescription', 'NSDownloadsFolderUsageDescription', 'NSLocalNetworkUsageDescription', 'NSAppleEventsUsageDescription'].map((k) => [k, '터미널에서 돌리는 프로그램이 씁니다']));
+
+/** 실행 파일의 LC_UUID 를 앱 고유값으로 바꾼다. 그대로 두면 같은 node·Electron 을 쓰는 다른 앱과 로컬 네트워크 허락이 섞인다(TN3179) */
+function uuid(file, id) {
+  const b = readFileSync(file);
+  if (b.readUInt32LE(0) !== 0xfeedfacf) throw new Error(`${file}: arm64 실행 파일이 아닙니다`);
+  for (let i = 0, p = 32; i < b.readUInt32LE(16); i++, p += b.readUInt32LE(p + 4)) {
+    if (b.readUInt32LE(p) !== 0x1b) continue;
+    const u = createHash('sha256').update(id).digest().subarray(0, 16);
+    u[6] = (u[6] & 0x0f) | 0x80;
+    u[8] = (u[8] & 0x3f) | 0x80;
+    u.copy(b, p + 8);
+    return writeFileSync(file, b);
+  }
+  throw new Error(`${file}: UUID 를 찾지 못했습니다`);
+}
+
+const sign = (identity, path) => run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', path);
+/** codesign 은 알림을 표준오류로 낸다 */
+const signature = (path, ...args) => { const r = spawnSync('/usr/bin/codesign', [...args, path], { encoding: 'utf8' }); return r.stdout + r.stderr; };
+function check(path, id, identity) {
+  run('/usr/bin/codesign', '--verify', '--deep', '--strict', path);
+  const got = /^Identifier=(.*)$/m.exec(signature(path, '-d', '-v'))?.[1];
+  if (got !== id) throw new Error(`${path}: 서명 식별자가 ${got} 입니다(${id} 여야 합니다)`);
+  // ad-hoc 은 만들 때마다 신원이 바뀐다. 이름으로 서명했으면 신원이 내용 지문이 아니라 식별자와 인증서여야 한다
+  const need = signature(path, '-d', '-r-');
+  if (identity !== '-' && (!need.includes(`identifier "${id}"`) || !need.includes('anchor apple'))) throw new Error(`${path}: 서명 신원이 인증서에 묶이지 않았습니다`);
+}
+
+/** nodejs.org 의 묶음을 받아(이미 있으면 그대로) SHASUMS256 과 대조하고 실행 파일을 꺼낸다 */
+async function officialNode(into) {
+  const dir = process.env.ADE_NODE_DIST ?? join(homedir(), '.cache', 'ade', 'node');
+  mkdirSync(dir, { recursive: true });
+  for (const f of [`${NODE}.tar.gz`, 'SHASUMS256.txt']) {
+    const to = join(dir, f);
+    // 판이 바뀌면 지난 판의 지문 목록은 다시 받는다
+    if (existsSync(to) && (f !== 'SHASUMS256.txt' || readFileSync(to, 'utf8').includes(NODE))) continue;
+    const r = await fetch(`https://nodejs.org/dist/v${process.versions.node}/${f}`);
+    if (!r.ok) throw new Error(`nodejs.org 에서 ${f} 을(를) 받지 못했습니다(${r.status})`);
+    writeFileSync(to, Buffer.from(await r.arrayBuffer()));
+  }
+  const tar = join(dir, `${NODE}.tar.gz`);
+  const want = readFileSync(join(dir, 'SHASUMS256.txt'), 'utf8').split('\n').find((l) => l.endsWith(`  ${NODE}.tar.gz`))?.split(' ')[0];
+  if (!want || createHash('sha256').update(readFileSync(tar)).digest('hex') !== want) throw new Error(`${tar}: SHASUMS256 과 다릅니다. 지우고 다시 받아 주세요`);
+  run('/usr/bin/tar', '-xzf', tar, '-C', into, `${NODE}/bin/node`);
+  return join(into, NODE, 'bin', 'node');
+}
+
+/** 앱에 적어 둘 node 자리. 판올림에도 남게 PATH 의 이름(Homebrew 의 연결)을 먼저 쓴다 */
+const nodePath = () => (process.env.PATH ?? '').split(delimiter).map((d) => join(d, 'node'))
+  .find((p) => existsSync(p) && realpathSync(p) === realpathSync(process.execPath)) ?? process.execPath;
+
+function hostBundle(to, node, identity) {
+  const c = join(to, 'Contents'), bin = join(c, 'MacOS', HOST.name), info = join(c, 'Info.plist');
+  mkdirSync(join(c, 'MacOS'), { recursive: true });
+  clone(node, bin);
+  writeFileSync(info, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n');
+  plist(info, { CFBundleIdentifier: HOST.id, CFBundleExecutable: HOST.name, CFBundleName: HOST.name, CFBundlePackageType: 'APPL', CFBundleShortVersionString: process.versions.node, CFBundleVersion: process.versions.node, LSUIElement: true, ...USES });
+  uuid(bin, HOST.id);
+  sign(identity, to);
+}
+
+function windowBundle(to, identity) {
+  clone(join(repo, 'node_modules/electron/dist/Electron.app'), to);
+  const c = join(to, 'Contents'), info = join(c, 'Info.plist'), res = join(c, 'Resources'), code = join(res, 'app');
+  renameSync(join(c, 'MacOS/Electron'), join(c, 'MacOS', APP.name));
+  rmSync(join(res, 'default_app.asar'));
+  rmSync(join(res, 'electron.icns'), { force: true });
+  mkdirSync(code);
+  for (const f of ['package.json', 'main.mjs', 'preload.cjs', 'offline.html']) cpSync(join(repo, 'shell', f), join(code, f));
+  writeFileSync(join(code, 'where.json'), JSON.stringify({ repo, node: nodePath() }));
+  cpSync(join(repo, 'shell/icon.icns'), join(res, 'icon.icns'));
+  plist(info, {
+    CFBundleIdentifier: APP.id, CFBundleExecutable: APP.name, CFBundleName: APP.name, CFBundleDisplayName: APP.name, CFBundleIconFile: 'icon.icns',
+    CFBundleShortVersionString: '1.0.0', CFBundleVersion: '1.0.0', ...USES,
+    // 시험용: Dock 에도 뜨지 않게
+    ...(process.env.ADE_LSUI === '1' ? { LSUIElement: true } : {}),
+  });
+  const frameworks = join(c, 'Frameworks');
+  for (const h of ['', ' (GPU)', ' (Plugin)', ' (Renderer)']) {
+    const helper = join(frameworks, `${APP.name} Helper${h}.app`), hc = join(helper, 'Contents');
+    renameSync(join(frameworks, `Electron Helper${h}.app`), helper);
+    renameSync(join(hc, 'MacOS', `Electron Helper${h}`), join(hc, 'MacOS', `${APP.name} Helper${h}`));
+    plist(join(hc, 'Info.plist'), { CFBundleExecutable: `${APP.name} Helper${h}`, CFBundleName: `${APP.name} Helper${h}`, CFBundleIdentifier: `${APP.id}.helper${h.replace(/[ ()]/g, (x) => (x === '(' ? '.' : ''))}` });
+  }
+  uuid(join(c, 'MacOS', APP.name), APP.id);
+  // 안쪽부터 서명한다
+  const inner = run('/usr/bin/find', join(frameworks, 'Electron Framework.framework/Versions/A'), '-type', 'f', '(', '-name', '*.dylib', '-o', '-perm', '+111', ')', '!', '-name', 'Electron Framework');
+  for (const f of inner.split('\n').filter(Boolean)) sign(identity, f);
+  for (const f of run('/bin/ls', frameworks).split('\n').filter((x) => x.endsWith('.framework'))) sign(identity, join(frameworks, f));
+  for (const f of run('/bin/ls', frameworks).split('\n').filter((x) => x.endsWith('.app'))) sign(identity, join(frameworks, f));
+  sign(identity, to);
+}
+
+async function build(out, identity) {
+  const work = mkdtempSync(join(tmpdir(), 'ade-build-'));
+  try {
+    const node = await officialNode(work);
+    const app = join(work, `${APP.name}.app`), host = join(work, `${HOST.name}.app`);
+    hostBundle(host, node, identity);
+    windowBundle(app, identity);
+    check(host, HOST.id, identity);
+    check(app, APP.id, identity);
+    // 다 되고 확인한 뒤에만 내놓는다
+    mkdirSync(out, { recursive: true });
+    const old = join(work, 'old');
+    mkdirSync(old);
+    replace([[app, APP], [host, HOST]].map(([from, { name, id }]) => ({ name, id, from, to: join(out, `${name}.app`) })), identity, (path, name) => {
+      const back = `${path}.old`;
+      rmSync(back, { recursive: true, force: true });
+      renameSync(path, back);
+      return back;
+    });
+    for (const { name } of [APP, HOST]) rmSync(join(out, `${name}.app.old`), { recursive: true, force: true });
+    console.log(`만들었습니다: ${out}`);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+const running = (bundle) => run('/bin/ps', '-axo', 'comm=').split('\n').some((p) => p.startsWith(`${bundle}/`));
+const cdhash = (bundle) => /^CDHash=(.*)$/m.exec(signature(bundle, '-d', '-vvv'))?.[1];
+/** 옮긴 자리를 돌려준다. /usr/bin/trash 로 버리면 자리를 모른다 */
+function trash(path, name) {
+  try {
+    mkdirSync(join(homedir(), '.Trash'), { recursive: true });
+    const to = join(homedir(), '.Trash', `${name} ${Date.now()}.app`);
+    renameSync(path, to);
+    return to;
+  } catch (e) {
+    if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+    run('/usr/bin/trash', path);
+  }
+}
+
+/** 놓을 곳 옆에 다 복사해 서명까지 확인한 뒤에만 옛것을 치운다. 중간에 실패해도 쓰던 앱은 그대로다 */
+function replace(items, identity, discard) {
+  const stage = mkdtempSync(join(items[0].to, '..', '.ade-new-'));
+  try {
+    const next = items.map((p) => join(stage, `${p.name}.app`));
+    items.forEach((p, i) => { clone(p.from, next[i]); check(next[i], p.id, identity); });
+    items.forEach((p, i) => {
+      const back = existsSync(p.to) ? discard(p.to, p.name) : null;
+      try { renameSync(next[i], p.to); } catch (e) { if (back) renameSync(back, p.to); throw e; }
+    });
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
+function install(out) {
+  const dest = join(homedir(), 'Applications');
+  const pairs = [APP, HOST].map(({ name, id }) => ({ name, id, from: join(out, `${name}.app`), to: join(dest, `${name}.app`) }));
+  for (const p of pairs) if (!existsSync(p.from)) throw new Error(`${p.from} 이(가) 없습니다. 먼저 build 를 돌려 주세요`);
+  const [app, host] = pairs;
+  if (running(app.to)) throw new Error('ADE 가 켜져 있습니다. 끄고 다시 해 주세요');
+  // Host 는 세션을 붙들고 늘 돌 수 있다. 같은 것이면 건드리지 않고, 다를 때만 꺼져 있기를 요구한다
+  const sameHost = existsSync(host.to) && cdhash(host.to) === cdhash(host.from);
+  const keepHost = !sameHost && running(host.to);
+  const put = sameHost || keepHost ? [app] : pairs;
+  mkdirSync(dest, { recursive: true });
+  // 넣을 때는 서명 이름을 모른다. 온전한지와 식별자만 본다
+  replace(put, '-', trash);
+  for (const p of put) console.log(`넣었습니다: ${p.to}`);
+  if (keepHost) console.log(`ADE Host 는 그대로 두었습니다. 지금 돌고 있어 바꾸지 않았습니다.
+Host 까지 바꾸려면 세션을 모두 끝내고 다시 install 해 주세요. launchd 를 켜 두었으면 그 전에 서버도 내려 주세요:
+  launchctl bootout gui/${process.getuid()}/kr.ingstory.ade.server`);
+}
+
+try {
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' }, sign: { type: 'string' } } });
+  const out = resolve(values.out ?? join(homedir(), '.cache', 'ade', 'app'));
+  if (positionals[0] === 'build') await build(out, values.sign ?? '-');
+  else if (positionals[0] === 'install') install(out);
+  else throw new Error('쓰는 법: node scripts/app.mjs build [--out 폴더] [--sign "이름"] | install [--out 폴더]');
+} catch (e) {
+  console.error(e.stderr ? `${e.message.split('\n')[0]}\n${e.stderr}` : e.message);
+  process.exit(1);
+}
