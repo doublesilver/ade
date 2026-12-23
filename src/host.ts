@@ -164,13 +164,12 @@ function handle(c: Client, m: Ask, reply: (v: object) => void): void {
     case 'type': t.info.typed = Date.now(); return void t.pty?.write(m.d);
     case 'size': {
       const cols = Math.min(500, Math.max(20, m.cols | 0)), rows = Math.min(300, Math.max(5, m.rows | 0));
-      return inOrder(t, () => {
-        if (t.info.cols === cols && t.info.rows === rows) return;
-        t.vt.resize(cols, rows);
-        t.pty?.resize(cols, rows);
-        Object.assign(t.info, { cols, rows });
-        tell(t, { ev: 'size', id: m.id, cols, rows });
-      });
+      if (t.info.cols === cols && t.info.rows === rows) return;
+      // resize 는 밀린 글을 옛 크기로 다 그린 뒤에 크기를 바꾼다. inOrder 안에서 부르면 뒤에 온 크기가 먼저 먹고 앞선 크기로 끝난다
+      t.vt.resize(cols, rows);
+      t.pty?.resize(cols, rows);
+      Object.assign(t.info, { cols, rows });
+      return tell(t, { ev: 'size', id: m.id, cols, rows });
     }
     case 'text': return inOrder(t, () => reply({ text: text(t, m.lines) }));
     case 'tag': Object.assign(t.info.tag, m.tag); changed(); return reply({ info: t.info });

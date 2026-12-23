@@ -133,6 +133,20 @@ test('창 크기는 프로그램과 모든 화면에 함께 닿는다', async ()
   a.l.close(); b.l.close();
 });
 
+test('창을 끌어 크기가 몰아쳐도 마지막 크기로 끝난다', async () => {
+  const t = await sh('trap "stty size" WINCH; while :; do echo .; sleep 0.02; done'), s = await screen(t.id), sizes: string[] = [];
+  await wait(() => s.seen.snaps, '붙음');
+  const draw = s.l.on;
+  s.l.on = (e) => { if (e.ev === 'size') sizes.push(`${e.cols}x${e.rows}`); draw(e); };
+  const all = [[100, 30], [90, 25], [70, 20], [132, 43]];
+  for (const [cols, rows] of all) s.l.tell({ do: 'size', id: t.id, cols, rows });
+  await wait(() => sizes.length === all.length, '크기 소식');
+  assert.deepEqual(sizes, all.map((x) => x.join('x')), '차례가 뒤집히지 않는다');
+  await wait(() => s.text().includes('43 132'), '프로그램이 아는 크기');
+  assert.deepEqual([(await terms.list()).find((i) => i.id === t.id)!.cols, s.vt.cols, s.vt.rows], [132, 132, 43]);
+  s.l.close();
+});
+
 test('화면 아래가 비어 있어도 글이 있는 마지막 줄부터 읽는다', async () => {
   const t = await sh('echo 하나; echo 둘; echo 셋; sleep 5');
   await wait(async () => (await terms.text(t.id)).includes('셋'), '셋');
