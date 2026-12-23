@@ -96,11 +96,21 @@ export class Panes {
     if (box && !box.querySelector(':scope > .bar-drag:active')) this.#at(box, l.at);
     l.kids.forEach((k, i) => this.#sizes(k, [...path, i]));
   }
+  /** 되살린 터미널은 번호만 같은 새것이다. 끝난 것을 그리던 칸은 버리고 처음부터 받는다 */
+  #renew(t: string, p: Pane): void {
+    const held = p.box.contains(document.activeElement);
+    p.view.dispose();
+    p.view = openTerm(t, this.#wire, this.#hooks, this.#px);
+    p.box.querySelector('.pane-term')!.append(p.view.el);
+    p.view.fit();
+    if (held) p.view.focus();
+  }
   /** 칸마다 이름을 적고, 끊기거나 끝난 칸에는 까닭과 할 수 있는 일을 덮어 보인다 */
   label(rows: Row[]): void {
     for (const [t, p] of this.#panes) {
       const r = rows.find((x) => x.term === t), dead = r?.state === 'lost' || r?.state === 'ended';
       p.name.textContent = r?.name ?? '';
+      if (r && !dead && !p.dead.hidden) this.#renew(t, p);
       if (p.dead.hidden === dead || p.dead.dataset.line !== r?.line) {
         p.dead.hidden = !dead;
         p.dead.dataset.line = r?.line ?? '';

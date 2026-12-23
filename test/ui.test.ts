@@ -154,6 +154,23 @@ test('다시 읽어도 보던 탭과 화면이 돌아온다', async () => {
   await wait(async () => /\n다시 붙음\n/.test(await terms.text(t)), '다시 붙은 뒤에도 칠 수 있다');
 });
 
+test('끝난 칸에서 새 셸을 열면 그 자리에서 바로 칠 수 있다', async () => {
+  const t = await focused();
+  await type('echo 옛것; exit 3');
+  await key('Enter');
+  await c.until(`document.querySelector('.pane[data-term="${t}"] .pane-dead')?.hidden === false`);
+  await press('새 셸 열기', '.pane-dead:not([hidden])');
+  await wait(() => row(t)?.state === 'shell', '새 셸');
+  await at(t);
+  await type('echo 새것이다');
+  await key('Enter');
+  await wait(async () => /\n새것이다\n/.test(await terms.text(t)), '친 글이 새 셸에 닿음');
+  const seen = `document.querySelector('.pane[data-term="${t}"] .xterm-rows').textContent`;
+  await c.until(`${seen}.includes('새것이다')`);
+  assert.ok(!(await c.js(seen) as string).includes('옛것'), '끝난 셸의 글은 남지 않는다');
+  assert.deepEqual(c.errors, []);
+});
+
 test('Claude 세션은 무엇이 끊기는지 보이고 한 번 묻는다. ⌘⇧T 로 되살아난다', async () => {
   const b = await r.claude(join(r.home, 'projects/다라'));
   await say(b, '뒤에서 시험을 돌려줘');
