@@ -62,7 +62,9 @@ export async function theirs(lives: Live[]): Promise<Theirs[]> {
     return s.agent === 'claude' && id && cwd && b.tabs.has(tabOf(s.paneKey)) && !on.some((x) => x.key === s.paneKey) && !lives.some((l) => l.sid === id)
       ? [transcriptOf(id, cwd).then((path): Theirs => ({ ...named(s.paneKey), term: '', pid: 0, sid: id, folder: cwd, status: path ? 'off' : 'gone', since: s.updatedAt ?? 0 }))] : [];
   }));
-  const order = (x: Theirs) => b.tabs.get(tabOf(x.key))?.at ?? Infinity;
+  // 한 탭에 나눠 두신 칸은 보시던 차례(왼쪽 위부터)로 놓는다
+  const leaves = (n?: Split): string[] => (!n ? [] : n.type === 'leaf' ? [n.leafId] : [...leaves(n.first), ...leaves(n.second)]);
+  const order = (x: Theirs) => (b.tabs.get(tabOf(x.key))?.at ?? Infinity) * 100 + leaves(b.roots.get(tabOf(x.key))).indexOf(x.key.split(':')[1]);
   return [on, ...['off', 'gone'].map((s) => off.filter((x) => x.status === s))].flatMap((g) => g.toSorted((x, y) => order(x) - order(y)));
 }
 

@@ -21,7 +21,8 @@ o.write('tabsByWorktree', 'repo::/x', [{ id: 'a1', customTitle: '크롤러 작�
 o.write('tabsByWorktree', 'repo::/y', [{ id: 'c3', customTitle: ' 옛 대화 ' }]);
 o.write('terminalLayoutsByTabId', 'a1', { root: split('vertical', leaf('11'), split('horizontal', leaf('12'), leaf('13')), 0.3) });
 o.write('terminalLayoutsByTabId', 'c3', { root: leaf('31') });
-const one = await o.claude('a1:11', T(1), folder), two = await o.claude('a1:12', T(2), folder), off = await o.claude('9:9', '', other);
+// 오른쪽 칸을 먼저 띄우셨어도 목록에는 왼쪽부터 나온다
+const two = await o.claude('a1:12', T(2), folder), one = await o.claude('a1:11', T(1), folder), off = await o.claude('9:9', '', other);
 process.kill(off.pid, 'SIGKILL');
 o.asleep('c3:31', off.sid, other);
 
