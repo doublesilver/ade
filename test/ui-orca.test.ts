@@ -1,5 +1,6 @@
 // 오르카에서 옮겨 오는 창: 무엇을 끄게 되는지 보고 고르시고, 끊기는 것은 스스로 고르셔야만 옮긴다.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fakeOrca, leaf, split } from './fake-orca.ts';
@@ -38,6 +39,18 @@ test('쉬는 것만 미리 골라져 있고, 고르신 것만 차례로 옮겨 �
   assert.deepEqual([one, two].map((x) => hub.view.rows.some((y) => y.sid === x.sid)), [true, true]);
 });
 
+test('오르카의 세션에 창이 떠도 무엇이 떴는지가 앞에 보이고, 이름은 한 번만 적힌다', async () => {
+  const x = await o.claude('d4:43', T(7), folder), f = join(p.home, '.claude/sessions', `${x.pid}.json`), was = readFileSync(f, 'utf8');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(was), status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() }));
+  await wait(() => hub.board.cards.some((k) => k.pid === x.pid && k.by === 'window'), '창');
+  await go();
+  const at = `[...document.querySelectorAll('#asks .entry')].find((e) => e.querySelector('strong').textContent === '허락을 묻는 창이 떠 있습니다')?.querySelector('small').textContent`;
+  await c.until(at);
+  assert.match(await c.js(at), /^[^·]* · [^·:]+ · 오르카$/);
+  writeFileSync(f, was);
+  await hub.latest();
+});
+
 test('첫 세션이 여기서 뜨지 않으면 나머지는 오르카에 둔다', async () => {
   const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), bare = shell.claude, up = sys.upFor;
   const six = await o.claude('d4:42', T(6), folder);
@@ -47,12 +60,12 @@ test('첫 세션이 여기서 뜨지 않으면 나머지는 오르카에 둔다'
   await type('오르카에서');
   await c.until(`document.querySelector('.choices button b')?.textContent === '오르카에서 옮겨 오기'`);
   await key('Enter');
-  await c.until(`[...document.querySelectorAll('.sweep label input')].filter((x) => x.checked).length === 2`);
+  await c.until(`[...document.querySelectorAll('.sweep label input')].filter((x) => x.checked).length === 3`);
   [shell.claude, sys.upFor] = ['true', 800];
-  await press('2개 옮겨 오기', 'dialog');
+  await press('3개 옮겨 오기', 'dialog');
   await c.until(`document.getElementById('toast').textContent.startsWith('0개를 옮겨 왔습니다')`, 20_000);
   [shell.claude, sys.upFor] = [bare, up];
-  assert.match(await toast(), /나머지 1개는 오르카에 그대로 두었습니다.*오르카의 칸은 그대로 두었습니다/);
+  assert.match(await toast(), /나머지 2개는 오르카에 그대로 두었습니다.*오르카의 칸은 그대로 두었습니다/);
   assert.equal(six.status(), 'idle');
-  assert.match(await strip(), /^오르카에 세션 3개/);
+  assert.match(await strip(), /^오르카에 세션 4개/);
 });

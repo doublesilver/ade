@@ -2,7 +2,7 @@
 // 대조에 실패한 것은 고쳐 쓰지 않고 버리거나 「확인 못 함」으로 드러낸다.
 import type { RawItem } from './judge.ts';
 import type { Report } from './transcript.ts';
-import { choices, LEAD, read, say } from './words.ts';
+import { choices, LEAD, PASTED, read, say } from './words.ts';
 
 export type Item = Omit<RawItem, 'options'> & {
   options: string[];
@@ -162,7 +162,7 @@ export function missed(last: Report): Item[] {
 }
 
 /** 화면이 여러 줄을 붙여 넣으면 앞뒤에 표시가 붙고, 그림은 맨 앞으로 옮겨진다 */
-const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(/<\/?pasted_content[^>]*>/g, '\n').replace(/\[Image #\d+\]/g, '').split('\n').map((l) => l.trim());
+const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(PASTED, '\n').replace(/\[Image #\d+\]/g, '').split('\n').map((l) => l.trim());
 /** 앞서 보여 드린 물음 가운데, 그 뒤에 하신 말씀(차례대로)으로 정하신 것이 똑똑하지 않은 것. 단추로 고르신 것은 정해졌고, 「아직 답하지 않았습니다」 아래에 적힌 것(held)은 정하지 않으셨다. 나머지(ask)는 말씨를 읽어야 안다 */
 export function sift(items: Item[], texts: string[]): { held: Item[]; ask: Item[] } {
   const now = new Map<Item, 'held' | 'ask' | 'shut'>(items.map((i) => [i, 'ask']));

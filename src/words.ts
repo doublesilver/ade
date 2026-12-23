@@ -7,6 +7,8 @@ export const HOLD = '아래는 아직 답하지 않았습니다. 진행하지 �
 export const LEAD = '아래는 제가 보내는 말입니다. ';
 /** 붙여 넣기 전에 따로 치는 말. 짧은 글에는 없다. 「/goal …」 같은 명령은 그 낱말을 쳐야 명령으로 읽힌다 */
 export const lead = (s: string): string => (s.length > 780 || s.includes('\n') ? /^\/[\w:-]+ (?=\S)/.exec(s)?.[0] ?? LEAD : '');
+/** Claude 가 붙여 넣은 글을 감싸 적는 표시. 치신 글이 아니다 */
+export const PASTED = /<\/?pasted_content[^>]*>/g;
 /** 다른 세션이 대신 친 글 앞에 붙는다. 없으면 받는 세션도 카드도 은석님 말씀(승인)으로 읽는다. 읽는 쪽은 글 맨 앞에 있을 때만 믿는다 */
 export const relay = (from: string) => `[다른 세션 ${from} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
 export const RELAYED = /^\s*\[다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다\]/;

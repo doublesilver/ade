@@ -253,7 +253,7 @@ export class Hub {
       this.#boot.delete(term); this.#gone.delete(term); this.#tried.delete(term);
       if (m.cut) cut(0);
       state = ({ waiting: 'window', busy: 'working', shell: 'background', idle: 'idle' } as const)[l.status];
-      line = state === 'window' ? field(info.said[''] ?? '', 'msg') || card?.title || '고르는 창이 떠 있습니다'
+      line = state === 'window' ? field(info.said[''] ?? '', 'msg') || card?.now || '고르는 창이 떠 있습니다'
         : card?.stuck ? card.stuck.split('\n')[0]
           : state === 'background' ? running(info).join(', ') || '뒤에서 도는 것이 있습니다'
             : (state === 'idle' ? card?.done : card?.now) ?? '';

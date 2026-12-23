@@ -2,7 +2,7 @@
 import { open, stat } from 'node:fs/promises';
 import type { Live } from './live.ts';
 import { inTurn, prompt, squeeze } from './prompt.ts';
-import { LEAD, lead } from './words.ts';
+import { LEAD, lead, PASTED } from './words.ts';
 
 /** left: 글은 들어갔는데 Enter 를 치지 못해 입력 칸에 남아 있음 · unknown: 쳤지만 접수를 확인하지 못함 */
 export type Sent = {
@@ -32,7 +32,7 @@ const paste = (s: string) => `\x1b[200~${s}\x1b[201~`;
 /** 그림 경로만 있는 줄. Claude 가 그림으로 바꿔 「[Image #1]」로 적는다 */
 const PICTURES = /^[^\S\n]*(?:(?:\\.|[^\s\\])+\.(?:png|jpe?g|gif|webp)(?=\s|$)[^\S\n]*)+$/gim, MARK = /\[Image #\d+\]/g;
 /** Claude 는 보이지 않는 글자를 빼고, 붙여 넣은 여러 줄은 꼬리표로 감싸 적는다. 그림 자리와 앞에 친 한 줄까지 걷어 내야 보낸 글만 남는다 */
-const bare = (s: string) => squeeze(s.replace(/<\/?pasted_content[^>]*>/g, '').replace(PICTURES, '').replace(MARK, '')).replace(/[\u200b-\u200d\u2060]/g, '').replace(squeeze(LEAD), '');
+const bare = (s: string) => squeeze(s.replace(PASTED, '').replace(PICTURES, '').replace(MARK, '')).replace(/[\u200b-\u200d\u2060]/g, '').replace(squeeze(LEAD), '');
 /** 화면에서 읽은 글은 테두리나 기호가 섞이므로 글자만 견준다 */
 const core = (s: string) => bare(s).replace(/[^\p{L}\p{N}]/gu, '');
 

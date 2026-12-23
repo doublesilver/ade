@@ -189,7 +189,7 @@ const SHOWN = ['답할 것', '손이 필요한 것', '묵은 물음'], REST = ['
 function item(c: Card): HTMLElement {
   const first = c.items.find((i) => i.kind !== '손') ?? c.items[0], hot = c.items.map((i) => i.deadline).filter(Boolean).sort()[0], r = rowOf(c.terminal);
   // 물음이 없는 줄은 이름을 앞에 두고, 아래 줄에 지금 어떤지를 적는다
-  const name = r?.name ?? c.title, now = c.by === 'failed' ? '요약하지 못했습니다. 원문을 봐 주세요' : r?.line || c.now || c.running || c.done, line = first ? first.ask : mine(c) && now ? now : name;
+  const name = r?.name ?? (c.by === 'window' ? c.name : c.title), now = c.by === 'failed' ? '요약하지 못했습니다. 원문을 봐 주세요' : r?.line || c.now || c.running || c.done, line = first ? first.ask : mine(c) && now ? now : name;
   return el('button', { type: 'button', class: `entry${mine(c) ? '' : ' calm'}`, 'data-id': c.id, 'data-key': keyOf(c), 'aria-current': String(keyOf(c) === picked), onclick: () => pick(keyOf(c)) },
     el('strong', {}, first ? kindTag(first.kind) : null, line),
     el('small', {}, hot ? el('span', { class: hot <= today() ? 'warn' : '' }, `${due(hot)} · `) : null,

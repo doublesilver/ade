@@ -233,8 +233,11 @@ test('요약이 실패했거나 창이 잠깐 뜬 사이에 열어 보셔도, �
     const b = await start();
     state(b, 'waiting', waiting);
     await wait(() => row(b)?.state === 'window', `창: ${waiting}`);
+    // 무엇을 고르라는지 모르는 창은 처음 20초 동안 접힌 「도는 중」에 있다
+    await c.js(`document.querySelectorAll('#asks details').forEach((x) => { x.open = true; })`);
     await p.click(p.entry(b));
     await c.until(`document.querySelector('.card')?.textContent.includes('터미널에서 직접 골라')`);
+    if (waiting === 'permission prompt') assert.equal(await c.js(`document.querySelector('${p.entry(b)} strong').textContent`), '허락을 묻는 창이 떠 있습니다', '옛 보고가 아니라 지금 뜬 창이 앞에 보인다');
     state(b, 'idle');
     await wait(() => card(b)?.items.length === 2, '물음이 돌아옴');
     await c.until(`${answer}?.startsWith(${JSON.stringify(want)})`);

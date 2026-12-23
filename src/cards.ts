@@ -7,6 +7,7 @@ import { sys } from './live.ts';
 import type { Session } from './sources.ts';
 import { answered, keep, put, readState, writeState, type Reason } from './state.ts';
 import { within, type Digest, type Report } from './transcript.ts';
+import { PASTED } from './words.ts';
 
 export type Lane = '답할 것' | '손이 필요한 것' | '묵은 물음' | '읽는 중' | '도는 중' | '끝남';
 export type Card = {
@@ -230,14 +231,14 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   const base = {
     id: `${s.sid}:${s.pid}`, sid: s.sid, name, title: name, folder: s.folder, terminal: s.terminal, pid: s.pid, at: last?.at ?? d?.now?.at ?? d?.human?.at ?? 0,
     items: lost.filter((i) => !told(i)), plans: [] as string[], closed: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
-    report: mask(last?.text ?? d?.now?.text ?? ''), order: mask(d?.human?.text ?? '').slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, halted, key: '', put: null as Reason | null, sent: null as Card['sent'],
+    report: mask(last?.text ?? d?.now?.text ?? ''), order: mask((d?.human?.text ?? '').replace(PASTED, '\n').trim()).slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, halted, key: '', put: null as Reason | null, sent: null as Card['sent'],
   };
   /** 멈춘 때. 마지막 보고는 그보다 훨씬 앞일 수 있다 */
   const stopped = Math.max(base.at, d?.stuck?.at ?? s.since);
   if (s.state === 'window' && d?.ask) return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at: d.ask.at, items: askItems(d.ask) };
   // 무엇을 고르라는지 모르는 창은 한도 안내처럼 저절로 닫히는 것일 수 있다. 허락 창만은 바로 알린다
   if (s.state === 'window' && s.waitingFor !== 'permission prompt' && now - s.since <= HANDOVER) return { ...base, lane: '도는 중', by: 'window' };
-  if (s.state === 'window') return { ...base, at: s.since, lane: '손이 필요한 것', by: 'window', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
+  if (s.state === 'window') { const now = `${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다`; return { ...base, at: s.since, lane: '손이 필요한 것', by: 'window', now, title: `${name}: ${now}` }; }
   // 막 띄워 아직 말을 나누지 않은 세션은 기록 파일이 없다
   if (!s.path && s.state === 'idle') return { ...base, lane: '끝남', by: 'none' };
   // 기록을 못 읽은 세션은 끝난 것이 아니라 모르는 것이다

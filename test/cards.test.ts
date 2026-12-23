@@ -457,6 +457,10 @@ test('한도에 걸려도 20초는 다른 계정으로 넘어가는지 지켜본
   assert.equal(toCard(s('idle'), g, now + 10_000).lane, '손이 필요한 것');
   const w = (ago: number, waitingFor = 'input needed') => toCard({ ...s('window'), since: now - ago, waitingFor }, empty(), now).lane;
   assert.deepEqual([w(5000), w(21_000), w(5000, 'permission prompt')], ['도는 중', '손이 필요한 것', '손이 필요한 것']);
+  // 옛 보고가 아니라 지금 뜬 창이 앞에 보인다
+  const x = toCard({ ...s('window'), waitingFor: 'permission prompt' }, d('배포를 마쳤습니다.'), now);
+  assert.equal(toCard(s('idle'), { ...d('네.'), human: { at: T - 1, text: '<pasted_content id="e3">\n1: 고친다\n2: 켠다\n</pasted_content id="e3">' } }).order, '1: 고친다\n2: 켠다', 'Claude 가 붙인 꼬리표는 하신 말씀이 아니다');
+  assert.deepEqual([x.now, x.title, x.report], ['허락을 묻는 창이 떠 있습니다', '세션: 허락을 묻는 창이 떠 있습니다', '배포를 마쳤습니다.']);
 });
 
 test('칸이 빠진 판정은 저장하지 않고, 한 세션의 오류가 다른 세션을 멈추지 않는다', async () => {
