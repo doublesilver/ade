@@ -22,7 +22,8 @@ export type Theirs = {
 /** 오르카에서 연 프로세스마다 칸 번호와 터미널 번호. 환경변수에서 둘만 꺼내고 나머지는 버린다 */
 async function panes(pids: number[]): Promise<Map<number, { key: string; term: string }>> {
   if (!pids.length) return new Map();
-  const out = await sys.run('ps', ['-E', '-ww', '-o', 'pid=,command=', '-p', pids.join(',')]);
+  // 묻는 사이에 모두 끝났으면 ps 는 실패로 답한다. 못 읽은 것과는 다르다
+  const out = await sys.run('ps', ['-E', '-ww', '-o', 'pid=,command=', '-p', pids.join(',')]).catch((e) => { if (pids.some(sys.alive)) throw e; return ''; });
   return new Map(out.split('\n').flatMap((l) => {
     const key = / ORCA_PANE_KEY=([0-9a-f-]+:[0-9a-f-]+)/.exec(l)?.[1];
     return key ? [[parseInt(l, 10), { key, term: / ORCA_TERMINAL_HANDLE=(term_[\w-]{1,64})(?: |$)/.exec(l)?.[1] ?? '' }] as const] : [];

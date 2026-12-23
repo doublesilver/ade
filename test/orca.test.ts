@@ -1,5 +1,6 @@
 // 오르카에서 옮겨 올 때: 하던 말과 일이 사라지거나, 한 대화가 두 곳에서 돌지 않아야 한다.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -7,7 +8,7 @@ import { fakeOrca, leaf, split } from './fake-orca.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, terms, wait, row } = r, o = await fakeOrca(r);
-const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { openInOrca } = await import('../src/orca.ts');
+const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { openInOrca, theirs } = await import('../src/orca.ts');
 const folder = join(r.home, 'projects/가나'), other = join(r.home, 'projects/다라'), file = (sid: string) => join(r.home, '.claude/projects/x', `${sid}.jsonl`);
 const T = (n: number) => `term_0000000${n}-0000-0000-0000-000000000000`;
 /** 그 대화를 열고 있는 산 프로세스의 수 */
@@ -78,6 +79,13 @@ test('옮기면 저쪽은 꺼지고, 대화·이름·번호·추론 강도·나�
   assert.deepEqual([hub.view.closed, (await hub.theirs()).map((t) => t.key)], [[], ['c3:31', 'a1:14']]);
 });
 
+test('살피는 사이에 끝난 세션이 있어도 목록은 열리고, 읽지 못한 것은 오류로 알린다', async () => {
+  const l = { pid: spawnSync('true').pid, sid: '막 끝난 대화', cwd: folder, name: '', status: 'idle' as const, waitingFor: '', odd: '', since: 0, term: '' }, { run } = sys;
+  assert.ok((await theirs([l])).every((t) => t.sid !== l.sid));
+  sys.run = async () => { throw new Error('시간이 지남'); };
+  try { await assert.rejects(theirs([{ ...l, pid: process.pid }]), /시간이 지남/); } finally { sys.run = run; }
+});
+
 test('꺼져 있던 대화도 옮기면 오르카의 칸을 닫는다. 거기서 다시 여시면 두 곳에서 돈다', async () => {
   const { term, up, note } = await hub.bring('c3:31', off.sid);
   assert.deepEqual([up, note, row(term)?.name, count(off.sid), closed().at(-1)], [true, '', '옛 대화', 1, 'term_asleep-c3-31']);
@@ -85,6 +93,7 @@ test('꺼져 있던 대화도 옮기면 오르카의 칸을 닫는다. 거기서
   // 그 칸의 셸에서 다른 일을 하고 계실 수 있다. 닫지 않고 알린다
   const shut = await o.claude('9:8', '', other), was = closed().length;
   process.kill(shut.pid, 'SIGKILL');
+  await wait(() => !sys.alive(shut.pid), '꺼짐');
   o.write('tabsByWorktree', 'repo::/z', [{ id: 'f6', customTitle: '셸이 산 칸' }]);
   o.asleep('f6:61', shut.sid, other, 'claude', true);
   assert.match((await hub.bring('f6:61', shut.sid)).note, /닫지 못했습니다.*그 칸을 닫아 주세요/);
