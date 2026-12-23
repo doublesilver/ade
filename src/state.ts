@@ -31,7 +31,7 @@ function spare(p: string, s: string): void {
 
 /** 화면 맨 위에 보일 탈: 읽지 못해 옆으로 치운 파일과, 적지 못한 파일 */
 export const trouble = new Map<string, string>();
-const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를' };
+const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를', 'shown.json': '아직 정하지 않으신 물음의 목록을' };
 /** 파일 하나가 깨졌다고 도는 세션을 모두 못 보게 되면 안 된다. 깨진 것은 옆에 두고 빈 것으로 시작한다 */
 export function readState<T>(name: string, none: T): T {
   const p = join(dir(), name), load = (file: string): T | null => {
@@ -80,7 +80,7 @@ class Marks<T extends { t: number }> {
   }
 }
 export type Reason = '이미 처리함' | '물음이 아님';
-/** 은석님이 치우신 카드와 물음 */
+/** 은석님이 치우신 카드와, 「물음|이름」으로 앞 보고에서 이어진 물음 */
 export const put = new Marks<{ why: Reason; t: number }>('dismissed.json');
-/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. t 는 보내기 시작한 때라, 기록에 그 뒤의 말씀이 있으면 읽은 것이다. final 은 똑똑히 정하신 답이다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
-export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number; final?: boolean }>('answered.json');
+/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. t 는 보내기 시작한 때라, 기록에 그 뒤의 말씀이 있으면 읽은 것이다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
+export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number }>('answered.json');

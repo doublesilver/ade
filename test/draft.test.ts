@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Item } from '../src/check.ts';
-import { asksBack, decides, HOLD } from '../src/words.ts';
-import { answer, answers, carry, choices, read, say, unanswered, write } from '../web/draft.ts';
+import { choices, HOLD, read, say } from '../src/words.ts';
+import { answer, answers, carry, write } from '../web/draft.ts';
 
 const item = (id: string, said: string, o: Partial<Item> = {}): Item => ({ id, said, ask: said, quote: said, kind: '선택', recommend: '', options: [], notes: [], deadline: '', verified: true, vague: false, dropped: false, at: Date.now(), ...o } as Item);
 const A = item('a', '크롤러를 **운영에** 배포할까요?', { kind: '승인', no: '1' }), B = item('b', '알림을 켤까요?', { no: '2' }), C = item('c', '문서도\n고칠까요?', { no: '3' });
@@ -72,25 +72,17 @@ test('번호는 세션이 붙인 것을 쓰고, 없으면 붙이지 않는다', 
   assert.deepEqual([answers(bare, u), read(bare, u).held], [['c'], ['b']]);
 });
 
-test('되물으신 것은 답으로 치지 않고, 세션에도 아직이라고 적는다', () => {
-  for (const s of ['크롤러가 무엇인가요?', '진행해도 되나요?', '이게 뭐야?\n쉽게 설명해 주세요', '비용이 걸리네요. 얼마나 드나요?', '배포가 뭔지 알려줘']) assert.ok(asksBack(s), s);
-  for (const s of ['진행', '배포하세요. 언제 끝나나요?', '응 근데 언제 끝나?', '진행하고 결과 알려 주세요', '배포한 뒤에 알려 주세요', '이번 주에 배포하세요', '', '다 됐나 봐 주세요']) assert.ok(!asksBack(s), s);
-  const ask = '크롤러가 무엇인가요?';
-  assert.deepEqual(answers(all, ask), []);
-  assert.equal(unanswered(all, ask), `\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」\n2. 「알림을 켤까요?」\n3. 「문서도 고칠까요?」`);
-  assert.deepEqual([unanswered(all, ask + unanswered(all, ask)), unanswered(all, '진행하세요'), unanswered([], ask)], ['', '', '']);
-  // 물음 하나에만 되물으셨으면 그 물음도 아직이다
+test('쓰신 말씀에는 아무것도 덧붙이지 않는다. 고르지 않은 물음만 아직이라고 적는다', () => {
   const t = answer(all, answer(all, '', 'a', '크롤러가 뭔가요?'), 'b', '진행');
-  assert.deepEqual([answers(all, t), read(all, t).held, unanswered(all, t)], [['b'], ['a', 'c'], '']);
+  assert.equal(t, `1. 「크롤러를 운영에 배포할까요?」 → 크롤러가 뭔가요?\n2. 「알림을 켤까요?」 → 진행\n\n${HOLD}\n3. 「문서도 고칠까요?」`);
+  assert.deepEqual([answers(all, t), read(all, t).held], [['a', 'b'], ['c']]);
+  for (const s of ['그거 왜 그래? 일단 해봐', '크롤러가 뭐야']) assert.deepEqual(answers(all, s), ['a', 'b', 'c'], s);
 });
 
-test('미루셨던 물음은 똑똑히 정하셨을 때만 거기서 끝난 것으로 본다', () => {
-  const ask = '크롤러를 운영에 배포할까요?';
-  for (const s of ['네, 이제 진행해 주세요', '진행', '배포하세요', '내일 배포해 줘', '배포하지 말고 두세요', '배포는 하지 않습니다. 승인하지 않아요', 'ㅇㅇ', '승인합니다', '확인했습니다. 진행합시다']) assert.ok(decides(s, ask), s);
-  for (const s of ['크롤러가 무엇인가요?', '배포하기 전에 시험부터 돌려 주세요', '진행하기 전에 비용을 먼저 알려 주세요', '이따 볼게요', '고맙습니다', '지금 상태를 먼저 봐 주세요', '']) assert.ok(!decides(s, ask), s);
-});
-
-test('같은 문장을 두 번 물어도 번호로 가른다', () => {
+test('같은 문장을 두 번 물어도 번호와 풀어 쓴 말로 가른다', () => {
   const two = [item('p', '진행할까요?', { no: '1' }), item('q', '진행할까요?', { no: '2' })], t = answer(two, '', 'q', '하지 않음');
   assert.deepEqual([answers(two, t), read(two, t).held], [['q'], ['p']]);
+  const loose = [item('p', '진행할까요?', { ask: '강남점을 진행할까요?', loose: true }), item('q', '진행할까요?', { ask: '역삼점을 진행할까요?', loose: true })], u = answer(loose, '', 'q', '진행');
+  assert.equal(u, `「진행할까요? (역삼점을 진행할까요?)」 → 진행\n\n${HOLD}\n「진행할까요? (강남점을 진행할까요?)」`);
+  assert.deepEqual([answers(loose, u), read(loose, u).held], [['q'], ['p']]);
 });

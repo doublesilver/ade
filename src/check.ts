@@ -2,7 +2,7 @@
 // 대조에 실패한 것은 고쳐 쓰지 않고 버리거나 「확인 못 함」으로 드러낸다.
 import type { RawItem } from './judge.ts';
 import type { Report } from './transcript.ts';
-import { HOLD, LEAD } from './words.ts';
+import { choices, LEAD, read, say } from './words.ts';
 
 export type Item = Omit<RawItem, 'options'> & {
   options: string[];
@@ -16,8 +16,10 @@ export type Item = Omit<RawItem, 'options'> & {
   vague: boolean;
   /** 선택지를 냈지만 원문에 없는 말이라 버렸는가 */
   dropped: boolean;
-  /** 앞에서 물었는데 은석님이 답을 미루신 물음인가 */
+  /** 앞에서 물었는데 아직 정하지 않으신 물음인가 */
   left?: boolean;
+  /** 문장만으로는 무엇을 묻는지 가를 수 없는 물음인가(「이대로 진행할까요?」). 답에 풀어 쓴 말도 함께 적는다 */
+  loose?: boolean;
   /** 마지막 보고에서 세션이 이 물음에 붙인 번호. 카드가 따로 번호를 매기면 「2번 진행」이 세션에게는 다른 일이 된다 */
   no?: string;
   at: number;
@@ -33,8 +35,8 @@ export const sentences = (text: string) => text.split('\n').flatMap((l) => tidy(
 
 const tidy = (line: string) => line.replace(/^\s*(?:[-*•>]|#+|\d+[.)])\s+/, '').replace(/^\s*\|\s*|\s*\|\s*$/g, '').replace(/\s*\|\s*/g, ' · ').trim();
 /** 물음이 적힌 자리. line 은 줄 전체다 — 「23시 이후」 같은 조건은 물음 바로 옆에 붙어 있는 일이 많아 함께 보여야 한다.
- *  block 은 그 줄과 딸린 줄들(다음 번호나 제목 앞까지)로, 선택지·기한은 이 안에 있어야 인정한다 */
-export type Spot = { at: number; line: string; block: string; no: string };
+ *  block 은 그 줄과 딸린 줄들(다음 번호나 제목 앞까지)로, 선택지·기한은 이 안에 있어야 인정한다. near 는 그 물음에 이르는 앞말 전부다 */
+export type Spot = { at: number; row: number; line: string; block: string; near: string; no: string };
 const head = (l: string) => /^(?:#+\s|\s{0,1}\d+[.)]\s|\*\*\d+[.)])/.test(l);
 const numbered = (l: string) => /^(?:\s?|#+\s*)(?:\*\*)?\d+[.)](?=[\s*])|^\s*\|/.test(l);
 /** 그 줄이 든 번호 항목(표는 한 줄이 한 항목)의 첫 줄. 번호 항목 밖이면 -1 */
@@ -49,28 +51,26 @@ const numberOf = (L: string[], i: number) => /^\s*(?:#+\s*)?(?:\*\*)?(\d+)[.)]|^
 function forThis(recommend: string, spot: Spot | undefined, reports: Report[]): boolean {
   const L = spot ? reports.find((r) => r.at === spot.at && r.text.includes(spot.block))?.text.split('\n') : undefined;
   if (!spot || !L) return false;
-  const rows = L.flatMap((l, i) => (inSource(recommend, l) ? [i] : [])), mine = owner(L, L.findIndex((l) => tidy(l) === spot.line));
+  const rows = L.flatMap((l, i) => (inSource(recommend, l) ? [i] : [])), mine = owner(L, spot.row);
   if (!rows.length) return inSource(recommend, spot.block);
   // 번호 밖에서 물었으면, 스스로 묻지 않는 번호 항목은 고르시라고 늘어놓은 것이다
   return rows.some((i) => { const o = owner(L, i); return o === -1 || o === mine || (mine === -1 && !/까요|[?？]/.test(L.slice(o, i + 1).join(' '))); });
 }
-/** 인용이 나오는 자리 모두, 오래된 것부터. 글자가 같은 줄은 가장 최근 것 하나로 친다 */
-export function spots(quote: string, reports: Report[]): Spot[] {
-  const out = new Map<string, Spot>();
-  for (const r of reports) {
-    if (!inSource(quote, r.text)) continue;
-    const L = r.text.split('\n'), rows = L.flatMap((l, i) => (inSource(quote, l) ? [i] : []));
-    // 여러 줄에 걸친 문장은 한 줄로 찾을 수 없다
-    if (!rows.length) out.set(flat(quote), { at: r.at, line: tidy(quote), block: r.text, no: '' });
-    for (const i of rows) {
-      let end = i + 1;
-      while (end < L.length && end < i + 14 && !head(L[end])) end++;
-      out.delete(flat(L[i]));
-      out.set(flat(L[i]), { at: r.at, line: tidy(L[i]), block: L.slice(Math.max(0, i - 2), end).join('\n'), no: numberOf(L, i) });
-    }
-  }
-  return [...out.values()];
-}
+/** 인용이 나오는 자리 모두, 오래된 것부터 */
+export const spots = (quote: string, reports: Report[]): Spot[] => reports.flatMap((r) => {
+  if (!inSource(quote, r.text)) return [];
+  const L = r.text.split('\n'), rows = L.flatMap((l, i) => (inSource(quote, l) ? [i] : []));
+  // 여러 줄에 걸친 문장은 한 줄로 찾을 수 없다
+  if (!rows.length) return [{ at: r.at, row: -1, line: tidy(quote), block: r.text, near: r.text, no: '' }];
+  return rows.map((i, n) => {
+    let end = i + 1;
+    while (end < L.length && end < i + 14 && !head(L[end])) end++;
+    const block = L.slice(Math.max(0, i - 2), end).join('\n'), top = owner(L, i);
+    // 앞말은 번호나 제목부터, 없으면 앞 자리의 다음 줄부터다
+    const from = top < 0 ? Math.max((rows[n - 1] ?? -1) + 1, L.slice(0, i + 1).findLastIndex((l) => /^#/.test(l))) : top;
+    return { at: r.at, row: i, line: tidy(L[i]), block, near: L.slice(from, i + 1).join('\n'), no: numberOf(L, i) };
+  });
+});
 
 // 한글 받침을 떼어 「켠다」와 「켤까요」, 「닫기」와 「닫을까요」를 같은 줄기로 본다
 const open = (s: string) => s.toLowerCase().replace(/[가-힣]/g, (c) => { const n = c.charCodeAt(0) - 0xac00; return String.fromCharCode(0xac00 + n - (n % 28)); });
@@ -82,12 +82,18 @@ export const knownOption = (option: string, block: string) => {
   // 「17일」 속의 「7일」을 같은 말로 보지 않는다
   return stems(option).every((w) => (/^\d/.test(w) ? new RegExp(`(?<![\\d.,])${open(w)}`).test(src) : src.includes(open(w))));
 };
-/** 같은 말이 여러 자리에 있을 때 어느 자리인지 고른다. 풀어 쓴 물음(ask)에만 있는 낱말이 그 자리 둘레에 많이 나오는 쪽, 같으면 최근 쪽 */
+/** 풀어 쓴 물음에만 있는 낱말. 「이대로 진행할까요?」처럼 문장이 같은 물음은 이것으로 가른다 */
+const only = (ask: string, said: string) => { const src = open(said); return stems(ask).filter((w) => w.length > 1 && !src.includes(open(w))); };
+/** 물음만 보아서는 무엇을 묻는지 다 알 수 없는가 */
+export const bare = (i: Item) => only(i.ask, i.said).length > 0;
+/** 같은 말이 여러 자리에 있을 때 어느 자리인지 고른다. 풀어 쓴 물음에만 있는 낱말이 그 둘레에 많이 나오는 쪽, 같으면 최근 쪽.
+ *  한 보고에 같은 줄이 또 있어 가르지 못하면 sure 가 아니다. 거기에 번호나 단추를 주면 다른 매장의 일을 허락하게 된다 */
 function choose(all: Spot[], raw: RawItem): { spot?: Spot; sure: boolean } {
-  if (all.length < 2) return { spot: all[0], sure: all.length > 0 };
-  const said = open(raw.quote), words = stems(raw.ask).filter((w) => w.length > 1 && !said.includes(open(w)));
-  const hits = all.map((s) => words.filter((w) => open(s.block).includes(open(w))).length), best = Math.max(...hits);
-  return { spot: all.findLast((_, i) => hits[i] === best), sure: best > 0 };
+  // 줄이 다르면 바로 곁의 말로, 줄까지 같으면 앞말 전부로 가른다
+  const like = (s: Spot) => flat(s.line) === flat(all[0].line), alike = all.every(like), words = only(raw.ask, raw.quote);
+  const hits = all.map((s) => words.filter((w) => open(alike ? s.near : s.block).includes(open(w))).length), best = Math.max(0, ...hits);
+  const top = all.filter((_, i) => hits[i] === best), spot = top.at(-1);
+  return { spot, sure: !!spot && !top.some((s) => s !== spot && s.at === spot.at && flat(s.line) === flat(spot.line)) && (best > 0 || alike) };
 }
 
 const RECOMMENDS = /권합|권하|권해|추천|권장|권고|낫습|낫다|좋겠|좋습니다|안전합니다|제안합/;
@@ -99,10 +105,13 @@ const DATE = /\d{1,2}\s*[/.월-]\s*\d{1,2}|\d{1,2}일|오늘|내일|모레|[월�
 const sentence = (quote: string) => tidy(quote).replace(/\*\*|`/g, '');
 const numbers = (s: string) => s.match(/\d[\d,]{2,}/g) ?? [];
 
+type Found = { i: Item; spot?: Spot };
 /** 모델의 항목 하나를 원문과 맞춰 본다. reports 는 오래된 것부터, before 는 마지막 지시보다 앞선 보고다 */
-export function settle(raw: RawItem, reports: Report[], before: Report[]): Item | null {
-  const now = spots(raw.quote, reports), past = !now.length;
-  const { spot, sure } = choose(past ? spots(raw.quote, before) : now, raw);
+export const settle = (raw: RawItem, reports: Report[], before: Report[]): Item | null => find(raw, reports, before, false)?.i ?? null;
+/** twin 은 같은 문장의 물음이 또 있는가다. 아니면 같은 줄은 가장 최근 보고의 것만 본다. 되풀이해 물으며 앞말이 바뀌었을 수 있다 */
+function find(raw: RawItem, reports: Report[], before: Report[], twin: boolean): Found | null {
+  const now = spots(raw.quote, reports), past = !now.length, all = past ? spots(raw.quote, before) : now;
+  const { spot, sure } = choose(twin ? all : all.filter((s) => !all.some((y) => y.at > s.at && flat(y.line) === flat(s.line))), raw);
   if (past && spot) {
     // 앞 보고에만 있는 물음은 뒤에서 다시 말했을 때만 살아 있다
     const later = reports.map((r) => r.text).join('\n'), src = open(later);
@@ -110,38 +119,39 @@ export function settle(raw: RawItem, reports: Report[], before: Report[]): Item 
     if (!numbers(raw.quote).some((n) => later.includes(n)) && words.filter((w) => src.includes(open(w))).length < 2) return null;
   }
   const quote = spot?.line ?? raw.quote, block = spot?.block ?? '';
-  const all = [...before, ...reports];
-  const verbatim = (s: string) => all.some((r) => inSource(s, r.text));
+  const every = [...before, ...reports];
+  const verbatim = (s: string) => every.some((r) => inSource(s, r.text));
   const notes = raw.notes.filter((n) => verbatim(n) && !inSource(n, quote)).map((n) => sentence(n)).slice(0, 2);
   const fact = raw.kind !== '손' && isFact(raw.quote), kind = fact ? '손' : raw.kind;
   const options = kind === '손' ? [] : raw.options.filter((o) => spot && knownOption(o, block));
-  return {
+  return { spot, i: {
     ...raw,
     ask: fact ? sentence(raw.quote) : raw.ask,
     kind, quote, notes, options,
-    recommend: RECOMMENDS.test(raw.recommend) && forThis(raw.recommend, spot, all) ? sentence(raw.recommend) : '',
+    recommend: RECOMMENDS.test(raw.recommend) && forThis(raw.recommend, spot, every) ? sentence(raw.recommend) : '',
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(raw.deadline) && DATE.test([block, ...notes].join('\n')) ? raw.deadline : '',
     id: '', said: quote,
     verified: !!spot,
     vague: !sure || (kind !== '손' && !ASKS.test(quote)),
     dropped: kind !== '손' && options.length < raw.options.length,
     at: spot?.at ?? 0,
-    no: spot?.at === reports.at(-1)?.at ? spot?.no : '',
-  };
+    no: sure && spot?.at === reports.at(-1)?.at ? spot?.no : '',
+  } };
 }
 
-/** 카드의 물음들을 서로 가른다. 한 줄에 물음이 둘 있으면 답에는 그 문장만 붙이고, 그래도 구별되지 않으면 단추로 허락하지 못하게 한다 */
+/** 문장이 같은 물음끼리는 답 줄에 풀어 쓴 말을 덧붙여 가른다. 번호만으로는 하나에 답하신 뒤 남은 것이 무엇인지 모른다 */
+export const apart = (items: Item[]): Item[] => items.map((i) => (items.some((y) => y !== i && flat(y.said) === flat(i.said)) ? { ...i, loose: true } : i));
+/** 카드의 물음들을 서로 가른다. 한 줄에 물음이 둘 있으면 답에는 그 문장만 붙이고, 같은 자리의 같은 문장이면 단추로 허락하지 못하게 한다 */
 export function settleAll(raws: RawItem[], reports: Report[], before: Report[]): Item[] {
-  const items = raws.flatMap((r) => { const i = settle(r, reports, before); return i ? [{ i, own: sentence(r.quote) }] : []; });
-  const twin = (key: (x: (typeof items)[number]) => string, x: (typeof items)[number]) => items.some((y) => y !== x && flat(key(y)) === flat(key(x)));
-  const told = items.map((x) => (twin((y) => y.i.said, x) ? { i: { ...x.i, said: x.own }, own: x.own } : x));
-  const bare = told.every((x) => !x.i.no);
-  return told.map(({ i }, n) => {
-    const like = told.flatMap((y, m) => (flat(y.i.said) === flat(i.said) ? [m] : [])), same = like.length > 1;
-    // 두 목록에 같은 번호가 있으면 번호로는 가리킬 수 없다. 번호도 없이 같은 문장을 되풀이해 물었으면 차례로 가른다
-    const no = told.some((y) => y.i.no === i.no && y.i.quote !== i.quote) ? '' : same && bare ? String(like.indexOf(n) + 1) : i.no;
-    return { ...i, no, vague: i.vague || same, id: `${i.at}|${flat(i.said)}${same ? `|${n}` : ''}` };
-  });
+  const all = raws.flatMap((r) => { const x = find(r, reports, before, raws.some((y) => y !== r && flat(y.quote) === flat(r.quote))); return x ? [{ ...x, own: sentence(r.quote) }] : []; });
+  const told = all.map((x) => (all.some((y) => y !== x && flat(y.i.said) === flat(x.i.said)) ? { ...x, i: { ...x.i, said: x.own } } : x));
+  const here = (x: Found, y: Found) => x.i.at === y.i.at && x.spot?.row === y.spot?.row;
+  return apart(told.map((x, n) => {
+    const { i, spot } = x, twins = told.filter((y) => y !== x && flat(y.i.said) === flat(i.said)), one = twins.some((y) => here(x, y));
+    // 두 목록에 같은 번호가 있으면 번호로는 가리킬 수 없다
+    const no = told.some((y) => y !== x && y.i.no === i.no && !here(x, y)) ? '' : i.no;
+    return { ...i, no, vague: i.vague || one, id: `${i.at}|${flat(i.said)}${twins.length ? `|${one ? n : spot?.row}` : ''}` };
+  }));
 }
 
 /** 답하지 않아도 되는 인사, 은석님이 아닌 분께 보낼 글 */
@@ -153,49 +163,25 @@ export function missed(last: Report): Item[] {
   return settleAll(asks.map((q) => ({ ask: sentence(q), quote: q, kind: '선택', recommend: '', options: [], notes: [], deadline: '' })), [last], []);
 }
 
-/** 화면이 여러 줄을 붙여 넣으면 앞뒤에 표시가 붙는다 */
-const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(/<\/?pasted_content[^>]*>/g, '\n').split('\n').map((l) => l.trim());
-/** 「아래는 아직 답하지 않았습니다」 아래에 적힌 물음들. 물음 속에 「」가 들어 있을 수 있어 줄 끝의 」까지로 본다 */
-export function holdRows(text: string): string[] {
-  const L = rowsOf(text), n = L.lastIndexOf(HOLD);
-  return n < 0 ? [] : L.slice(n + 1).flatMap((l) => /^(?:\d+\.\s*)?「(.+)」$/.exec(l)?.[1] ?? []);
-}
-/** 답한 물음들. 물음이나 답 속에 「…」 → 가 또 있으면 어디까지가 물음인지 모르므로, 그럴 수 있는 것을 모두 준다 */
-const answeredRows = (text: string) => rowsOf(text).flatMap((l) => { const q = /^(?:\d+\.\s*)?「/.exec(l)?.[0].length; return q ? [...l.matchAll(/」\s*→/g)].map((m) => l.slice(q, m.index)) : []; });
-
-/** 글에서 짚으신 번호들. 「1, 2번」「1~3번」「1번부터 3번까지」「3번까지」를 낱낱으로 편다. 「2번 매장」은 물음의 번호가 아니다 */
-export function picked(text: string): Set<string> {
-  const out = new Set<string>(), run = /\d+(?:\s*번)?(?:\s*(?:,|·|\/|와|과|이랑|랑|하고|및|그리고|~|-|–|부터|에서)\s*\d+(?:\s*번)?)*/g;
-  for (const m of text.matchAll(run)) {
-    const after = text.slice(m.index + m[0].length);
-    if (!m[0].includes('번') || (/번$/.test(m[0]) && /^\s*(?:매장|지점|점포|출구|서버|기기|키오스크|좌석|룸|째)/.test(after))) continue;
-    const all = [...m[0].matchAll(/(\d+)(?:\s*번)?\s*(~|-|–|부터|에서)?/g)].map(([, n, to]) => ({ n: Number(n), to: !!to }));
-    all.forEach(({ n, to }, i) => { for (let k = n; k <= (to ? Math.min(all[i + 1]?.n ?? n, n + 50) : n); k++) out.add(String(k)); });
-    if (all.length === 1 && /^\s*까지/.test(after)) for (let k = 1; k < Math.min(all[0].n, 50); k++) out.add(String(k));
+/** 화면이 여러 줄을 붙여 넣으면 앞뒤에 표시가 붙고, 그림은 맨 앞으로 옮겨진다 */
+const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(/<\/?pasted_content[^>]*>/g, '\n').replace(/\[Image #\d+\]/g, '').split('\n').map((l) => l.trim());
+/** 앞서 보여 드린 물음 가운데, 그 뒤에 하신 말씀(차례대로)으로 정하신 것이 똑똑하지 않은 것. 단추로 고르신 것은 정해졌고, 「아직 답하지 않았습니다」 아래에 적힌 것(held)은 정하지 않으셨다. 나머지(ask)는 말씨를 읽어야 안다 */
+export function sift(items: Item[], texts: string[]): { held: Item[]; ask: Item[] } {
+  const now = new Map<Item, 'held' | 'ask' | 'shut'>(items.map((i) => [i, 'ask']));
+  for (const t of texts) {
+    const { said, more, held } = read(items, rowsOf(t).join('\n'));
+    for (const i of items) {
+      const v = said.get(i.id);
+      if (now.get(i) === 'shut') continue;
+      if (v !== undefined) now.set(i, choices(i).some((x) => say(i, x) === v) ? 'shut' : 'ask');
+      // 덧붙이신 말로 정하셨을 수도 있다
+      else if (held.includes(i.id)) now.set(i, more.length ? 'ask' : 'held');
+      else if (!said.size && !held.length) now.set(i, 'ask');
+    }
   }
-  return out;
+  const of = (s: string) => items.filter((i) => now.get(i) === s);
+  return { held: of('held'), ask: of('ask') };
 }
-
-/** 은석님이 답을 미루신 물음. 이 화면이 만든 답(「아래는 아직 답하지 않았습니다」)과 「2번은 바꿔」처럼 번호로 일부만 답한 글에서 찾는다.
- *  held 는 미루신 물음이 적혀 있던 보고다. 거기에도 없는 문장은 세션이 물은 적 없는 것일 수 있어 단추로 허락하지 못하게 한다 */
-export function leftovers(humans: Report[], before: Report[], held: Report[] = []): Item[] {
-  const open = new Map<string, { at: number; text: string }>();
-  for (const h of humans) {
-    for (const q of answeredRows(h.text)) open.delete(flat(q));
-    for (const q of holdRows(h.text)) open.set(flat(q), { at: h.at, text: q });
-  }
-  const last = humans.at(-1), asked = before.at(-1);
-  if (last && asked && !last.text.includes(HOLD) && !/번만|나머지|전부|모두|다\s|둘\s*다/.test(last.text)) {
-    const told = picked(last.text);
-    const rows = asked.text.split('\n').flatMap((l) => { const m = /^\s*(?:\*\*)?(\d+)[.)]\s/.exec(l); return m && /까요|주세요|주십시오/.test(l) ? [{ n: m[1], text: sentence(l) }] : []; });
-    if (rows.some((r) => told.has(r.n))) for (const r of rows) if (!told.has(r.n)) open.set(flat(r.text), { at: asked.at, text: r.text });
-  }
-  return [...open].map(([key, { at, text }]) => {
-    const verified = [...held, ...before].some((r) => inSource(text, r.text));
-    return { ask: text, quote: text, said: text, id: `left|${at}|${key}`, kind: '선택', recommend: '', options: [], notes: [], deadline: '', verified, vague: !verified, dropped: false, left: true, at };
-  });
-}
-/** 두 물음이 같은 문장인가(한쪽이 다른 쪽을 품어도 같다고 본다) */
-export const sameAsk = (a: string, b: string) => inSource(a, b) || inSource(b, a);
-/** 답에서 고르지 않은 물음 앞에 붙이는 말. 화면(app.js)과 여기가 같은 글을 쓴다 */
-export { HOLD };
+/** 뒤 보고에서 다시 물은 같은 물음인가. 문장이 같아도(한쪽이 다른 쪽을 품어도 같다고 본다) 가리키던 것이 거기 없으면 다른 물음이다 */
+export const sameAsk = (was: Item, now: Item): boolean => (inSource(was.said, now.quote) || inSource(now.quote, was.said))
+  && only(was.ask, was.said).every((w) => open(`${now.ask} ${now.quote}`).includes(open(w)));

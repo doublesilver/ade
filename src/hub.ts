@@ -19,7 +19,6 @@ import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
 import type { Terms } from './terms.ts';
 import { digest, effortOf, within } from './transcript.ts';
-import { decides } from './words.ts';
 
 /** program: 셸에서 Claude 아닌 것이 돌고 있음 · cut: 일하던 Claude 가 꺼지고 빈 셸만 남음 · ended: 셸이 끝남 · lost: 맥이나 상주 프로세스가 꺼짐 */
 export type RowState = 'window' | 'working' | 'background' | 'idle' | 'shell' | 'program' | 'starting' | 'cut' | 'ended' | 'lost';
@@ -326,7 +325,7 @@ export class Hub {
   #gate(r: Row): Card[] {
     if (this.#liveOf(r.term) || !(r.state === 'window' || r.state === 'cut' || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
     return [{
-      id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], done: '', running: '', now: '', working: false,
+      id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], closed: [], done: '', running: '', now: '', working: false,
       plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, key: '', put: null, sent: null,
     }];
   }
@@ -562,8 +561,8 @@ export class Hub {
   async clear(id: string, key: string, why: Reason | null): Promise<void> {
     const c = this.board.cards.find((x) => x.id === id && x.key && x.key === key);
     if (!c) throw new Error('그사이 바뀐 카드입니다');
-    if (why) put.set([key, ...c.items.filter((i) => i.left).map((i) => `${c.sid}|${i.id}`)], { why, t: Date.now() });
-    else put.drop((k) => k === key || k.startsWith(`${c.sid}|left|`));
+    const keys = [key, ...c.items.filter((i) => i.left).map((i) => `물음|${i.id}`)];
+    if (why) put.set(keys, { why, t: Date.now() }); else put.drop((k) => keys.includes(k));
     log(why ? `치움:${why}` : '되돌림', c.sid);
     await this.latest();
   }
@@ -596,8 +595,7 @@ export class Hub {
       live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(o.term) ?? 0,
     });
     // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
-    const final = card?.items.filter((i) => o.ids.includes(i.id) && r.how === 'sent' && decides(o.text, i.said)).map((i) => `${o.sid}|${i.id}`) ?? [];
-    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) { answered.set(marks, { how: r.how, why: r.why, t: at }); if (final.length) answered.set(final, { how: r.how, why: r.why, t: at, final: true }); } } catch { /* 위에 적은 까닭 */ }
+    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t: at }); } catch { /* 위에 적은 까닭 */ }
     if (r.queued) this.#queued.push({ term: o.term, pid: l.pid, keys, at, text: o.text });
     log(`답:${r.how}`, o.sid);
     // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다

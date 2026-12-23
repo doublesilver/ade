@@ -2,19 +2,16 @@
 // 기록은 100MB 를 넘기도 해서, 한 번 읽은 뒤에는 늘어난 부분만 이어 읽는다.
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { holdRows, inSource } from './check.ts';
 import { mask } from './mask.ts';
 import { transcriptOf } from './sources.ts';
-import { HOLD, RELAYED } from './words.ts';
+import { RELAYED } from './words.ts';
 
 export type Report = { at: number; text: string };
 export type Question = { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] };
 export type Digest = {
   human: { at: number; text: string } | null;
-  /** 은석님 글 최근 것들과, 물음을 미루거나 답하신 글 전부. 일부에만 답하셨을 때 남은 물음을 찾는 데 쓴다 */
+  /** 은석님 글 최근 것들. 앞서 여쭌 물음을 정하셨는지 보는 데 쓴다 */
   humans: Report[];
-  /** 미뤄 두신 물음이 적힌 보고. before 는 여섯 개뿐이라, 한참 지난 뒤에도 원문과 맞춰 보려면 따로 남겨야 한다 */
-  held: Report[];
   /** 마지막 사람 글 뒤, 턴이 끝날 때마다 한 보고 */
   reports: Report[];
   /** 마지막으로 끝맺은 보고 뒤에 흘린 진행 글 하나 */
@@ -43,7 +40,7 @@ type Entry = {
   begun: boolean;
 };
 
-export const empty = (): Digest => ({ human: null, humans: [], held: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '' });
+export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '' });
 const KEEP = 200, KEEP_BEFORE = 6, KEEP_HUMANS = 12;
 
 type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
@@ -94,8 +91,6 @@ export function humanText(o: Line): string | null {
   return human ? byHand(textOf(c)) : null;
 }
 
-/** 물음을 미루셨거나 물음에 답하신 글. 하나라도 잊으면 미룬 물음이 사라지거나, 답하신 물음이 되살아난다 */
-const lasting = (t: string) => t.includes(HOLD) || /」\s*→/.test(t);
 /** 이 줄 뒤에 세션이 이어서 일하거나 답해야 하는가 */
 const opens = (o: Line, t: string) => o.type === 'attachment' ? o.attachment?.type === 'queued_command' : !o.isCompactSummary && !LOCAL.test(t) && !BUILTIN.test(t) && (!o.isMeta || !!o.promptSource);
 
@@ -124,11 +119,7 @@ export function apply(d: Digest, o: Line): void {
     if (text !== null || (o.type !== 'system' && opens(o, textOf(c)))) { d.open = true; d.halted = false; }
     if (text !== null) {
       d.human = { at, text };
-      d.humans = [...d.humans, d.human].filter((h, i, all) => i >= all.length - KEEP_HUMANS || lasting(h.text));
-      if (text.includes(HOLD)) {
-        const rows = d.humans.flatMap((h) => holdRows(h.text));
-        d.held = [...new Set([...d.held, ...d.before, ...d.reports])].filter((r) => rows.some((q) => inSource(q, mask(r.text))));
-      }
+      d.humans = [...d.humans, d.human].slice(-KEEP_HUMANS);
       d.before = [...d.before, ...d.reports].slice(-KEEP_BEFORE);
       d.reports = [];
       d.now = d.stuck = null;

@@ -1,4 +1,5 @@
 // 화면과 서버가 똑같이 써야 하는 말. 은석님 이름으로 세션에 나가는 것이라, 화면에 보이는 것과 나가는 것이 같아야 한다.
+import type { Item } from './check.ts';
 
 /** 고르지 않은 물음 앞에 붙는다. 나중에 이 말을 보고 「미루신 물음」을 가려낸다 */
 export const HOLD = '아래는 아직 답하지 않았습니다. 진행하지 말고 기다려 주세요.';
@@ -6,18 +7,41 @@ export const HOLD = '아래는 아직 답하지 않았습니다. 진행하지 �
 export const LEAD = '아래는 제가 보내는 말입니다. ';
 /** 붙여 넣기 전에 따로 치는 말. 짧은 글에는 없다. 「/goal …」 같은 명령은 그 낱말을 쳐야 명령으로 읽힌다 */
 export const lead = (s: string): string => (s.length > 780 || s.includes('\n') ? /^\/[\w:-]+ (?=\S)/.exec(s)?.[0] ?? LEAD : '');
-/** 말씀을 문장으로 나눈다 */
-const parts = (s: string) => s.split(/(?<=[.!?？])\s+|\n+/).filter((x) => x.trim());
-const YES = /^\s*(?:네|넵|예|응|ㅇㅇ|ㅇㅋ|오케이|좋아요?|좋습니다|그래요?)(?=[\s,.!]|$)/, GO = /진행|승인|보류|하지 ?(?:마|않)|(?:세요|줘|하자|해라|시다)[.!]?\s*$/;
-const asks = (x: string) => /[?？]\s*$/.test(x) || (/(?:설명|알려)\S*\s*(?:줘|주세요|주시\S*)[.!]?\s*$/.test(x) && !/진행|하고|[한하] ?(?:뒤|후)/.test(x));
-/** 정하지 않고 되묻기만 하신 말인가. 「배포하세요. 언제 끝나나요?」는 정하신 것이다 */
-export const asksBack = (s: string): boolean => { const all = parts(s); return all.some(asks) && all.every((x) => !YES.test(x) && (asks(x) || !GO.test(x))); };
-const DO = '(?:해 ?(?:줘|주세요|주십시오|라)|하(?:세요|자|시죠|십시오|지 ?(?:마|말|않))|합시다|합니다)';
-/** 이 물음을 똑똑히 정하신 말인가. 「네, 진행해 주세요」, 「…배포할까요?」에 「내일 배포하세요」. 「배포하기 전에 시험부터 돌려 주세요」는 아직 정하신 것이 아니다 */
-export function decides(s: string, ask: string): boolean {
-  const verbs = ['진행', '승인', ...(/([가-힣A-Za-z]{2,})할까요/.exec(ask)?.slice(1) ?? [])];
-  return !asksBack(s) && parts(s).some((x) => YES.test(x) || /^\s*(?:진행|승인|추천대로)[.!]?\s*$/.test(x) || verbs.some((v) => new RegExp(v + DO).test(x)));
-}
 /** 다른 세션이 대신 친 글 앞에 붙는다. 없으면 받는 세션도 카드도 은석님 말씀(승인)으로 읽는다. 읽는 쪽은 글 맨 앞에 있을 때만 믿는다 */
 export const relay = (from: string) => `[다른 세션 ${from} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
 export const RELAYED = /^\s*\[다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다\]/;
+
+// ── 답 글의 꼴. 화면이 이 꼴로 쓰고, 서버는 기록에 남은 글에서 같은 꼴을 읽어 무엇을 정하셨는지 안다
+export type Ask = Pick<Item, 'id' | 'ask' | 'said' | 'verified' | 'loose' | 'kind' | 'at' | 'no'>;
+export const plain = (s: string) => s.replace(/\*\*|`/g, '');
+/** 뜻이 분명하지 않은 물음에는 허락 단추를 주지 않는다. 한 번 눌러 엉뚱한 것을 허락하는 일을 막는다 */
+export const choices = (i: Item): string[] => [...new Set(i.kind === '손' ? ['했음', '지금은 못 함'] : i.vague ? ['보류']
+  : [...(i.recommend ? ['추천대로'] : []), ...i.options, ...(i.options.length || i.dropped || i.recommend ? [] : ['진행', '하지 않음']), '보류'])];
+/** 단추 하나가 답 칸에 쓰는 말 */
+export const say = (i: Item, v: string) => (v === '추천대로' ? `추천대로 (${plain(i.recommend).replace(/\s+/g, ' ')})` : v === '보류' ? '보류. 진행하지 말고 기다려 주세요.' : v);
+/** 세션이 물은 문장 그대로. 풀어 쓴 말로 답하면 무엇에 대한 답인지 어긋난다. 답 줄을 다시 읽을 수 있게 한 줄로 편다 */
+export const asked = (i: Ask) => plain(!i.verified ? i.ask : i.loose ? `${i.said} (${i.ask})` : i.said).replace(/\s+/g, ' ').trim();
+export const head = (i: Ask) => `「${asked(i)}」 →`;
+/** 묻고 한참 지난 승인에 붙이는 말 */
+const AGED = ['이 물음은 ', '에 하신 것입니다. 실행하기 전에 그사이 바뀐 것이 없는지 확인하고, 달라졌으면 멈추고 알려 주세요.'];
+export const aged = (when: string) => AGED.join(when);
+
+/** said: 물음마다 하신 답(아래로 이어 쓰신 줄까지) · more: 어느 물음의 답도 아닌 줄 · held: 아직 답하지 않았다고 적힌 물음 */
+export function read(items: Ask[], text: string): { said: Map<string, string>; more: string[]; held: string[] } {
+  const said = new Map<string, string>(), more: string[] = [], held: string[] = [];
+  /** 앞의 번호가 맞는 것을 먼저 본다. 같은 문장을 두 번 물었을 수 있다 */
+  const which = (l: string, mark: (i: Ask) => string) => { const n = /^(\d+)\. /.exec(l)?.[1], s = l.replace(/^\d+\. /, ''), hits = items.filter((i) => s.startsWith(mark(i))); return hits.find((i) => n && i.no === n) ?? hits[0]; };
+  let at: Ask | undefined, hold = false;
+  for (const l of text.split('\n')) {
+    if (l === HOLD) { hold = true; at = undefined; continue; }
+    if (hold && /^(?:\d+\. )?「.*」$/.test(l)) { const i = which(l, (x) => `「${asked(x)}」`); if (i) held.push(i.id); continue; }
+    if (l.startsWith(AGED[0]) && l.endsWith(AGED[1])) { at = undefined; continue; }
+    const i = which(l, head);
+    if (i && !said.has(i.id)) { at = i; said.set(i.id, l.slice(l.indexOf(head(i)) + head(i).length).trim()); continue; }
+    if (at && l.trim()) { said.set(at.id, `${said.get(at.id)}\n${l}`); continue; }
+    at = undefined;
+    more.push(l);
+  }
+  return { said, more: trim(more), held };
+}
+export const trim = (ls: string[]) => ls.join('\n').replace(/^\n+|\s+$/g, '').split('\n').filter((l, i, all) => l || (i > 0 && all[i - 1]));

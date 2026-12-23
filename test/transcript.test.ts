@@ -126,13 +126,6 @@ test('턴이 열려 있는지, 직접 멈추셨는지를 안다', () => {
   assert.deepEqual(of({ ...say('한도', false), isApiErrorMessage: true }), [false, false]);
 });
 
-test('미루거나 답하신 글은 말씀이 아무리 쌓여도 잊지 않는다', () => {
-  const hold = `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」`, answer = '「크롤러를 운영에 배포할까요?」 → 진행';
-  const d = read(typed('해줘'), say('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?'), typed(hold), typed(answer), ...Array.from({ length: 40 }, (_, i) => [typed(`다른 말 ${i}`), say(`다른 답 ${i}`)]).flat());
-  assert.deepEqual([d.humans.length, d.humans[0].text, d.humans[1].text], [14, hold, answer]);
-  assert.match(d.held[0].text, /크롤러를 운영에 배포할까요/, '원문과 맞춰 볼 보고도 남는다');
-});
-
 test('첫 지시의 열쇠는 자르기 전에 가린다', () => {
   const key = ['aB3dEf', 'GhIjKlMnOpQrStUvWxYz0123456789AbCdEf'].join('').slice(0, 40);
   assert.ok(!read(typed(`S3 업로드가 안 됩니다. 이 열쇠로 다시 해 주세요 ${key}`)).first.includes('aB3dEfGh'));

@@ -3,9 +3,10 @@ import { appendFileSync, chmodSync, mkdtempSync, readFileSync, statSync, writeFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { RawItem, Verdict } from '../src/judge.ts';
+import type { Fate, RawItem, Verdict } from '../src/judge.ts';
 import type { Session } from '../src/sources.ts';
 import { digest, empty, type Digest } from '../src/transcript.ts';
+import { simple } from './rig.ts';
 
 process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
 const { board, deps, judgeInput, order, toCard } = await import('../src/cards.ts');
@@ -209,13 +210,175 @@ test('판정이 바로 오류를 내도, 저장을 못 해도 다음 판정이 �
   try { assert.equal((await done(d('저장이 안 되는 때. 운영에 배포할까요?'))).by, 'model'); } finally { chmodSync(process.env.GYEOLJAE_STATE!, 0o700); }
 });
 
-test('일부만 답하신 뒤에도 남은 물음은 「답할 것」에 있고, 치우면 사라진다', async () => {
-  deps.ask = async () => verdict();
-  const g: Digest = { ...d('문구를 바꿨습니다.'), before: [{ at: T - 9, text: '1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?' }], humans: [{ at: T - 1, text: '2번은 바꿔' }] };
-  const c = await done(g);
-  assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.left, i.kind])], ['답할 것', [['크롤러를 운영에 배포할까요?', true, '승인']]]);
-  dismiss(`a|${c.items[0].id}`, '이미 처리함');
-  assert.equal(toCard(s('idle'), g).lane, '끝남');
+/** 한 대화를 차례로 흘린다. 판정은 보고의 「…까요?」 줄을 그대로 집고, 남은 물음은 fate 가 정한 대로 가린다 */
+let tick = 0;
+function chat(sid: string, more: Partial<Session> = {}) {
+  let g = empty(), fate: (ask: string, text: string) => Fate = () => '정함';
+  const at = () => T - 50_000 + ++tick * 10, calls: string[] = [], me = { ...s('idle'), sid, ...more };
+  deps.ask = simple();
+  deps.fates = async (text) => { calls.push(text); return { items: text.split('\n\n')[0].split('\n').slice(1).map((l, i) => ({ no: i + 1, fate: fate(l, text) })) }; };
+  const see = async (who = me) => { toCard(who, g); await settle(); return toCard(who, g); };
+  return {
+    calls, see, me,
+    get g() { return g; },
+    fate: (f: Fate | ((ask: string, text: string) => Fate)) => { fate = typeof f === 'string' ? () => f : f; },
+    human: (text: string) => { const h = { at: at(), text }; g = { ...g, human: h, humans: [...g.humans, h], before: [...g.before, ...g.reports], reports: [] }; },
+    report: async (text: string) => { g = { ...g, reports: [...g.reports, { at: at(), text }] }; return see(); },
+  };
+}
+const Q = '크롤러를 운영에 배포할까요?', W = '문구를 바꿀까요?', of = (c: ReturnType<typeof toCard>) => [c.lane, ...c.items.map((i) => i.said)];
+const partly = `2. 「${W}」 → 진행\n\n${HOLD}\n1. 「${Q}」`;
+
+test('일부만 답하시면 나머지는 뒤 보고에서도 「답할 것」에 있고, 말로 정하시면 사라진다', async () => {
+  const c = chat('일부');
+  c.human('해줘');
+  const [first] = (await c.report(`1. ${Q}\n2. ${W}`)).items;
+  c.human(partly);
+  c.fate('미룸');
+  const left = await c.report('문구를 바꿨습니다.');
+  assert.deepEqual([left.lane, left.items.map((i) => [i.said, i.left, i.kind, i.no, i.id]), left.closed], ['답할 것', [[Q, true, '승인', '', first.id]], []], '쓰시던 답이 이어지도록 이름은 그대로다');
+  assert.match(c.calls[0], new RegExp(`^\\[물음\\]\\n1\\. ${Q.replace('?', '\\?')}\\n\\n\\[은석님\\]\\n2\\. 「`), '정하신 물음은 묻지 않는다');
+  c.human('ㄱㄱ');
+  c.fate('정함');
+  const done = await c.report('크롤러를 배포했습니다.');
+  assert.deepEqual([of(done), done.closed], [['끝남'], [Q]]);
+  c.human('고마워');
+  assert.deepEqual([of(await c.report('네.')), c.calls.length], [['끝남'], 2], '정하신 물음은 다시 따지지 않는다');
+});
+
+test('되물으시거나 다른 말씀만 하신 물음은 몇 번을 주고받아도 남는다', async () => {
+  const c = chat('되물음');
+  c.human('해줘');
+  const id = (await c.report(`1. ${Q}\n2. ${W}`)).items[0].id, mark = (o: object = {}) => answered.set([`되물음|${id}`], { how: 'sent', why: '', t: c.g.reports.at(-1)!.at + 1, ...o });
+  c.fate((ask) => (ask.includes(Q) ? '되물음' : '빠짐'));
+  mark();
+  assert.deepEqual(of(await c.see()), ['답할 것', W], '보내는 중이거나 아직 읽지 않았으면 다시 묻지 않는다');
+  c.human('크롤러가 뭐야');
+  assert.deepEqual(of(await c.report('매장 정보를 모으는 프로그램입니다.')), ['답할 것', Q, W]);
+  c.human('이따 볼게');
+  assert.deepEqual(of(await c.report('네, 기다리겠습니다.')), ['답할 것', Q, W]);
+  // 이미 하신 말씀은 지난 차례에 가렸다
+  assert.ok(!c.calls.at(-1)!.includes('크롤러가 뭐야'));
+  mark({ how: 'unknown', why: '모름' });
+  assert.deepEqual([(await c.see()).lane, (await c.see()).sent?.how], ['손이 필요한 것', 'unknown']);
+  c.human('터미널에서 하신 다른 말');
+  assert.deepEqual(of(await c.report('그 일을 마쳤습니다.')), ['답할 것', Q, W], '받았는지 모르던 답도 거기서 끝난다');
+});
+
+test('남은 물음을 가리는 동안은 「읽는 중」이고, 가리지 못하면 잃지 않고 남긴다', async () => {
+  const c = chat('못 가림');
+  c.human('해줘');
+  await c.report(Q);
+  c.human('음');
+  let done = (_: unknown) => {};
+  deps.fates = () => new Promise((_, no) => { done = no; });
+  const now = await c.report('네?');
+  assert.deepEqual([now.lane, now.by, now.items], ['읽는 중', 'pending', []]);
+  done(new Error('한도'));
+  await settle();
+  assert.deepEqual(of(await c.see()), ['답할 것', Q]);
+  // 보고를 요약하지 못한 때에도 남은 물음은 보인다
+  deps.ask = deps.fates = async () => { throw new Error('한도'); };
+  c.human('음음');
+  const failed = await c.report('네??');
+  assert.deepEqual([of(failed), failed.by], [['답할 것', Q], 'failed']);
+});
+
+test('새 보고 없이 멈춰도 남은 물음은 보인다', async () => {
+  const c = chat('멈춤');
+  c.human('해줘');
+  await c.report(`1. ${Q}\n2. ${W}`);
+  c.human(partly);
+  assert.deepEqual([of(await c.see()), c.calls.length], [['답할 것', Q], 0], '아직이라고 적힌 것은 물어볼 까닭이 없다');
+  assert.equal(toCard({ ...c.me, state: 'working' }, c.g).lane, '도는 중');
+  c.fate('되물음');
+  c.human('크롤러가 뭐야');
+  const c1 = await c.see();
+  assert.deepEqual([of(c1), c1.by, c.calls.length], [['답할 것', Q], 'none', 1]);
+  // 이어서 보고하면 그 보고까지 읽고 다시 가린다
+  assert.deepEqual(of(await c.report('매장 정보를 모읍니다.')), ['답할 것', Q]);
+});
+
+test('치우신 물음은 뒤 보고에서도 올라오지 않고, 되돌리시면 돌아온다', async () => {
+  const c = chat('치움');
+  c.human('해줘');
+  await c.report(`1. ${Q}\n2. ${W}`);
+  c.human(partly);
+  c.fate('빠짐');
+  const left = await c.report('문구를 바꿨습니다.'), keys = [left.key, `물음|${left.items[0].id}`];
+  put.set(keys, { why: '이미 처리함', t: Date.now() });
+  const gone = await c.see();
+  assert.deepEqual([gone.lane, gone.put, gone.items.length], ['끝남', '이미 처리함', 1], '치우신 카드에서는 무엇을 치우셨는지 보인다');
+  assert.deepEqual(of(await c.report('로그도 정리했습니다.')), ['끝남']);
+  put.drop((k) => keys.includes(k));
+  assert.deepEqual(of(await c.see()), ['답할 것', Q]);
+  put.set(keys, { why: '이미 처리함', t: Date.now() });
+  await c.see();
+  c.human('다음 일 하자');
+  assert.deepEqual(of(await c.report('네.')), ['끝남']);
+  put.drop((k) => keys.includes(k));
+  assert.deepEqual(of(await c.see()), ['끝남'], '치우신 채로 다음 말씀을 하셨으면 거기서 끝났다');
+});
+
+test('뒤 보고에서 다시 물은 물음은 한 번만 보이고, 다시 답하실 수 있다', async () => {
+  const c = chat('다시');
+  c.human('해줘');
+  const old = (await c.report(`1. ${Q}\n2. ${W}`)).items[0];
+  c.human(partly);
+  c.fate('미룸');
+  const again = await c.report(`문구를 바꿨습니다.\n\n남은 것: ${Q}`);
+  assert.deepEqual([again.items.length, again.items[0].left, again.items[0].id === old.id], [1, undefined, false]);
+  // 말을 바꿔 다시 물었으면 모델이 지난 것으로 가린다
+  c.human('잠깐만');
+  c.fate('지남');
+  const other = await c.report('새 수집기를 매장에 올릴까요?');
+  assert.deepEqual([other.items.map((i) => i.said), other.closed], [['새 수집기를 매장에 올릴까요?'], [`남은 것: ${Q}`]]);
+});
+
+test('같은 문장으로 여럿을 물었으면, 하나에 답하신 뒤에도 남은 것이 무엇인지 적힌다', async () => {
+  const c = chat('같은 문장'), go = '이대로 진행할까요?';
+  deps.ask = async (text) => (text.includes('마쳤습니다') ? verdict() : verdict(...['강남점', '역삼점'].map((x) => ({ ...raw, ask: `${x}을 이대로 진행할까요?`, quote: go }))));
+  c.human('해줘');
+  const [a, b] = (await c.report(`1. 강남점 준비가 끝났습니다.\n${go}\n2. 역삼점 준비가 끝났습니다.\n${go}`)).items;
+  assert.deepEqual([a.no, b.no, a.loose, a.vague], ['1', '2', true, false]);
+  c.human(`1. 「${go} (강남점을 이대로 진행할까요?)」 → 진행\n\n${HOLD}\n2. 「${go} (역삼점을 이대로 진행할까요?)」`);
+  c.fate('미룸');
+  const left = await c.report('강남점을 마쳤습니다.');
+  assert.deepEqual(left.items.map((i) => [i.ask, i.loose, i.no]), [['역삼점을 이대로 진행할까요?', true, '']]);
+});
+
+test('계정이 바뀌어 대화 번호가 달라져도 앞서 여쭌 물음을 잊지 않고, 끝난 물음을 되살리지도 않는다', async () => {
+  const c = chat('옛 계정'), next = { ...c.me, sid: '새 계정' };
+  c.human('해줘');
+  await c.report(Q);
+  c.human('크롤러가 뭐야');
+  c.fate('되물음');
+  await c.report('매장 정보를 모읍니다.');
+  assert.deepEqual(of(await c.see(next)), ['답할 것', Q]);
+  c.human('ㄱㄱ');
+  c.fate('정함');
+  await c.report('배포했습니다.');
+  assert.deepEqual(of(await c.see(next)), ['끝남']);
+  const n = c.calls.length;
+  c.human('고마워');
+  c.fate('빠짐');
+  await c.report('네.');
+  assert.deepEqual([of(await c.see(next)), c.calls.length], [['끝남'], n]);
+  assert.deepEqual(of(await c.see({ ...c.me, sid: '남의 대화', path: 'q' })).length, 1);
+});
+
+test('앱을 껐다 켜도 앞서 여쭌 물음을 기억하고, 읽지 못할 기록은 버린다', async () => {
+  const c = chat('재시작'), file = join(process.env.GYEOLJAE_STATE!, 'shown.json');
+  c.human('해줘');
+  await c.report(Q);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  c.human('음');
+  await c.report('네?');
+  const again = async (n: number) => { const p = `../src/cards.ts?${n}`, m = await import(p) as typeof import('../src/cards.ts'); Object.assign(m.deps, { ask: simple(), fates: async () => ({ items: [{ no: 1, fate: '빠짐' }] }) }); m.toCard(c.me, c.g); await settle(); return m.toCard(c.me, c.g); };
+  assert.deepEqual(of(await again(1)), ['답할 것', Q]);
+  const all = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...all, 재시작: [{ at: 1, items: [{ id: 'x' }] }] }));
+  assert.deepEqual(of(await again(2)), ['끝남']);
 });
 
 test('남기는 기록은 본인만 읽을 수 있고, 치운 것은 파일에 남는다', () => {
@@ -296,41 +459,16 @@ test('모델이 물음을 놓쳐도 마지막 줄의 물음은 올린다', async
   assert.equal((await done(d('정리를 마쳤습니다. 더 필요하신 것이 있을까요?'))).lane, '끝남');
 });
 
-test('미루신 물음은 새 보고 없이 멈춰도 남고, 세션이 물은 적 없는 문장이면 단추를 주지 않는다', () => {
-  const human = { at: T - 1, text: `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」\n3. 「운영 DB를 지울까요?」` };
-  const c = toCard(s('idle'), { ...empty(), human, humans: [human], held: [{ at: T - 9, text: '1. 크롤러를 운영에 배포할까요?' }], open: true });
-  assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.vague])], ['답할 것', [['크롤러를 운영에 배포할까요?', false], ['운영 DB를 지울까요?', true]]]);
-});
-
-test('답을 읽고 보고까지 했는데 남아 있는 물음은 다시 보인다. 되물으신 물음이 영영 사라지지 않는다', async () => {
-  deps.ask = async () => verdict();
-  const q = '크롤러를 운영에 배포할까요?', hold = { at: T - 50, text: `1. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n2. 「${q}」` }, before = [{ at: T - 60, text: `1. 문구를 바꿀까요?\n2. ${q}` }];
-  const g = (n: number, human: string, report = ''): Digest => ({ ...empty(), human: { at: T + n, text: human }, humans: [hold, { at: T + n, text: human }], before, reports: report ? [{ at: T + n + 1, text: report }] : [] });
-  const of = async (d: Digest) => { const c = await done(d); return [c.lane, c.items.map((i) => i.said), c.sent?.how]; };
-  const id = toCard(s('idle'), g(-10, '고마워', '네.')).items[0]?.id ?? (await done(g(-10, '고마워', '네.'))).items[0].id, mark = (o: object) => answered.set([`a|${id}`], { how: 'sent', why: '', t: T, ...o });
-  // 보내는 중이거나 아직 읽지 않았으면 다시 묻지 않는다
-  mark({});
-  assert.deepEqual(await of(g(-10, '고마워', '네.')), ['도는 중', [], 'sent']);
-  // 읽고 답했는데 정하신 말이 아니었으면 물음이 돌아온다
-  assert.deepEqual(await of(g(5, '이따 볼게요', '알겠습니다. 기다리겠습니다.')), ['답할 것', [q], undefined]);
-  mark({ how: 'unknown', why: '모름' });
-  assert.deepEqual(await of(g(-10, '고마워', '네.')), ['손이 필요한 것', [], 'unknown']);
-  assert.deepEqual(await of(g(6, '터미널에서 하신 다른 말', '그 일을 마쳤습니다.')), ['답할 것', [q], undefined], '받았는지 모르던 답도 거기서 끝난다');
-  // 똑똑히 정하셨으면 일이 끝난 뒤 「끝남」이다
-  mark({ final: true });
-  assert.deepEqual(await of(g(7, '네, 이제 진행해 주세요', '크롤러를 운영에 올렸습니다. 모두 끝났습니다.')), ['끝남', [], undefined]);
-});
-
 test('같은 물음을 뒤 보고에서 줄여 다시 물으면, 앞서 답하셨어도 다시 보인다', async () => {
-  const quote = '크롤러를 운영에 배포할까요?';
-  deps.ask = async () => verdict({ ...raw, quote });
-  const before = [{ at: T - 60, text: quote }], g: Digest = { ...empty(), human: { at: T + 5, text: '크롤러가 뭔가요?' }, humans: [{ at: T + 5, text: '크롤러가 뭔가요?' }], before, reports: [{ at: T + 6, text: '매장 정보를 모으는 프로그램입니다. 크롤러 운영 배포는 답을 기다리고 있습니다.' }] };
-  const c = await done(g), key = `a|${c.items[0].id}`;
+  const me = { ...s('idle'), sid: '줄임' }, see = async (g: Digest) => { toCard(me, g); await settle(); return toCard(me, g); };
+  deps.ask = async () => verdict({ ...raw, quote: Q });
+  const before = [{ at: T - 60, text: Q }], human = { at: T + 5, text: '크롤러가 뭔가요?' }, g: Digest = { ...empty(), human, humans: [human], before, reports: [{ at: T + 6, text: '매장 정보를 모으는 프로그램입니다. 크롤러 운영 배포는 답을 기다리고 있습니다.' }] };
+  const c = await see(g), key = `줄임|${c.items[0].id}`;
   assert.deepEqual([c.lane, c.items[0].at], ['답할 것', T - 60], '앞 보고의 물음이다');
-  answered.set([key], { how: 'sent', why: '', t: T + 1, final: true });
-  assert.deepEqual([toCard(s('idle'), g)].map((x) => [x.lane, x.items.length]), [['답할 것', 1]]);
+  answered.set([key], { how: 'sent', why: '', t: T + 1 });
+  assert.equal(toCard(me, g).items.length, 1);
   answered.set([key], { how: 'sent', why: '', t: T + 8 });
-  assert.equal(toCard(s('idle'), g).items.length, 0, '방금 보내신 답은 아직 읽지 않았다');
+  assert.equal(toCard(me, g).items.length, 0, '방금 보내신 답은 아직 읽지 않았다');
 });
 
 test('기록을 아직 다 읽지 못한 세션은 「읽는 중」이고, 멈췄다거나 끝났다고 하지 않는다', async () => {

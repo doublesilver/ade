@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HOLD, inSource, knownOption, leftovers, missed, picked, settle, settleAll, spots } from '../src/check.ts';
-import { LEAD } from '../src/words.ts';
+import { apart, inSource, knownOption, missed, sameAsk, settle, settleAll, sift, spots } from '../src/check.ts';
+import { asked, HOLD, LEAD } from '../src/words.ts';
 import type { RawItem } from '../src/judge.ts';
 
 const raw = (o: Partial<RawItem>): RawItem => ({ ask: '물음', quote: '', kind: '승인', recommend: '', options: [], notes: [], deadline: '', ...o });
@@ -90,24 +90,62 @@ test('뒤 보고에서 같은 말로 다시 물으면 다른 물음이다', () =
   assert.notEqual(settleAll([q], at('운영에 배포할까요?'), [])[0].id, settleAll([q], at('1차를 마쳤습니다.', '운영에 배포할까요?'), [])[0].id);
 });
 
-test('일부에만 답하셨으면 남은 물음을 잃지 않는다', () => {
-  const asked = at('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?');
-  const mine = `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」`;
-  const said = (...h: string[]) => leftovers(at(...h), asked).map((i) => i.said);
-  assert.deepEqual(said(mine), ['크롤러를 운영에 배포할까요?']);
-  assert.deepEqual(said(mine, '고마워'), ['크롤러를 운영에 배포할까요?'], '다른 말을 하셔도 남는다');
-  assert.deepEqual(said(mine, '「크롤러를 운영에 배포할까요?」 → 진행'), [], '답하시면 사라진다');
-  assert.deepEqual(said('2번은 바꿔'), ['크롤러를 운영에 배포할까요?']);
-  for (const h of ['ㄱㄱ', '2번만 해', '1번은 하고 나머지는 됐어', '1번 2번 다 해']) assert.deepEqual(said(h), [], h);
+/** 물음마다 어떻게 됐는지: 정하심(shut), 정하지 않으심(held), 읽어 보아야 앎(ask) */
+const fate = (items: ReturnType<typeof settleAll>, ...texts: string[]) => { const { held, ask } = sift(items, texts); return items.map((i) => (held.includes(i) ? 'held' : ask.includes(i) ? 'ask' : 'shut')).join(); };
+const three = settleAll(['크롤러를 운영에 배포할까요?', '문구를 바꿀까요?', '알림을 켤까요?'].map((quote) => raw({ quote })), at('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?\n3. 알림을 켤까요?'), []);
+
+test('단추로 고르신 것은 정하신 것이고, 아직이라고 적힌 것은 아니며, 말로 하신 것은 읽어 보아야 안다', () => {
+  const mine = `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」\n3. 「알림을 켤까요?」`;
+  assert.equal(fate(three, mine), 'held,shut,held');
+  assert.equal(fate(three, `${LEAD}<pasted_content id="3">\n${mine}\n</pasted_content id="3">`), 'held,shut,held', '붙여 넣은 표시가 있어도 같다');
+  assert.equal(fate(three, `${LEAD}[Image #1] [Image #2] ${mine}`), 'held,shut,held', '그림은 맨 앞으로 옮겨 적힌다');
+  assert.equal(fate(three, mine, '1번도 해 줘'), 'ask,shut,ask', '뒤에 하신 말씀으로 정하셨을 수 있다');
+  assert.equal(fate(three, '1번도 해 줘', mine), 'held,shut,held');
+  assert.equal(fate(three, mine.replace(HOLD, `나머지도 알아서 해 줘\n\n${HOLD}`)), 'ask,shut,ask', '덧붙이신 말로 정하셨을 수 있다');
+  for (const t of ['ㄱㄱ', '크롤러가 뭐야', '2번 서버 재시작은 하지 마']) assert.equal(fate(three, t), 'ask,ask,ask', t);
+  // 직접 쓰신 답은 되물으신 것일 수 있다
+  assert.equal(fate(three, mine.replace('→ 진행', '→ 어떤 문구요?')), 'held,ask,held');
+  assert.equal(fate(three, mine.replace('→ 진행', '→ 진행\n   단, 밤 11시 이후에만')), 'held,ask,held');
+  assert.equal(fate(three, mine.replace('→ 진행', '→ 보류. 진행하지 말고 기다려 주세요.')), 'held,shut,held');
 });
 
-test('「1, 2번」처럼 묶어 답하신 번호를 낱낱이 센다', () => {
-  const of = (s: string) => [...picked(s)].join();
-  assert.deepEqual(['1, 2번 진행해 주세요', '1,2,3번 진행', '1·2·3번', '1~3번', '1번부터 3번까지', '1번에서 3번까지', '3번까지', '1번과 3번', '2번은 바꿔', '1번이랑 2번이랑 4번'].map(of), ['1,2', '1,2,3', '1,2,3', '1,2,3', '1,2,3', '1,2,3', '3,1,2', '1,3', '2', '1,2,4']);
-  assert.deepEqual(['참고로 2번 매장은 휴무입니다', '3번째 줄', '오늘 2시에 합시다', '2026-12-23 에'].map(of), ['', '', '', '']);
-  const asked = at('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?\n3. 알림을 켤까요?');
-  for (const h of ['1, 2, 3번 진행해 주세요', '1~3번 진행', '3번까지 진행해 주세요', '참고로 2번 매장은 휴무입니다']) assert.deepEqual(leftovers(at(h), asked).map((i) => i.said), [], h);
-  assert.deepEqual(leftovers(at('1, 3번 진행'), asked).map((i) => i.said), ['문구를 바꿀까요?']);
+test('물음 속의 「」와 → 가 있어도 어느 물음에 답하셨는지 안다', () => {
+  const q = '「크롤러」 스위치를 운영에 켤까요?', arrow = '「초록」 → 「파랑」으로 바꿀까요?', two = settleAll([raw({ quote: q }), raw({ quote: arrow })], at(`1. ${q}\n2. ${arrow}`), []);
+  assert.equal(fate(two, `2. 「${arrow}」 → 하지 않음\n\n${HOLD}\n1. 「${q}」`), 'held,shut');
+  assert.equal(fate(two, `1. 「${q}」 → 진행\n2. 「${arrow}」 → 진행`), 'shut,shut');
+});
+
+/** 답 줄에 적히는 번호와 문장, 단추를 줄 수 있는지 */
+const shown = (src: string[], ...asks: [string, string][]) => settleAll(asks.map(([ask, quote]) => raw({ ask, quote })), at(...src), []).map((i) => [i.no, asked(i), i.vague]);
+test('여러 항목이 같은 문장으로 물어도 저마다의 번호를 붙인다', () => {
+  const go = '이대로 진행할까요?', a: [string, string] = ['강남점을 이대로 진행할까요?', go], b: [string, string] = ['역삼점을 이대로 진행할까요?', go];
+  const long = (n: string) => `${n} 준비를 마쳤습니다.\n기기 두 대를 바꿉니다.\n걸리는 시간은 10분입니다.\n${go}`;
+  assert.deepEqual(shown([`### 1. ${long('강남점')}\n\n### 2. ${long('역삼점')}`], b, a), [['2', `${go} (${b[0]})`, false], ['1', `${go} (${a[0]})`, false]]);
+  assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], a, b).map((x) => x[0]), ['1', '2']);
+  // 번호 없이 이어 물었거나, 앞 보고에서 물은 것이면 풀어 쓴 말로만 가른다
+  assert.deepEqual(shown([`${long('강남점')}\n\n${long('역삼점')}`], a, b), [['', `${go} (${a[0]})`, false], ['', `${go} (${b[0]})`, false]]);
+  assert.deepEqual(shown([`1. ${long('강남점')}`, `1. ${long('역삼점')}`], a, b), [['', `${go} (${a[0]})`, false], ['1', `${go} (${b[0]})`, false]]);
+  // 모델이 하나만 골랐어도 남의 번호를 붙이지 않는다
+  assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], a), [['1', go, false]]);
+  assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], ['그대로 갈까요?', go]), [['', go, true]]);
+  // 같은 물음을 뒤 보고에서 되풀이했으면 가장 최근 것이다
+  assert.deepEqual(shown([`1. ${long('강남점')}`, `다시 여쭙니다.\n3. ${go}`], a), [['3', go, false]]);
+});
+
+test('추천과 선택지도 그 물음이 적힌 항목의 것만 받는다', () => {
+  const go = '어느 쪽으로 할까요?', src = `### 1. 강남점\n바로 켜기, 내일 켜기 가운데\n${go}\n바로 켜기를 추천합니다.\n\n### 2. 역삼점\n끄기, 그대로 두기 가운데\n${go}\n끄기를 추천합니다.`;
+  const [a, b] = settleAll([raw({ ask: '강남점은 어느 쪽으로 할까요?', quote: go, options: ['바로 켜기', '내일 켜기'], recommend: '바로 켜기를 추천합니다.' }), raw({ ask: '역삼점은 어느 쪽으로 할까요?', quote: go, options: ['끄기', '그대로 두기'], recommend: '바로 켜기를 추천합니다.' })], at(src), []);
+  assert.deepEqual([a.no, a.options, a.recommend, a.dropped], ['1', ['바로 켜기', '내일 켜기'], '바로 켜기를 추천합니다.', false]);
+  assert.deepEqual([b.no, b.options, b.recommend, b.dropped], ['2', ['끄기', '그대로 두기'], '', false]);
+});
+
+test('뒤 보고에서 다시 물은 것은 한 번만 보이되, 문장만 같은 딴 물음은 남긴다', () => {
+  const of = (ask: string, quote: string, line = quote) => settleAll([raw({ ask, quote })], at(line), [])[0], go = '이대로 진행할까요?', was = of('역삼점을 이대로 진행할까요?', go);
+  assert.ok(sameAsk(was, of('역삼점을 이대로 진행할까요?', go)) && sameAsk(was, of('이대로 진행할까요?', go, `역삼점 준비가 끝났습니다. ${go}`)));
+  assert.ok(!sameAsk(was, of('서초점을 이대로 진행할까요?', go)));
+  assert.ok(!sameAsk(of('강남점 키오스크를 교체할까요?', go), of('역삼점 키오스크를 교체할까요?', go)), '한 낱말만 달라도 딴 물음이다');
+  assert.ok(sameAsk(of('크롤러를 배포할까요?', '크롤러를 운영에 배포할까요?'), of('새 크롤러를 올릴까요?', '크롤러를 운영에 배포할까요?', '2. 크롤러를 운영에 배포할까요? 답을 기다립니다.')));
+  assert.deepEqual(apart([was, of('서초점을 이대로 진행할까요?', go)]).map(asked), [`${go} (역삼점을 이대로 진행할까요?)`, `${go} (서초점을 이대로 진행할까요?)`]);
 });
 
 test('물음의 번호는 세션이 마지막 보고에서 붙인 것이다', () => {
@@ -138,23 +176,6 @@ test('추천은 이 물음에 대한 것만 받는다', () => {
   assert.equal(of('1. 가 매장을 켤까요?\n2. 나 매장을 켤까요?\n\n둘 다 켜는 쪽을 추천합니다.', '가 매장을 켤까요?', '둘 다 켜는 쪽을 추천합니다.'), '둘 다 켜는 쪽을 추천합니다.', '목록이 끝난 뒤의 말');
   assert.equal(of('### 1. 콘솔\n\n콘솔 DB를 닫을까요?\n\n닫는 것을 추천합니다.\n\n### 2. 기간', '콘솔 DB를 닫을까요?', '닫는 것을 추천합니다.'), '닫는 것을 추천합니다.');
   assert.equal(settle(raw({ quote: '운영에 배포할까요?', recommend: '배포를 권합니다.' }), at('배포를 권합니다.', '운영에 배포할까요?'), [])!.recommend, '', '다른 보고의 추천');
-});
-
-test('물음 속의 「」와 여러 줄 답이 있어도 미룬 물음을 통째로 읽는다', () => {
-  const q = '「크롤러」 스위치를 운영에 켤까요?', arrow = '「초록」 → 「파랑」으로 바꿀까요?', src = at(`1. ${q}\n2. 문구를 바꿀까요?\n3. ${arrow}`);
-  const first = `2. 「문구를 바꿀까요?」 → 이렇게 해 주세요\n첫 줄은 그대로\n둘째 줄은 「새 글」로\n\n그리고 표도 고쳐 줘\n\n${HOLD}\n1. 「${q}」\n3. 「${arrow}」`;
-  const said = (...h: string[]) => leftovers(at(...h), src).map((i) => [i.said, i.verified, i.vague]);
-  assert.deepEqual(said(first), [[q, true, false], [arrow, true, false]]);
-  assert.deepEqual(said(`${LEAD}<pasted_content id="3">\n${first}\n</pasted_content id="3">`), [[q, true, false], [arrow, true, false]]);
-  assert.deepEqual(said(first, `1. 「${q}」 → 진행\n2. 「${arrow}」 → 하지 않음`), []);
-  assert.deepEqual(said(first, `「${q}」 → 진행`), [[arrow, true, false]]);
-});
-
-test('앞 보고에 없는 문장은 미뤄 두셔도 단추로 허락하지 못한다', () => {
-  const hold = `1. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n2. 「운영 DB를 지울까요?」`;
-  const [i] = leftovers(at(hold), at('옛 로그 정리를 마쳤습니다.\n문구를 바꿀까요?'));
-  assert.deepEqual([i.said, i.verified, i.vague], ['운영 DB를 지울까요?', false, true]);
-  assert.equal(leftovers(at(hold), [], at('운영 DB를 지울까요?'))[0].verified, true, '오래전 보고라도 남겨 둔 것에 있으면 찾은 것이다');
 });
 
 test('모델이 놓친 물음을 마지막 보고의 끝에서 찾는다', () => {

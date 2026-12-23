@@ -242,26 +242,29 @@ test('요약이 실패했거나 창이 잠깐 뜬 사이에 열어 보셔도, �
   }
 });
 
-test('되물으시면 물음을 아직이라고 함께 적어 보내고, 설명을 들으신 뒤에도 그 물음이 남는다', async () => {
-  const x = await asks(), rows = '1. 「크롤러를 운영에 배포할까요?」\n2. 「알림을 켤까요?」', tail = `[...document.querySelectorAll('.card .lead')].some((l) => l.checkVisibility() && l.textContent.includes('되물으신 글로 보여'))`;
+test('쓰신 말씀은 그대로 나가고, 되물으신 물음은 설명을 들으신 뒤에도 남는다', async () => {
+  const x = await asks(), facts = `document.querySelector('.card')?.textContent ?? ''`;
   await go();
-  await write(x, '크롤러가 무엇인가요');
-  assert.equal(await c.js(tail), false);
-  await type('?');
-  await c.until(tail);
+  await write(x, '크롤러가 무엇인가요?');
   try {
     reply('매장 정보를 모으는 프로그램입니다. 아직 배포하지 않았습니다.');
     await send();
     await wait(() => got(x).length === 2, '도착');
-    assert.equal(got(x)[1], `${LEAD}크롤러가 무엇인가요?\n\n${HOLD}\n${rows}`);
+    assert.equal(got(x)[1], '크롤러가 무엇인가요?');
     await wait(() => row(x)?.state === 'idle' && card(x)?.report.includes('매장 정보') && card(x)!.by === 'model', '설명을 마침');
     assert.deepEqual([card(x)!.lane, card(x)!.items.map((i) => i.said)], ['답할 것', ['크롤러를 운영에 배포할까요?', '알림을 켤까요?']]);
-    // 이제 정하시면 일이 끝난 뒤에 다시 묻지 않는다
+    await p.click(p.entry(x));
+    await c.until(`(${facts}).includes('아직 정하지 않으신 것으로 보입니다') && document.querySelectorAll('.card .picks').length === 2`);
+    // 이제 정하시면 일이 끝난 뒤에 다시 묻지 않고, 무엇을 정하신 것으로 보았는지 적는다
     reply('둘 다 마쳤습니다.');
-    await write(x, '네, 둘 다 진행해 주세요');
+    await write(x, '그거 왜 그래? 일단 해봐');
     await send();
     await wait(() => card(x)?.report === '둘 다 마쳤습니다.' && card(x)!.by === 'model' && row(x)?.state === 'idle', '일을 마침');
+    assert.equal(got(x)[2], '그거 왜 그래? 일단 해봐');
     assert.deepEqual([card(x)!.lane, card(x)!.items.length, row(x)!.asks], ['끝남', 0, 0]);
+    await c.js(`document.querySelector('#asks details').open = true`);
+    await p.click(p.entry(x));
+    await c.until(`(${facts}).includes('하신 말씀으로 정해진 것으로 본 물음: 「크롤러를 운영에 배포할까요?」 「알림을 켤까요?」')`);
   } finally { reply(''); }
 });
 

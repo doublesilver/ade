@@ -2,7 +2,8 @@
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Verdict } from '../src/judge.ts';
+import type { Fates, Verdict } from '../src/judge.ts';
+import { HOLD } from '../src/words.ts';
 
 /** 판정 모델 대신, 마지막 보고(all 이면 모든 보고)에 적힌 「…까요?」 줄을 그대로 항목으로 만든다 */
 export const simple = (all = false) => async (text: string): Promise<Verdict> => {
@@ -10,7 +11,13 @@ export const simple = (all = false) => async (text: string): Promise<Verdict> =>
   return { title: '크롤러 손보기', items: items.map((l) => ({ ask: l, quote: l, kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' })), plans: [], done: '준비를 마쳤습니다', running: '' };
 };
 
-export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) {
+/** 남은 물음 판정 대신: 아직이라고 적힌 것은 미루신 것, 마지막 말씀이 물음표로 끝나면 되물으신 것이고, 아니면 모두 정하신 것이다 */
+export const plainly = async (text: string): Promise<Fates> => {
+  const said = text.split('[은석님]\n').at(-1)!.split('\n\n[세션]\n')[0], held = said.split(HOLD)[1] ?? '', asks = text.split('\n\n')[0].split('\n').slice(1).map((l) => l.replace(/^\d+\. /, ''));
+  return { items: asks.map((q, i) => ({ no: i + 1, fate: held.includes(`「${q}」`) ? '미룸' : /[?？]\s*$/.test(said) ? '되물음' : '정함' })) };
+};
+
+export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?: (text: string) => Promise<Fates> } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'gj-')));
   process.env.GYEOLJAE_STATE = join(home, 'state');
   for (const d of ['.claude/sessions', '.claude/projects/x', 'projects/가나', 'projects/다라']) mkdirSync(join(home, d), { recursive: true });
@@ -18,7 +25,7 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) 
   const { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts'), { app } = await import('../src/server.ts');
   sys.home = home;
   Object.assign(shell, { file: '/bin/sh', args: [], claude: `${process.execPath} ${import.meta.dirname}/fake-claude.mjs ${home}` });
-  deps.ask = o.ask ?? simple();
+  Object.assign(deps, { ask: o.ask ?? simple(), fates: o.fates ?? plainly });
   const terms = new Terms(), hub = new Hub(terms);
   const wait = async <T>(f: () => T | Promise<T>, what: string, ms = 8000): Promise<NonNullable<Awaited<T>>> => {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) { const v = await f(); if (v) return v as NonNullable<Awaited<T>>; }
