@@ -1,12 +1,12 @@
 // 디스크에 남기는 기록이 깨지거나 적히지 않을 때. 답이 두 번 나가거나, 도는 세션이 모두 안 보이게 되면 안 된다.
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, wait, row, card } = r, dir = join(r.home, 'state');
-const { answered, keep, readState, secret, trouble } = await import('../src/state.ts');
+const { answered, keep, readState, secret, trouble, writeState } = await import('../src/state.ts');
 hub.start();
 after(async () => { chmodSync(dir, 0o700); await r.close(); });
 const said = (sid: string) => readFileSync(join(r.home, '.claude/projects/x', `${sid}.jsonl`), 'utf8').split('\n').filter((l) => l.includes('"type":"user"')).map((l) => JSON.parse(l).message.content as string);
@@ -19,6 +19,7 @@ test('빈 열쇠 파일은 쓰지 않고 새로 만든다', () => {
 });
 
 test('깨진 기록은 옆에 남겨 두고 빈 것으로 시작하며, 그렇다고 알린다', () => {
+  rmSync(join(dir, 'tabs.json.spare'), { force: true });
   writeFileSync(join(dir, 'tabs.json'), '{"tabs": [');
   assert.deepEqual(readState('tabs.json', { tabs: [] }), { tabs: [] });
   const aside = readdirSync(dir).find((f) => f.startsWith('tabs.json.broken-'))!;
@@ -27,6 +28,21 @@ test('깨진 기록은 옆에 남겨 두고 빈 것으로 시작하며, 그렇�
   // 꼴이 다른 것도 읽지 못한 것이다
   writeFileSync(join(dir, 'autos.json'), '{}');
   assert.deepEqual(readState('autos.json', []), []);
+});
+
+test('맥이 갑자기 꺼져 배치가 빈 파일로 남아도, 앞서 적어 둔 사본으로 되돌리고 그렇다고 알린다', () => {
+  const saved = { tabs: [{ id: 'a' }], terms: {}, closed: [] };
+  writeState('tabs.json', saved);
+  // 5분 안에 다시 적은 것은 사본에 없다
+  writeState('tabs.json', { ...saved, closed: [1] });
+  writeFileSync(join(dir, 'tabs.json'), Buffer.alloc(64));
+  assert.deepEqual(readState('tabs.json', { tabs: [] }), saved);
+  assert.match(trouble.get('읽기 tabs.json')!, /\d+\. \d+\. \d\d:\d\d에 적어 둔 사본으로 되돌렸습니다/);
+  assert.equal(statSync(join(dir, 'tabs.json.spare')).mode & 0o777, 0o600);
+  // 사본도 못 쓰게 됐으면 빈 것으로 시작한다
+  writeFileSync(join(dir, 'tabs.json'), '');
+  writeFileSync(join(dir, 'tabs.json.spare'), '');
+  assert.deepEqual(readState('tabs.json', { tabs: [] }), { tabs: [] });
 });
 
 test('디스크에 적지 못하면 답을 보내지 않는다. 보낸 뒤에 적지 못하면 보내지 않은 것으로 보이지 않는다', async () => {

@@ -1,6 +1,6 @@
 // 이 맥에만, 본인만 읽을 수 있게(0600) 남기는 작은 기록들. 보고 전문은 저장하지 않는다. 판정 결과에는 물음 문장이 가린 채로 들어 있다.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +15,18 @@ function save(name: string, s: string): void {
   const p = join(dir(), name);
   writeFileSync(`${p}.tmp`, s, { mode: 0o600 });
   renameSync(`${p}.tmp`, p);
+  if (WHAT[name]) spare(p, s);
+}
+const spared = new Map<string, number>();
+/** 맥이 갑자기 꺼지면 방금 쓴 파일이 빈 채로 남을 수 있다. 잃으면 안 되는 것은 5분에 한 번, 디스크에 닿은 것까지 확인한 사본을 둔다 */
+function spare(p: string, s: string): void {
+  if (Date.now() - (spared.get(p) ?? 0) < 300_000) return;
+  try {
+    const f = openSync(`${p}.spare.tmp`, 'w', 0o600);
+    try { writeFileSync(f, s); fsyncSync(f); } finally { closeSync(f); }
+    renameSync(`${p}.spare.tmp`, `${p}.spare`);
+    spared.set(p, Date.now());
+  } catch { /* 본 것은 적혔다 */ }
 }
 
 /** 화면 맨 위에 보일 탈: 읽지 못해 옆으로 치운 파일과, 적지 못한 파일 */
@@ -22,16 +34,16 @@ export const trouble = new Map<string, string>();
 const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를' };
 /** 파일 하나가 깨졌다고 도는 세션을 모두 못 보게 되면 안 된다. 깨진 것은 옆에 두고 빈 것으로 시작한다 */
 export function readState<T>(name: string, none: T): T {
-  const p = join(dir(), name);
+  const p = join(dir(), name), load = (file: string): T | null => {
+    try { const v = JSON.parse(readFileSync(file, 'utf8')) as T; return v && typeof v === typeof none && Array.isArray(v) === Array.isArray(none) ? v : null; } catch { return null; }
+  };
   if (!existsSync(p)) return none;
-  try {
-    const v = JSON.parse(readFileSync(p, 'utf8')) as T;
-    if (v && typeof v === typeof none && Array.isArray(v) === Array.isArray(none)) return v;
-  } catch { /* 아래에서 치운다 */ }
-  const aside = `${name}.broken-${Date.now()}`;
+  const v = load(p);
+  if (v) return v;
+  const aside = `${name}.broken-${Date.now()}`, old = WHAT[name] ? load(`${p}.spare`) : null;
   renameSync(p, join(dir(), aside));
-  if (WHAT[name]) trouble.set(`읽기 ${name}`, `${WHAT[name]} 읽지 못해 빈 것으로 시작했습니다. 읽지 못한 파일은 ${aside} 로 남겨 두었습니다`);
-  return none;
+  if (WHAT[name]) trouble.set(`읽기 ${name}`, `${WHAT[name]} 읽지 못해 ${old ? `${new Date(statSync(`${p}.spare`).mtimeMs).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}에 적어 둔 사본으로 되돌렸습니다. 그 뒤에 바뀐 것은 빠져 있습니다` : '빈 것으로 시작했습니다'}. 읽지 못한 파일은 ${aside} 로 남겨 두었습니다`);
+  return old ?? none;
 }
 export const writeState = (name: string, v: unknown): void => save(name, JSON.stringify(v));
 /** 디스크가 차서 못 적어도 하던 일은 계속한다. 못 적었다는 것은 화면에 보인다 */
