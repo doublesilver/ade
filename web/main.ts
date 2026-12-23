@@ -153,7 +153,7 @@ function head(): void {
   $('head').replaceChildren(...(r ? [
     el('button', { type: 'button', class: 'name', title: '이름 바꾸기 (⌘R)', onclick: () => rename(r.term) }, r.name),
     el('span', { class: 'where', title: r.folder }, [r.folder, view.branches[r.folder]].filter(Boolean).join(' · ')), el('span', { class: 'line' }, r.asks ? '' : r.line),
-    c ? el('button', { type: 'button', class: r.asks ? 'asks' : '', 'aria-expanded': String(drawer), onclick: () => openDrawer(!drawer) }, r.asks ? `물음 ${r.asks} · ${r.line}` : '보고 보기', el('kbd', {}, '⌘J')) : null,
+    c && (c.order || c.report || c.items.length) ? el('button', { type: 'button', class: r.asks ? 'asks' : '', 'aria-expanded': String(drawer), onclick: () => openDrawer(!drawer) }, r.asks ? `물음 ${r.asks} · ${r.line}` : '보고 보기', el('kbd', {}, '⌘J')) : null,
   ].filter((x): x is HTMLButtonElement | HTMLSpanElement => !!x) : []));
 }
 function drawDrawer(): void { const c = cardOf(panes.focus) ?? null; if (c || !boardError) sideCard.show(c, true); }

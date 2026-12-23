@@ -23,6 +23,8 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 test('못 읽은 세션은 끝난 것으로 세지 않는다', () => {
   const c = toCard(s('idle'), null);
   assert.deepEqual([c.lane, c.by], ['답할 것', 'failed']);
+  // 막 띄워 아직 말을 나누지 않은 세션은 기록 파일이 없을 뿐이다
+  assert.deepEqual([toCard({ ...s('idle'), path: null }, null)].map((x) => [x.lane, x.by]), [['끝남', 'none']]);
 });
 
 test('선택지 창은 모델 없이 기록의 질문을 그대로 쓴다', () => {

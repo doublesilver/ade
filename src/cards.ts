@@ -161,6 +161,8 @@ export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
     return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at, items };
   }
   if (s.state === 'window') return { ...base, lane: '손이 필요한 것', by: 'none', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
+  // 막 띄워 아직 말을 나누지 않은 세션은 기록 파일이 없다
+  if (!s.path && s.state === 'idle') return { ...base, lane: '끝남', by: 'none' };
   // 기록을 못 읽은 세션은 끝난 것이 아니라 모르는 것이다
   if (!d) return { ...base, lane: s.state === 'working' ? '도는 중' : '답할 것', by: 'failed' };
   if (stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: d.stuck?.at ?? base.at };

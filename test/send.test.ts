@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { prompt } from '../src/prompt.ts';
@@ -10,7 +10,7 @@ const r = await rig(), { hub, terms, wait, row } = r;
 hub.start();
 after(() => r.close());
 /** 그 세션이 받은 말들 */
-const said = (term: string) => readFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), 'utf8').split('\n').filter((l) => l.includes('"type":"user"')).map((l) => JSON.parse(l).message.content as string);
+const said = (term: string) => { const p = join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`); return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter((l) => l.includes('"type":"user"')).map((l) => JSON.parse(l).message.content as string) : []; };
 const answer = (term: string, text: string) => hub.answer({ term, sid: row(term)!.sid, ids: [], text });
 const draft = async (term: string) => prompt(await terms.text(term, 60, true));
 const typed = async (term: string, d: string, want: string) => { await terms.type(term, d); await wait(async () => (await draft(term)).draft === want, `입력 칸이 「${want}」`); };

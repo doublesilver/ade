@@ -1,13 +1,14 @@
 // 시험용 가짜 Claude. 진짜가 하는 것 가운데 우리가 기대는 것만 흉내 낸다: 등록부, 대화 기록, 입력 칸(붙여넣기·Ctrl+S·Enter), 상태 신호.
 // 입력 칸의 규칙은 진짜(2.1.357)에서 재어 옮겼다: 자리 표시는 흐리게, 빈 칸의 Ctrl+S 는 치워 둔 글을 꺼내고, 글이 있을 때는 먼저 치운 것을 버리고 치운다.
 // 쓰는 법: node fake-claude.mjs <가짜 집> [--resume <대화 번호>] [첫 지시]
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 let sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, status = 'idle', history = false;
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', procStart: String(process.pid) })); };
+// 진짜는 첫 말이 오가기 전까지 기록 파일을 만들지 않는다
 const line = (o) => appendFileSync(`${dir}/${sid}.jsonl`, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
 const say = (s) => line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: s }] } });
 const osc = (s) => out.write(`\x1b]7501;${s}\x1b\\`);
@@ -17,10 +18,9 @@ const box = () => { const rule = '─'.repeat((out.columns || 80) - 1), t = cut(
 const wipe = () => out.write('\x1b[2A\r\x1b[J');
 const print = (s) => { shown.push(s); if (!history) { wipe(); out.write(`${s}\r\n`); box(); } };
 const whole = () => { out.write('\x1b[2J\x1b[3J\x1b[H'); if (history) return out.write('Showing detailed transcript · ctrl+o to toggle'); for (const s of shown) out.write(`${s}\r\n`); box(); };
-if (!existsSync(`${dir}/${sid}.jsonl`)) writeFileSync(`${dir}/${sid}.jsonl`, '');
 function submit(t) {
   if (t === '/quit') { rmSync(reg, { force: true }); process.exit(0); }
-  if (t === '/clear') { sid = randomUUID(); writeFileSync(`${dir}/${sid}.jsonl`, ''); return mark('idle'); }
+  if (t === '/clear') { sid = randomUUID(); return mark('idle'); }
   if (t.startsWith('!')) return line({ type: 'user', message: { content: `<bash-input>${t.slice(1)}</bash-input>` } });
   if (t.includes('무시')) return;
   line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: t } });
