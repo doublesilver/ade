@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apply, digest, effortOf, empty, humanText, within } from '../src/transcript.ts';
 import { HOLD, relay } from '../src/words.ts';
+import { scratch } from './scratch.ts';
 
 const ts = '2026-12-23T02:00:00.000Z';
 const typed = (text: string) => ({ type: 'user', timestamp: ts, promptSource: 'typed', origin: { kind: 'human' }, message: { content: text } });
@@ -71,7 +71,7 @@ test('선택지 창은 답할 때까지만 열려 있다', () => {
 });
 
 test('늘어난 부분만 이어 읽어도 한글과 줄이 깨지지 않고, 파일이 다시 쓰이면 처음부터 읽는다', async () => {
-  const p = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl');
+  const p = join(scratch(), 's.jsonl');
   const line = Buffer.from(`${JSON.stringify(say('한글 보고입니다'))}\n`);
   writeFileSync(p, `${JSON.stringify(typed('시작'))}\n`);
   await digest(p);
@@ -138,7 +138,7 @@ test('첫 지시의 열쇠는 자르기 전에 가린다', () => {
 });
 
 test('계정이 바뀌어 압축 자리부터 옮겨진 기록은 옛 기록과 이어서 읽는다', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'gj-')), at = (n: number) => new Date(Date.parse(ts) + n * 1000).toISOString();
+  const dir = scratch(), at = (n: number) => new Date(Date.parse(ts) + n * 1000).toISOString();
   const file = (sid: string, ls: object[]) => { const p = join(dir, `${sid}.jsonl`); writeFileSync(p, ls.map((l) => JSON.stringify(l)).join('\n') + '\n'); return p; };
   const row = (n: number, l: object) => ({ ...l, uuid: `u${n}`, timestamp: at(n) });
   const cut = (n: number, kept: string[]) => ({ type: 'system', subtype: 'compact_boundary', uuid: `u${n}`, timestamp: at(n), compactMetadata: { preservedMessages: { allUuids: kept } } });
@@ -157,7 +157,7 @@ test('계정이 바뀌어 압축 자리부터 옮겨진 기록은 옛 기록과 
 });
 
 test('같은 기록을 겹쳐 읽어도 줄이 두 번 들어가지 않는다', async () => {
-  const p = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl');
+  const p = join(scratch(), 's.jsonl');
   writeFileSync(p, `${JSON.stringify(typed('시작'))}\n`);
   await digest(p);
   appendFileSync(p, `${JSON.stringify(say('배포할까요?'))}\n`);
@@ -167,7 +167,7 @@ test('같은 기록을 겹쳐 읽어도 줄이 두 번 들어가지 않는다', 
 
 const noise = `${JSON.stringify({ type: 'progress', x: 'ㅁ'.repeat(4000) })}\n`.repeat(2500);
 test('큰 기록은 정한 시간만 기다리고, 뒤에서 마저 읽어 다음에 준다', async () => {
-  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), told = async (ms: number) => { const { d, late } = await within(f, ms); return [late, d?.reports.map((r) => r.text)]; };
+  const f = join(scratch(), 's.jsonl'), told = async (ms: number) => { const { d, late } = await within(f, ms); return [late, d?.reports.map((r) => r.text)]; };
   writeFileSync(f, `${JSON.stringify(typed('첫 지시'))}\n${noise}${JSON.stringify(say('배포할까요?'))}\n`);
   assert.deepEqual(await told(0), [true, undefined], '처음이면 모른다');
   assert.deepEqual(await told(20_000), [false, ['배포할까요?']]);
@@ -177,7 +177,7 @@ test('큰 기록은 정한 시간만 기다리고, 뒤에서 마저 읽어 다�
 });
 
 test('추론 강도는 끝에서부터 찾고, 갈라진 작업의 것은 세지 않는다', async () => {
-  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), line = (effort: string, more = {}) => `${JSON.stringify({ ...say('네'), effort, ...more })}\n`;
+  const f = join(scratch(), 's.jsonl'), line = (effort: string, more = {}) => `${JSON.stringify({ ...say('네'), effort, ...more })}\n`;
   writeFileSync(f, '');
   assert.equal(await effortOf(f), '');
   writeFileSync(f, `${line('medium')}${line('max')}${line('low', { isSidechain: true })}${JSON.stringify(typed('"type":"assistant" "effort" 라고 적은 글'))}\n${noise}`);

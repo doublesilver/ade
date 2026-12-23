@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { createConnection, createServer as createNetServer, type AddressInfo, type Server, type Socket } from 'node:net';
-import { tmpdir, userInfo } from 'node:os';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
+import { scratch } from './scratch.ts';
 
-const state = mkdtempSync(join(tmpdir(), 'gj-'));
+const state = scratch();
 process.env.GYEOLJAE_STATE = state;
 // 이 맥에서 켜져 있을 수 있는 진짜 서버(4417)를 건드리지 않게 빈 번호를 쓴다
 const freePort = () => new Promise<number>((ok) => { const s = createNetServer().listen(0, '127.0.0.1', () => { const { port } = s.address() as AddressInfo; s.close(() => ok(port)); }); });
@@ -17,7 +18,7 @@ process.env.PORT = String(await freePort());
 const { hostApp, hostJob, plist, serverJob, startHost, startServer } = await import('../src/boot.ts');
 const { secret } = await import('../src/state.ts');
 
-const tmp = mkdtempSync(join(tmpdir(), 'gj-boot-'));
+const tmp = scratch('boot-');
 const script = (name: string, body: string) => { const p = join(tmp, name); writeFileSync(p, body); return p; };
 /** contract 1 만 흉내 내는 서버. 뜰 때마다 pid 를 남긴다 */
 const server = script('server.mjs', `

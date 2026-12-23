@@ -1,7 +1,7 @@
 // bin/orca 를 진짜 프로세스로 띄워 서버(가짜 터미널)와 주고받는다. 정품 오르카는 가짜 스크립트로 바꾼다.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -10,6 +10,7 @@ import { serveCli } from '../src/cli.ts';
 import type { Desk, DeskTerm } from '../src/desk.ts';
 import { humanText } from '../src/transcript.ts';
 import { RELAYED, relay } from '../src/words.ts';
+import { scratch } from './scratch.ts';
 
 const BIN = new URL('../bin/orca', import.meta.url).pathname;
 const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb-0000-0000-0000-000000000002';
@@ -17,7 +18,7 @@ const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb-0000-0
 type Run = { child: ChildProcess; done: Promise<{ code: number | null; out: string; err: string }> };
 
 async function setup(t: TestContext, opts: { keepaliveMs?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'gj-cli-'));
+  const dir = scratch('cli-');
   process.env.GYEOLJAE_STATE = dir;
   const term = (id: string, title: string): DeskTerm => ({ id, title, folder: '/tmp/일', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 1, keyed: 0 });
   const terms = [term(A, '가'), term(B, '나')];

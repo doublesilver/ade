@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Fate, RawItem, Verdict } from '../src/judge.ts';
 import type { Session } from '../src/sources.ts';
 import { digest, empty, type Digest } from '../src/transcript.ts';
 import { simple } from './rig.ts';
+import { scratch } from './scratch.ts';
 
-process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
+process.env.GYEOLJAE_STATE = scratch();
 const { board, deps, judgeInput, order, putKeys, toCard } = await import('../src/cards.ts');
 const { settleAll } = await import('../src/check.ts');
 const { sys } = await import('../src/live.ts');
@@ -723,7 +723,7 @@ test('칸이 빠진 판정은 저장하지 않고, 한 세션의 오류가 다�
     assert.deepEqual([c.lane, c.by], ['답할 것', 'failed']);
   }
   // 선택지 칸이 빠진 물음 창: 카드를 만들다 오류가 난다
-  const file = (l: object) => { const p = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'); writeFileSync(p, `${JSON.stringify({ timestamp: new Date(T).toISOString(), ...l })}\n`); return p; };
+  const file = (l: object) => { const p = join(scratch(), 's.jsonl'); writeFileSync(p, `${JSON.stringify({ timestamp: new Date(T).toISOString(), ...l })}\n`); return p; };
   const broken = file({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x', name: 'AskUserQuestion', input: { questions: [{ question: '?' }] } }] } }), good = file({ type: 'user', promptSource: 'typed', message: { content: '해줘' } });
   const cards = await board([{ ...s('window'), sid: 'broken', path: broken }, { ...s('working'), sid: 'good', path: good }]);
   assert.deepEqual(cards.map((c) => [c.sid, c.lane, c.by]), [['broken', '손이 필요한 것', 'failed'], ['good', '도는 중', 'none']]);
@@ -759,7 +759,7 @@ test('기록을 아직 다 읽지 못한 세션은 「읽는 중」이고, 멈�
 
 test('늦게 읽히는 세션이 나머지를 기다리게 하지 않고, 상태가 그대로면 보이던 것도 그대로다', async () => {
   deps.ask = async () => verdict(raw);
-  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), at = new Date(T).toISOString(), line = (o: object) => `${JSON.stringify({ timestamp: at, ...o })}\n`;
+  const f = join(scratch(), 's.jsonl'), at = new Date(T).toISOString(), line = (o: object) => `${JSON.stringify({ timestamp: at, ...o })}\n`;
   const noise = line({ type: 'progress', x: 'ㅁ'.repeat(4000) }).repeat(2500), me = { ...s('idle'), sid: 'slow', path: f, since: T }, look = async (x = me) => { const [c] = await board([x]); return [c.lane, c.stuck]; };
   writeFileSync(f, `${line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: '해줘' } })}${noise}${line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '다 했습니다.' }] } })}`);
   sys.readFor = 0;

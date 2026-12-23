@@ -1,13 +1,13 @@
 // 도착 알림: 무엇을 언제 터미널에 넣는지를 가짜 터미널로 본다.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Desk, DeskTerm } from '../src/desk.ts';
 import { Mail } from '../src/mail.ts';
+import { scratch } from './scratch.ts';
 
 const A = 'term_aaaaaaaa-0000-0000-0000-000000000001';
 const line = (n: number) => `\nYou have ${n} orchestration message${n === 1 ? '' : 's'}. Run \`orca orchestration check --terminal ${A}\`.\n`;
@@ -33,7 +33,7 @@ function fake() {
   return { t, typed, state, desk, sent: () => typed.map((x) => x.d) };
 }
 function open(t: TestContext, born = Date.now()) {
-  const dir = mkdtempSync(join(tmpdir(), 'gj-mail-'));
+  const dir = scratch('mail-');
   process.env.GYEOLJAE_STATE = dir;
   const f = fake();
   const mails: Mail[] = [];

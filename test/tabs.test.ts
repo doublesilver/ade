@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { Tabs, termsIn, type Layout } from '../src/tabs.ts';
+import { scratch } from './scratch.ts';
 
-beforeEach(() => { process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-')); });
+beforeEach(() => { process.env.GYEOLJAE_STATE = scratch(); });
 const shape = (l: Layout): unknown => ('term' in l ? l.term : [l.dir, ...l.kids.map(shape)]);
 const shapes = (t: Tabs) => t.tabs.map((x) => shape(x.layout));
 

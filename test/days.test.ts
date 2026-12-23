@@ -1,16 +1,15 @@
 // 하루를 마구잡이로 굴린다. 일부만 답하시고, 되물으시고, 읽기 전에 딴 말씀을 하시고, 계정이 바뀌고, 앱이 꺼지고, 판정이 실패하는 일이 어떤 차례로 겹쳐도
 // 정하지 않으신 물음은 남고 정하신 물음은 되살아나지 않아야 한다. 모델은 글에 적힌 표시(#번호#)를 보고 늘 맞게 답하는 것으로 친다.
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Card } from '../src/cards.ts';
 import type { Item } from '../src/check.ts';
 import type { Fate } from '../src/judge.ts';
 import type { Session } from '../src/sources.ts';
+import { scratch } from './scratch.ts';
 
-process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
+process.env.GYEOLJAE_STATE = scratch();
 let app = await import('../src/cards.ts'), opened = 0;
 const { empty } = await import('../src/transcript.ts'), { answered, put } = await import('../src/state.ts'), { choices, LEAD, say } = await import('../src/words.ts'), { answer, answers } = await import('../web/draft.ts');
 

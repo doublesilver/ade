@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createConnection, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { probe } from '../src/boot.ts';
 import { rig } from './rig.ts';
+import { scratch } from './scratch.ts';
 
 const r = await rig(), { hub, wait, row, card } = r;
 const { server, url } = await r.serve();
@@ -154,7 +154,7 @@ test('열쇠 없이 물으면 열쇠를 안다는 증명만 하고, 다른 포�
 const TOKEN = 'cd'.repeat(24);
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 function alone(at: number, args: string[] = [], env: Record<string, string> = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'gj-srv-')), state = join(home, 'state'), bin = join(home, 'bin'), opened = join(home, 'opened');
+  const home = scratch('srv-'), state = join(home, 'state'), bin = join(home, 'bin'), opened = join(home, 'opened');
   for (const d of [state, bin, join(home, '.claude/sessions'), join(home, '.claude/projects')]) mkdirSync(d, { recursive: true, mode: 0o700 });
   writeFileSync(join(state, 'token'), TOKEN, { mode: 0o600 });
   writeFileSync(join(bin, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`);
@@ -168,7 +168,7 @@ function alone(at: number, args: string[] = [], env: Record<string, string> = {}
 const free = () => new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address() as AddressInfo; s.close(() => ok(p)); }); });
 
 test('열쇠 없는 연결도, 붙잡지 못한 오류도 서버를 끄지 못한다. 두 번째로 켜면 떠 있는 서버의 한 번짜리 주소를 연다', async () => {
-  const hook = join(mkdtempSync(join(tmpdir(), 'gj-hook-')), 'throw.mjs');
+  const hook = join(scratch('hook-'), 'throw.mjs');
   writeFileSync(hook, `process.on('SIGUSR2', () => { throw new Error('시험으로 던진 오류'); });`);
   const at = await free(), a = alone(at, [], { NODE_OPTIONS: `--import=${hook}` });
   try {

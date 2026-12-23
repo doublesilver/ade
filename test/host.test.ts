@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import headless from '@xterm/headless';
 import type { Event, Spec } from '../src/host.ts';
+import { scratch } from './scratch.ts';
 
-process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
+process.env.GYEOLJAE_STATE = scratch();
 const { Terms } = await import('../src/terms.ts');
 const terms = new Terms();
 let n = 0;

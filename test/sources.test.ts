@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { live, sys } from '../src/live.ts';
 import { folders, plainName, sessions, transcriptOf } from '../src/sources.ts';
+import { scratch } from './scratch.ts';
 
 type Proc = { pid: number; sid: string; up?: number; status?: string; entrypoint?: string; dead?: boolean; /** ps 가 말하는 태어난 때(UTC) */ born?: string };
 let home = '', asked: string[] = [];
 /** 지어낸 등록부와 프로세스 나무로 갈아 끼운다 */
 function setup(procs: Proc[], tree: [number, number][] = []) {
-  home = mkdtempSync(join(tmpdir(), 'gj-home-'));
+  home = scratch('home-');
   for (const d of ['.claude/sessions', '.claude/projects/a', '.claude/projects/b', 'projects/zeta', 'projects/alpha', 'projects/.숨김']) mkdirSync(join(home, d), { recursive: true });
   for (const p of procs) {
     writeFileSync(join(home, '.claude/sessions', `${p.pid}.json`), JSON.stringify({ pid: p.pid, sessionId: p.sid, cwd: `${home}/work`, name: `이름 ${p.sid} (Branch 2)`, status: p.status ?? 'idle', entrypoint: p.entrypoint ?? 'cli', procStart: `${home}${p.pid}` }));

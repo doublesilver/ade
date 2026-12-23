@@ -1,8 +1,9 @@
 // 화면 없는 크롬을 띄워 페이지를 눌러 본다. 은석님이 쓰는 크롬과는 다른 임시 프로필이다.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.ts';
 
 function binary(): string {
   const cache = join(homedir(), 'Library/Caches/ms-playwright');
@@ -46,7 +47,7 @@ async function attach(url: string) {
 }
 type Tab = { id: string; type: string; webSocketDebuggerUrl: string };
 export async function chrome() {
-  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'gj-cr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${scratch('cr-')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const ws = await new Promise<string>((ok, no) => {
     let s = '';
     p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });

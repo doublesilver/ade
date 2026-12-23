@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { scratch } from './scratch.ts';
 
-process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
+process.env.GYEOLJAE_STATE = scratch();
 // 부모 세션에서 물려받으면 안 되는 것들. 이름만 진짜이고 값은 지어낸 것이다
 for (const k of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_SESSION_ID', 'CLAUDECODE', 'ORCA_WORKTREE_ID', 'MY_TOKEN']) process.env[k] = '새면-안-됨';
 const { command, spec, typeWhenReady } = await import('../src/launch.ts'), { Terms } = await import('../src/terms.ts');

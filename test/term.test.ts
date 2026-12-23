@@ -1,18 +1,18 @@
 // 터미널 한 칸(web/term.ts)을 화면 없는 크롬과 숨긴 Electron 에서 눌러 본다. 맥 입력기가 크롬에 넘기는 순서 그대로 키와 조합을 넣는다.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { build } from 'esbuild';
 import { WebSocketServer } from 'ws';
 import type { Ask } from '../src/host.ts';
 import { chrome } from './chrome.ts';
+import { scratch } from './scratch.ts';
 
-const tmp = mkdtempSync(join(tmpdir(), 'gj-term-'));
+const tmp = scratch('term-');
 process.env.GYEOLJAE_STATE = tmp;
 const { Terms } = await import('../src/terms.ts');
 const terms = new Terms();
@@ -46,7 +46,7 @@ type Page = Omit<Awaited<ReturnType<typeof chrome>>, 'another'>;
 
 /** 창을 보이지 않고, 앞에 나서지도 않는 Electron. 크롬과 같은 통로로 들여다본다 */
 async function electron(): Promise<Page> {
-  const dir = mkdtempSync(join(tmpdir(), 'gj-el-'));
+  const dir = scratch('el-');
   writeFileSync(join(dir, 'package.json'), '{"main":"main.cjs"}');
   writeFileSync(join(dir, 'main.cjs'), `const { app, BrowserWindow } = require('electron');
 app.setActivationPolicy('accessory');

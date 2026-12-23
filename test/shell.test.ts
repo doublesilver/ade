@@ -1,16 +1,17 @@
 // 맥 앱을 실제로 만들어 창을 띄우지 않고(ADE_HIDDEN) 돌린다. 주 프로세스는 node 의 검사 통로로 들여다본다.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
+import { scratch } from './scratch.ts';
 
-const tmp = mkdtempSync(join(tmpdir(), 'gj-app-'));
+const tmp = scratch('app-');
 const state = join(tmp, 'state'), out = join(tmp, 'out'), home = join(tmp, 'home'), fake = join(tmp, 'repo');
 const repo = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const TEST_ID = 'kr.ingstory.ade.test';

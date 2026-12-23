@@ -1,9 +1,9 @@
 // 서버를 통째로 세우는 시험 틀. 상태 폴더·집·Claude 를 모두 가짜로 바꿔, 진짜 세션과 계정을 건드리지 않는다.
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Fates, Verdict } from '../src/judge.ts';
 import { HOLD } from '../src/words.ts';
+import { scratch } from './scratch.ts';
 
 /** 판정 모델 대신, 마지막 보고(all 이면 모든 보고)에 적힌 「…까요?」 줄을 그대로 항목으로 만든다 */
 export const simple = (all = false) => async (text: string): Promise<Verdict> => {
@@ -18,7 +18,7 @@ export const plainly = async (text: string): Promise<Fates> => {
 };
 
 export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?: (text: string) => Promise<Fates> } = {}) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'gj-')));
+  const home = realpathSync(scratch());
   process.env.GYEOLJAE_STATE = join(home, 'state');
   for (const d of ['.claude/sessions', '.claude/projects/x', 'projects/가나', 'projects/다라']) mkdirSync(join(home, d), { recursive: true });
   const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { deps } = await import('../src/cards.ts');
