@@ -24,7 +24,7 @@ export type Card = {
   report: string; order: string; orderAt: number; link: string;
   /** 물음이 담긴 보고 뒤에 이어진 보고 수 — 상황이 달라졌을 수 있다는 표시 */
   after: number;
-  /** 사용량 한도나 API 오류로 멈췄으면 그 글 */
+  /** 사용량 한도나 API 오류로 멈췄으면 그 글, 일하던 중에 끊겼으면 그렇다는 말 */
   stuck: string;
   /** 은석님이 치운 카드면 그 까닭. 세션이 새 보고를 하면 key 가 바뀌어 다시 올라온다 */
   key: string; put: Reason | null;
@@ -134,14 +134,21 @@ const raise = (i: Item): Item => (i.kind === '선택' && HEAVY.test([i.ask, i.qu
 const STALE = 3 * 86400_000;
 const near = (d: string, now: number) => !!d && d <= day(now) && d >= day(now - 86400_000);
 
+/** 턴을 끝맺지 못한 채 쉬고 있으면 맥이나 프로세스가 꺼져 끊긴 것이다 */
+const CUT = '하던 일을 끝맺지 못하고 멈췄습니다', SILENT = '지시를 받은 뒤 답 없이 멈췄습니다';
+/** 상태와 기록은 조금 어긋나게 적힌다. 그 사이를 「멈췄다」고 알리지 않도록 이만큼 지켜본다 */
+const SETTLE = 5000;
+
 const WINDOW: Record<string, string> = { 'permission prompt': '허락을 묻는 창', 'input needed': '물음 창' };
 
 export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
   const name = mask(s.name), last = d?.reports.at(-1);
+  const calm = s.state === 'idle' && now - Math.max(s.since, d?.human?.at ?? 0, d?.now?.at ?? 0) > SETTLE;
+  const stuck = s.state !== 'idle' ? '' : d?.stuck ? mask(d.stuck.text) : !calm || !d ? '' : d.now ? CUT : d.human && !d.reports.length ? SILENT : '';
   const base = {
     id: `${s.sid}:${s.pid}`, sid: s.sid, name, title: name, folder: s.folder, terminal: s.terminal, pid: s.pid, at: last?.at ?? d?.now?.at ?? d?.human?.at ?? 0,
     items: [] as Item[], plans: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
-    report: mask(last?.text ?? d?.now?.text ?? ''), order: mask(d?.human?.text ?? '').slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck: d?.stuck && s.state === 'idle' ? mask(d.stuck.text) : '', key: '', put: null as Reason | null, sent: null as Card['sent'],
+    report: mask(last?.text ?? d?.now?.text ?? ''), order: mask(d?.human?.text ?? '').slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, key: '', put: null as Reason | null, sent: null as Card['sent'],
   };
   if (s.state === 'window' && d?.ask) {
     // 선택지 창은 질문과 선택지가 기록에 그대로 있다 — 모델을 거치지 않는다
@@ -156,10 +163,10 @@ export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
   if (s.state === 'window') return { ...base, lane: '손이 필요한 것', by: 'none', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
   // 기록을 못 읽은 세션은 끝난 것이 아니라 모르는 것이다
   if (!d) return { ...base, lane: s.state === 'working' ? '도는 중' : '답할 것', by: 'failed' };
-  if (base.stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: d.stuck!.at };
+  if (stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: d.stuck?.at ?? base.at };
   // 묻고 끝난 뒤 알림에 깨어나 다시 일하는 세션도 물음은 그대로 남아 있다. 끝맺은 보고가 없을 때만 「도는 중」으로 끝낸다
-  if (s.state !== 'idle' && !d.reports.length) return { ...base, lane: '도는 중', by: 'none' };
-  if (!d.reports.length && !d.now) return d.human ? { ...base, lane: '손이 필요한 것', by: 'none', title: `${name}: 지시 뒤에 답 없이 멈췄습니다` } : { ...base, lane: '끝남', by: 'none' };
+  if (!calm && !d.reports.length && (s.state !== 'idle' || d.human)) return { ...base, lane: '도는 중', by: 'none' };
+  if (!d.reports.length && !d.now) return { ...base, lane: '끝남', by: 'none' };
   const input = judgeInput(d);
   const key = `${VERSION}:${createHash('sha256').update(input.text).digest('hex').slice(0, 24)}`;
   const hit = load()[key];

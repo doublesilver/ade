@@ -13,6 +13,8 @@ export type Session = {
   /** 창이 떠 있음 / 일하는 중 / 본체는 끝났고 뒤에서 도는 것이 있음 / 멈춤 */
   state: 'window' | 'working' | 'background' | 'idle';
   waitingFor: string;
+  /** 이 상태가 된 때 */
+  since: number;
 };
 
 const STATE = { waiting: 'window', busy: 'working', shell: 'background', idle: 'idle' } as const;
@@ -34,7 +36,7 @@ export async function transcriptOf(sid: string): Promise<string | null> {
 
 export const toSession = async (l: Live): Promise<Session> => ({
   sid: l.sid, name: plainName(l.name) || '이름 없는 세션', folder: tilde(l.cwd), path: await transcriptOf(l.sid),
-  terminal: l.term, pid: l.pid, state: STATE[l.status], waitingFor: l.waitingFor,
+  terminal: l.term, pid: l.pid, state: STATE[l.status], waitingFor: l.waitingFor, since: l.since,
 });
 export const sessions = async (shells = new Map<number, string>()): Promise<Session[]> => Promise.all((await live(shells)).map(toSession));
 

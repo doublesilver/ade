@@ -201,7 +201,7 @@ export class Hub {
       for (const i of fresh) told.add(i);
       if (!fresh.length || !c.terminal || this.#watched(c.terminal)) continue;
       const row = this.view.rows.find((r) => r.term === c.terminal);
-      this.on({ ev: 'notify', id: `${c.id}:${c.at}`, title: row?.name ?? c.title, body: c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`))?.ask ?? c.title, path: `/s/${c.terminal}` });
+      this.on({ ev: 'notify', id: `${c.id}:${c.at}`, title: row?.name ?? c.title, body: c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`))?.ask ?? (c.stuck.split('\n')[0] || c.title), path: `/s/${c.terminal}` });
     }
     this.#told = told;
   }
@@ -292,7 +292,8 @@ export class Hub {
       .catch((e: Error): Sent => no(e.message));
     if (keys.length) { if (r.how === 'refused') answered.drop((k) => keys.includes(k)); else answered.set(keys, { how: r.how, why: r.why, t: Date.now() }); }
     log(`답:${r.how}`, o.sid);
-    void this.refresh();
+    // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다
+    await this.latest();
     return r;
   }
 

@@ -69,8 +69,13 @@ test('고른 답은 세션이 물은 문장과 함께, 「보내기」를 누르
   await c.until(`${answer}.endsWith('로그도 남겨 주세요')`);
   assert.ok(await c.js(`document.querySelector('#ask-card .lead').checkVisibility() && document.querySelector('#ask-card .lead').textContent.includes(${JSON.stringify(LEAD.trim())})`), '앞에 붙는 한 줄도 미리 보인다');
   await c.js(`document.querySelector('#ask-card .out textarea').focus()`);
+  // 새 카드 소식이 결과보다 늦게 와도 나간 글이 답 칸에 남지 않는다
+  const on = hub.on;
+  hub.on = (p) => { if (p.ev === 'board') setTimeout(() => on(p), 700); else on(p); };
   await key('Enter', 'meta');
   await wait(() => got(a).length === 2, '답이 도착함');
+  await c.until(`${answer} === ''`, 600);
+  hub.on = on;
   assert.equal(got(a)[1], `${LEAD}${want.replace('진행\n', '하지 않음\n')}\n로그도 남겨 주세요`);
   await wait(() => card(a)?.items.length === 1 && card(a)!.items[0].left, '답한 물음은 빠지고 남은 물음은 그대로');
   await c.until(`document.querySelectorAll('#ask-card .picks').length === 1 && ${answer} === ''`);
@@ -200,4 +205,19 @@ test('찾아가기에서 세션 이름으로 옮겨 가고, 이름을 바꾼다'
   await key('KeyI', 'meta');
   await c.until(`document.body.classList.contains('inbox')`);
   assert.deepEqual(c.errors, []);
+});
+
+test('일하던 중에 멈춘 세션은 창을 고르라고 하지 않고, 이어 달라는 말을 채워 준다', async () => {
+  const t = await r.claude(folder);
+  await say(t, '끊길 일을 해줘');
+  await wait(() => card(t)?.lane === '손이 필요한 것', '멈춘 것으로 보임', 12000);
+  await go(`/s/${t}`);
+  await c.until(`!!document.querySelector('#head button[aria-expanded]')`);
+  await key('KeyJ', 'meta');
+  await c.until(`document.querySelector('#drawer .warn')?.textContent.includes('답 없이 멈췄습니다')`);
+  assert.ok(!(await c.js(`document.querySelector('#drawer').textContent`) as string).includes('직접 골라 주세요'));
+  await press('이어서 해 달라고', '#drawer');
+  await key('Enter', 'meta');
+  await wait(() => got(t).at(-1) === '끊긴 곳부터 이어서 해 주세요.', '이어 달라는 말이 도착함');
+  await hub.close(t, true);
 });

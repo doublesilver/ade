@@ -50,6 +50,8 @@ export class CardView {
   #card: Card | null = null;
   #drawn = '';
   #sending = false;
+  /** 보내는 동안 온 소식. 결과를 알고 나서 그린다 */
+  #later: [Card | null, boolean] | null = null;
   #banner = el('p', { class: 'fresh', role: 'status', hidden: true });
   #meta = el('p', { class: 'meta' });
   constructor(hooks: CardHooks) {
@@ -68,6 +70,7 @@ export class CardView {
   }
   /** lost: 목록을 제대로 읽었는데 이 세션이 없다 */
   show(c: Card | null, lost = false): void {
+    if (this.#sending) { this.#later = [c, lost]; return; }
     if (!c) {
       if (this.#card && lost && this.#begun()) return this.#say('이 세션은 목록에서 빠졌습니다. 닫혔을 수 있습니다. 쓰시던 글은 그대로 두었습니다.');
       this.#card = null;
@@ -129,16 +132,19 @@ export class CardView {
       label();
       note.textContent = '보내는 중입니다…';
       const r = await post<Sent>('send', { term: c.terminal, sid: c.sid, ids, text: body });
-      this.#sending = false;
+      const later = this.#later;
+      [this.#sending, this.#later] = [false, null];
       label();
-      if (!r.how || r.how === 'refused') { note.textContent = r.why || r.error || '보내지 못했습니다.'; return; }
-      // 나간 글이다. 받았는지 모르는 때(left·unknown)의 까닭은 다음 카드 소식에 실려 온다
+      if (!r.how || r.how === 'refused') { note.textContent = r.why || r.error || '보내지 못했습니다.'; if (later) this.show(...later); return; }
+      // 나간 글이 칸에 남아 있으면 두 번 보내시게 된다. 반드시 새로 그린다. 받았는지 모르는 때(left·unknown)의 까닭은 카드 소식에 실려 온다
       delete drafts[c.id];
       save();
-      this.#card = null;
+      [this.#card, this.#drawn] = [null, ''];
+      this.show(...(later ?? [c, false] as const));
       if (r.how === 'sent') this.#hooks.sent?.(c); else this.#hooks.note(r.why);
     });
     const open = c.terminal ? el('button', { type: 'button', onclick: () => this.#hooks.open(c.terminal) }, window ? '터미널에서 고르기' : '터미널 보기') : null;
+    const again = c.stuck && c.terminal && !c.items.length ? el('button', { type: 'button', onclick: () => { d.edited = '끊긴 곳부터 이어서 해 주세요.'; sync(); text.focus(); } }, '이어서 해 달라고 쓰기') : null;
     const facts = [c.done && el('li', {}, `끝난 것: ${c.done}`), c.running && el('li', {}, `도는 중: ${c.running}`)].filter(Boolean) as Node[];
     this.el.replaceChildren(
       this.#banner, el('h2', {}, c.title), this.#meta,
@@ -154,7 +160,7 @@ export class CardView {
       ...(c.items.length ? [el('ol', { class: 'items' }, ...c.items.map((i, n) => this.#item(c, i, n, d, pick)))] : []),
       ...(facts.length ? [el('ul', { class: 'facts' }, ...facts)] : []),
       window ? el('p', { class: 'bar' }, open ?? go, el('span', {}, '이 창은 터미널에서 직접 골라 주세요.'))
-        : el('section', { class: 'out' }, text, lead, el('p', { class: 'bar' }, go, open, note)),
+        : el('section', { class: 'out' }, text, lead, el('p', { class: 'bar' }, go, open, again, note)),
       ...(c.put ? [el('p', { class: 'bar quiet' }, el('span', {}, `「${c.put}」로 치운 카드입니다.`), el('button', { type: 'button', onclick: () => this.#put(c, null) }, '되돌리기'))]
         : c.items.length && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
       ...(c.report ? [el('section', { class: 'body' }, el('h3', {}, '보고 원문'), markdown(c.report))] : []),

@@ -30,6 +30,7 @@ function submit(t) {
     if (t.includes('창 띄워')) { osc(`state=blocked:kind=question:msg=${Buffer.from('무엇으로 할까요?').toString('base64')}`); return mark('waiting'); }
     if (t.includes('뒤에서')) { osc(`id=bg:state=working:title=${Buffer.from('긴 시험').toString('base64')}`); say('뒤에서 시험을 돌립니다.'); return mark('shell'); }
     if (t.includes('오래')) return;
+    if (t.includes('끊길')) return mark('idle'); // 답을 적지 못하고 쉬는 상태로 돌아간다
     say(t.includes('물어봐') ? '준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?' : `다 했습니다: ${t.slice(0, 40)}`);
     mark('idle');
   }, t.includes('천천히') ? 1500 : 60);

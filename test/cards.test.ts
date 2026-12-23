@@ -14,7 +14,7 @@ const { put } = await import('../src/state.ts');
 const dismiss = (key: string, why: '이미 처리함' | '물음이 아님') => put.set([key], { why, t: Date.now() });
 
 const T = Date.now() - 60_000;
-const s = (state: Session['state']): Session => ({ sid: 'a', name: '세션', folder: '', terminal: 't', path: 'p', state, pid: 1, waitingFor: '' });
+const s = (state: Session['state']): Session => ({ sid: 'a', name: '세션', folder: '', terminal: 't', path: 'p', state, pid: 1, waitingFor: '', since: 0 });
 const d = (...texts: string[]): Digest => ({ ...empty(), human: { at: T - 1, text: '해줘' }, reports: texts.map((text, i) => ({ at: T + i, text })) });
 const raw = { quote: '운영에 배포할까요?', ask: '크롤러를 배포할까요?', kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' };
 const verdict = (...items: RawItem[]): Verdict => ({ title: '크롤러', items, plans: [], done: '', running: '' });
@@ -116,8 +116,22 @@ test('카드의 어느 칸으로도 비밀값이 나가지 않는다', async () 
 
 test('멈춘 세션을 「끝남」으로 보이지 않는다', () => {
   assert.deepEqual([toCard(s('idle'), { ...empty(), stuck: { at: T, text: '사용량 한도' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '사용량 한도']]);
-  assert.match(toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } }).title, /답 없이 멈췄습니다/);
+  assert.deepEqual([toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '지시를 받은 뒤 답 없이 멈췄습니다']]);
   assert.equal(toCard(s('idle'), empty()).lane, '끝남', '아직 아무 지시도 없는 새 세션');
+});
+
+test('일하던 중에 끊긴 세션은 멈췄다고 알리고, 막 바뀌는 순간에는 알리지 않는다', async () => {
+  deps.ask = () => { throw new Error('부르면 안 됨'); };
+  const cut: Digest = { ...empty(), human: { at: T, text: '해줘' }, now: { at: T + 1, text: '파일을 고치는 중입니다.' } };
+  const c = toCard(s('idle'), cut);
+  assert.deepEqual([c.lane, c.by, c.at], ['손이 필요한 것', 'none', T + 1]);
+  assert.match(c.stuck, /끝맺지 못하고/);
+  // 상태는 「쉬는 중」인데 기록이 아직 덜 적혔거나, 지시가 막 적혔는데 상태가 아직 안 바뀐 순간
+  assert.equal(toCard({ ...s('idle'), since: T + 100 }, cut, T + 200).lane, '도는 중');
+  assert.equal(toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } }, T + 200).lane, '도는 중');
+  deps.ask = async () => verdict(raw);
+  const both = await done({ ...d('운영에 배포할까요?'), now: { at: T + 9, text: '알림을 받고 확인하는 중' } });
+  assert.deepEqual([both.lane, both.items.length, !!both.stuck], ['답할 것', 1, true], '남은 물음은 그대로 두고 멈춘 것도 보인다');
 });
 
 test('사흘 넘은 물음은 따로 모으고, 기한이 오늘이면 앞에 둔다', async () => {
