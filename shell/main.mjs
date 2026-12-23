@@ -68,7 +68,8 @@ let status = { now: '화면 서버에 붙는 중입니다', why: '' }
 function say(now, why = status.why) { status = { now, why }; paint() }
 function paint() {
   if (!win || win.isDestroyed() || !win.webContents.getURL().startsWith('file:')) return
-  win.webContents.executeJavaScript(`show(${JSON.stringify({ ...status, log: serverLog })})`).catch(() => {})
+  // 대기 화면이 아직 덜 떴으면 지나간다. 다 뜨면 did-finish-load 가 다시 적는다
+  win.webContents.executeJavaScript(`window.show?.(${JSON.stringify({ ...status, log: serverLog })})`).catch(() => {})
 }
 
 let loadSeq = 0
