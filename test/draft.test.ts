@@ -53,6 +53,7 @@ test('원문에서 찾지 못한 물음은 「아직」 목록에 적지 않는�
   const x = item('x', '', { ask: '운영 DB를 지울까요?', verified: false, vague: true });
   assert.ok(!answer([A, x], '', 'a', '진행').includes('운영 DB'));
   assert.deepEqual(choices(x), ['보류']);
+  assert.equal(answer([x], '', 'x', '아니요'), '「운영 DB를 지울까요?」 → 아니요', '답에는 풀어 쓴 말을 적는다');
 });
 
 test('묻고 한 시간이 지난 승인에는 확인하고 하라는 말이 한 번만 붙는다', () => {

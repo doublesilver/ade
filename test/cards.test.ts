@@ -234,7 +234,8 @@ test('일부만 답하시면 나머지는 뒤 보고에서도 「답할 것」�
   c.human('해줘');
   const [first] = (await c.report(`1. ${Q}\n2. ${W}`)).items;
   c.human(partly);
-  c.fate('미룸');
+  // 아직이라고 적어 보내신 것은 모델이 정하셨다고 보아도 남긴다
+  c.fate('정함');
   const left = await c.report('문구를 바꿨습니다.');
   assert.deepEqual([left.lane, left.items.map((i) => [i.said, i.left, i.kind, i.no, i.id]), left.closed], ['답할 것', [[Q, true, '승인', '', first.id]], []], '쓰시던 답이 이어지도록 이름은 그대로다');
   assert.match(c.calls[0], new RegExp(`^\\[물음\\]\\n1\\. ${Q.replace('?', '\\?')}\\n\\n\\[은석님\\]\\n2\\. 「`), '정하신 물음은 묻지 않는다');
@@ -318,6 +319,14 @@ test('치우신 물음은 뒤 보고에서도 올라오지 않고, 되돌리시�
   assert.deepEqual(of(await c.report('네.')), ['끝남']);
   put.drop((k) => keys.includes(k));
   assert.deepEqual(of(await c.see()), ['끝남'], '치우신 채로 다음 말씀을 하셨으면 거기서 끝났다');
+  // 새로 물은 카드를 통째로 치우셨어도 같다
+  const n = chat('새것 치움');
+  n.human('해줘');
+  put.set([(await n.report('오래된 기록을 지울까요?')).key], { why: '물음이 아님', t: Date.now() });
+  await n.see();
+  n.human('다음 일 하자');
+  n.fate('빠짐');
+  assert.deepEqual(of(await n.report('네.')), ['끝남']);
 });
 
 test('뒤 보고에서 다시 물은 물음은 한 번만 보이고, 다시 답하실 수 있다', async () => {
@@ -365,6 +374,16 @@ test('계정이 바뀌어 대화 번호가 달라져도 앞서 여쭌 물음을 
   await c.report('네.');
   assert.deepEqual([of(await c.see(next)), c.calls.length], [['끝남'], n]);
   assert.deepEqual(of(await c.see({ ...c.me, sid: '남의 대화', path: 'q' })).length, 1);
+  // 마지막 물음이 끝나는 바로 그 차례에 바뀌어도 같다
+  const e = chat('옛 계정 2');
+  e.human('해줘');
+  await e.report(Q);
+  e.human('ㄱㄱ');
+  e.me.sid = '새 계정 2';
+  await e.report('배포했습니다.');
+  e.human('고마워');
+  e.fate('빠짐');
+  assert.deepEqual(of(await e.report('네.')), ['끝남']);
 });
 
 test('앱을 껐다 켜도 앞서 여쭌 물음을 기억하고, 읽지 못할 기록은 버린다', async () => {
@@ -372,6 +391,7 @@ test('앱을 껐다 켜도 앞서 여쭌 물음을 기억하고, 읽지 못할 �
   c.human('해줘');
   await c.report(Q);
   assert.equal(statSync(file).mode & 0o777, 0o600);
+  c.fate('빠짐');
   c.human('음');
   await c.report('네?');
   const again = async (n: number) => { const p = `../src/cards.ts?${n}`, m = await import(p) as typeof import('../src/cards.ts'); Object.assign(m.deps, { ask: simple(), fates: async () => ({ items: [{ no: 1, fate: '빠짐' }] }) }); m.toCard(c.me, c.g); await settle(); return m.toCard(c.me, c.g); };

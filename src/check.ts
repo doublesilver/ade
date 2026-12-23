@@ -86,14 +86,12 @@ export const knownOption = (option: string, block: string) => {
 const only = (ask: string, said: string) => { const src = open(said); return stems(ask).filter((w) => w.length > 1 && !src.includes(open(w))); };
 /** 물음만 보아서는 무엇을 묻는지 다 알 수 없는가 */
 export const bare = (i: Item) => only(i.ask, i.said).length > 0;
-/** 같은 말이 여러 자리에 있을 때 어느 자리인지 고른다. 풀어 쓴 물음에만 있는 낱말이 그 둘레에 많이 나오는 쪽, 같으면 최근 쪽.
- *  한 보고에 같은 줄이 또 있어 가르지 못하면 sure 가 아니다. 거기에 번호나 단추를 주면 다른 매장의 일을 허락하게 된다 */
+/** 같은 말이 여러 자리에 있을 때 어느 자리인지 고른다. 풀어 쓴 물음에만 있는 낱말이 그 앞말에 많이 나오는 쪽, 같으면 최근 쪽.
+ *  한 보고에 그런 자리가 둘이면 가르지 못한 것이다(sure 가 아니다). 거기에 번호나 단추를 주면 다른 매장의 일을 허락하게 된다 */
 function choose(all: Spot[], raw: RawItem): { spot?: Spot; sure: boolean } {
-  // 줄이 다르면 바로 곁의 말로, 줄까지 같으면 앞말 전부로 가른다
-  const like = (s: Spot) => flat(s.line) === flat(all[0].line), alike = all.every(like), words = only(raw.ask, raw.quote);
-  const hits = all.map((s) => words.filter((w) => open(alike ? s.near : s.block).includes(open(w))).length), best = Math.max(0, ...hits);
+  const words = only(raw.ask, raw.quote), hits = all.map((s) => words.filter((w) => open(s.near).includes(open(w))).length), best = Math.max(0, ...hits);
   const top = all.filter((_, i) => hits[i] === best), spot = top.at(-1);
-  return { spot, sure: !!spot && !top.some((s) => s !== spot && s.at === spot.at && flat(s.line) === flat(spot.line)) && (best > 0 || alike) };
+  return { spot, sure: !!spot && !top.some((s) => s !== spot && s.at === spot.at) && (best > 0 || all.every((s) => flat(s.line) === flat(spot.line))) };
 }
 
 const RECOMMENDS = /권합|권하|권해|추천|권장|권고|낫습|낫다|좋겠|좋습니다|안전합니다|제안합/;
