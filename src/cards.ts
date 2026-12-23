@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { inSource, leftovers, missed, sameAsk, settleAll, type Item } from './check.ts';
 import { ask, type Verdict } from './judge.ts';
 import { mask } from './mask.ts';
+import { sys } from './live.ts';
 import type { Session } from './sources.ts';
 import { answered, put, readState, writeState, type Reason } from './state.ts';
-import { digest, type Digest, type Report } from './transcript.ts';
+import { within, type Digest, type Report } from './transcript.ts';
 
 export type Lane = '답할 것' | '손이 필요한 것' | '묵은 물음' | '읽는 중' | '도는 중' | '끝남';
 export type Card = {
@@ -162,8 +163,10 @@ const askItems = (a: NonNullable<Digest['ask']>): Item[] => a.questions.map((q, 
   id: `${a.id}|${n}`, said: mask(q.question),
 }));
 
-export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
-  const name = mask(s.name), last = d?.reports.at(-1), idle = s.state === 'idle';
+/** late: 상태가 바뀐 뒤의 기록을 아직 다 읽지 못했다. d 가 있어도 조금 전의 것이다 */
+export function toCard(s: Session, d: Digest | null, now = Date.now(), late = false): Card {
+  // 상태는 지금 것인데 기록은 조금 전 것이면, 마친 세션이 「멈췄다」나 옛 보고로 「끝남」이 된다
+  const name = mask(s.name), last = d?.reports.at(-1), idle = s.state === 'idle' && !late;
   const calm = idle && now - Math.max(s.since, d?.human?.at ?? 0, d?.now?.at ?? 0) > SETTLE;
   /** 한도나 오류로 막 멈춰, 다른 계정으로 넘어가는 중일 수 있다 */
   const passing = idle && !!d?.stuck && now - d.stuck.at <= HANDOVER, halted = idle && !!d?.halted;
@@ -175,13 +178,16 @@ export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
     items: lost.filter((i) => !told(i)), plans: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
     report: mask(last?.text ?? d?.now?.text ?? ''), order: mask(d?.human?.text ?? '').slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, halted, key: '', put: null as Reason | null, sent: null as Card['sent'],
   };
+  /** 멈춘 때. 마지막 보고는 그보다 훨씬 앞일 수 있다 */
+  const stopped = Math.max(base.at, d?.stuck?.at ?? s.since);
   if (s.state === 'window' && d?.ask) return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at: d.ask.at, items: askItems(d.ask) };
   // 무엇을 고르라는지 모르는 창은 한도 안내처럼 저절로 닫히는 것일 수 있다. 허락 창만은 바로 알린다
   if (s.state === 'window' && s.waitingFor !== 'permission prompt' && now - s.since <= HANDOVER) return { ...base, lane: '도는 중', by: 'none' };
-  if (s.state === 'window') return { ...base, lane: '손이 필요한 것', by: 'none', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
+  if (s.state === 'window') return { ...base, at: s.since, lane: '손이 필요한 것', by: 'none', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
   // 막 띄워 아직 말을 나누지 않은 세션은 기록 파일이 없다
   if (!s.path && s.state === 'idle') return { ...base, lane: '끝남', by: 'none' };
   // 기록을 못 읽은 세션은 끝난 것이 아니라 모르는 것이다
+  if (!d && late) return { ...base, at: s.since, lane: '읽는 중', by: 'pending' };
   if (!d) return { ...base, lane: s.state === 'working' ? '도는 중' : '답할 것', by: 'failed' };
   const clean = (rs: Report[]) => rs.map((r) => ({ at: r.at, text: mask(r.text) }));
   const left = leftovers(clean(d.humans), clean(d.before), clean(d.held)).filter((l) => !put.get(`${s.sid}|${l.id}`));
@@ -190,7 +196,7 @@ export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
     const items = every.filter((i) => !told(i)), sent = every.map(told).findLast(Boolean) ?? null;
     // 물음이 담긴 보고 가운데 가장 최근 것을 원문으로 보여 준다
     const n = reports.findLastIndex((r) => items.some((i) => i.at === r.at)), src = reports[n];
-    const at = Math.max(src?.at ?? base.at, base.items[0]?.at ?? 0), gone = items.length ? put.get(key)?.why ?? null : null;
+    const at = stuck && !items.length ? stopped : Math.max(src?.at ?? base.at, base.items[0]?.at ?? 0), gone = items.length ? put.get(key)?.why ?? null : null;
     const lane: Lane = gone ? '끝남' : sent && sent.how !== 'sent' ? '손이 필요한 것'
       : !items.length ? (stuck ? '손이 필요한 것' : idle && !passing && !sent ? '끝남' : '도는 중')
       : now - at > STALE && !items.some((i) => near(i.deadline, now)) ? '묵은 물음' : items.some((i) => i.kind !== '손') ? '답할 것' : '손이 필요한 것';
@@ -199,7 +205,7 @@ export function toCard(s: Session, d: Digest | null, now = Date.now()): Card {
   // 새 보고 없이 멈췄어도, 떠 있던 물음과 미뤄 두신 물음은 답을 기다린다
   if (calm && !d.reports.length && (left.length || lost.length)) return finish([], [], `rest:${d.ask?.id ?? d.human?.at}`, { by: 'none' });
   if (halted && !d.reports.length) return { ...base, lane: '끝남', by: 'none' };
-  if (stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: d.stuck?.at ?? base.at };
+  if (stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: stopped };
   // 묻고 끝난 뒤 알림에 깨어나 다시 일하는 세션도 물음은 그대로 남아 있다. 끝맺은 보고가 없을 때만 「도는 중」으로 끝낸다
   if (!d.reports.length && (passing || (!calm && (!idle || d.human)))) return { ...base, lane: '도는 중', by: 'none' };
   if (!d.reports.length && !d.now) return { ...base, lane: '끝남', by: 'none' };
@@ -228,11 +234,14 @@ export function order(a: Card, b: Card, now = Date.now()): number {
   return LANES.indexOf(a.lane) - LANES.indexOf(b.lane) || due(a) - due(b) || b.at - a.at;
 }
 
+/** 기록까지 다 읽고 본 마지막 상태(대화 번호 → 상태와 그때). 그 뒤로 상태가 그대로면, 이번에 늦게 읽혀도 달라진 것이 없다 */
+const looked = new Map<string, string>();
 export async function board(list: Session[], now = Date.now()): Promise<Card[]> {
   const cards = await Promise.all(list.map(async (s) => {
-    const d = s.path ? await digest(s.path).catch(() => null) : null;
+    const { d, late } = s.path ? await within(s.path, sys.readFor).catch(() => ({ d: null, late: false })) : { d: null, late: false }, mark = `${s.state}:${s.since}`;
+    if (!late && now - s.since > SETTLE) looked.set(s.sid, mark);
     // 한 세션에서 난 오류로 모든 세션의 화면이 멈추면 안 된다
-    try { return toCard(s, d, now); } catch (e) { console.error(`카드를 만들지 못함 ${s.sid.slice(0, 8)}: ${(e as Error).message}`); return { ...toCard(s, null, now), by: 'failed' as const }; }
+    try { return toCard(s, d, now, late && (!d || looked.get(s.sid) !== mark)); } catch (e) { console.error(`카드를 만들지 못함 ${s.sid.slice(0, 8)}: ${(e as Error).message}`); return { ...toCard(s, null, now), by: 'failed' as const }; }
   }));
   return cards.sort((a, b) => order(a, b, now));
 }

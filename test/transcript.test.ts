@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { apply, digest, empty, humanText } from '../src/transcript.ts';
+import { apply, digest, effortOf, empty, humanText, within } from '../src/transcript.ts';
 import { HOLD, relay } from '../src/words.ts';
 
 const ts = '2026-12-23T02:00:00.000Z';
@@ -158,4 +158,23 @@ test('같은 기록을 겹쳐 읽어도 줄이 두 번 들어가지 않는다', 
   appendFileSync(p, `${JSON.stringify(say('배포할까요?'))}\n`);
   const [a, b] = await Promise.all([digest(p), digest(p)]);
   assert.deepEqual([a.reports.map((r) => r.text), b.reports.length], [['배포할까요?'], 1]);
+});
+
+const noise = `${JSON.stringify({ type: 'progress', x: 'ㅁ'.repeat(4000) })}\n`.repeat(2500);
+test('큰 기록은 정한 시간만 기다리고, 뒤에서 마저 읽어 다음에 준다', async () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), told = async (ms: number) => { const { d, late } = await within(f, ms); return [late, d?.reports.map((r) => r.text)]; };
+  writeFileSync(f, `${JSON.stringify(typed('첫 지시'))}\n${noise}${JSON.stringify(say('배포할까요?'))}\n`);
+  assert.deepEqual(await told(0), [true, undefined], '처음이면 모른다');
+  assert.deepEqual(await told(20_000), [false, ['배포할까요?']]);
+  appendFileSync(f, `${noise}${JSON.stringify(say('배포했습니다.'))}\n`);
+  assert.deepEqual(await told(0), [true, ['배포할까요?']], '그때까지 읽어 둔 것을 준다');
+  assert.deepEqual(await told(20_000), [false, ['배포할까요?', '배포했습니다.']]);
+});
+
+test('추론 강도는 끝에서부터 찾고, 갈라진 작업의 것은 세지 않는다', async () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), line = (effort: string, more = {}) => `${JSON.stringify({ ...say('네'), effort, ...more })}\n`;
+  writeFileSync(f, '');
+  assert.equal(await effortOf(f), '');
+  writeFileSync(f, `${line('medium')}${line('max')}${line('low', { isSidechain: true })}${JSON.stringify(typed('"type":"assistant" "effort" 라고 적은 글'))}\n${noise}`);
+  assert.equal(await effortOf(f), 'max');
 });

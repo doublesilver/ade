@@ -175,7 +175,7 @@ function item(c: Card): HTMLElement {
 }
 const choose = (key: string) => { picked = key; store.set('picked', key); };
 function drawInbox(o: { next?: boolean } = {}): void {
-  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), shut = !box.querySelector('details')?.open;
+  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), unread = of(['읽는 중']).length, shut = !box.querySelector('details')?.open;
   let auto = o.next;
   // 쓰시던 글이 있으면 그 세션이 목록에서 빠져도 다른 카드로 바꾸지 않는다
   if (!all.some((c) => keyOf(c) === picked) && !(card.begun && card.card && keyOf(card.card) === picked)) { const c = all.find(mine); if (c || S.ready) choose(c ? keyOf(c) : ''); auto = true; }
@@ -183,7 +183,7 @@ function drawInbox(o: { next?: boolean } = {}): void {
   if (i >= 0) queue = [...asks.slice(i + 1), ...asks.slice(0, i)];
   fill(box,
     ...SHOWN.flatMap((l) => { const cs = of([l]); return cs.length ? [el('h2', {}, `${l} ${cs.length}`), ...cs.map(item)] : []; }),
-    ...(S.ready && !of(SHOWN).length ? [el('p', { class: 'empty' }, '답하실 것이 없습니다.')] : []),
+    ...(of(SHOWN).length ? [] : [el('p', { class: 'empty' }, !S.ready ? '세션을 읽는 중입니다.' : unread ? `세션 ${unread}개의 보고를 읽는 중입니다. 답하실 것이 있으면 여기에 올라옵니다.` : '답하실 것이 없습니다.')]),
     ...(rest.length ? [el('details', { open: !shut }, el('summary', { 'data-key': 'rest' }, REST.map((l) => [l, of([l]).length] as const).filter(([, n]) => n).map(([l, n]) => `${l} ${n}`).join(' · ')), ...rest.map(item))] : []));
   card.show(all.find((c) => keyOf(c) === picked) ?? null, { lost: S.ready && !S.error, next: auto });
 }

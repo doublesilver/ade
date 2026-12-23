@@ -261,3 +261,25 @@ test('누르고 계신 사이에 목록이 바뀌어도 누르신 것이 먹는�
   for (const t of [a, b]) await hub.close(t, true);
   assert.deepEqual(c.errors, []);
 });
+
+test('읽는 중에는 「답하실 것이 없습니다」라고 하지 않는다', async () => {
+  const a = await p.claude(folder);
+  await say(a, '점검해 줘');
+  await wait(() => card(a)?.lane === '끝남', '물음이 없는 세션');
+  const { board, first, on, refresh } = hub, empty = `document.querySelector('#asks .empty')?.textContent`, calm = [card(a)!];
+  hub.stop();
+  await hub.latest();
+  try {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    hub.refresh = async () => {};
+    hub.first = () => promise;
+    const put = (...cards: typeof calm) => on({ ev: 'board', board: (hub.board = { cards, error: '' }) });
+    put({ ...calm[0], lane: '읽는 중', by: 'pending', key: '' });
+    await c.cmd('Page.navigate', { url: `${p.at()}/` });
+    await c.until(`${empty} === '세션을 읽는 중입니다.'`);
+    resolve();
+    await c.until(`${empty} === '세션 1개의 보고를 읽는 중입니다. 답하실 것이 있으면 여기에 올라옵니다.'`);
+    put(...calm);
+    await c.until(`${empty} === '답하실 것이 없습니다.'`);
+  } finally { Object.assign(hub, { first, board, on, refresh }); hub.start(); }
+});

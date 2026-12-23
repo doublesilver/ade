@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { live, sys } from '../src/live.ts';
-import { folders, plainName, sessions } from '../src/sources.ts';
+import { folders, plainName, sessions, transcriptOf } from '../src/sources.ts';
 
 type Proc = { pid: number; sid: string; up?: number; status?: string; entrypoint?: string; dead?: boolean; /** ps 가 말하는 태어난 때(UTC) */ born?: string };
 let home = '', asked: string[] = [];
@@ -79,4 +79,14 @@ test('새 세션을 열 폴더는 최근에 쓰신 것부터이고, 친 글은 �
 
 test('대화를 나눠 붙은 꼬리만 이름에서 뗀다', () => {
   assert.deepEqual(['크롤러 (Branch) (Fork 3)', '배포(2차)', '(Branch 2)'].map(plainName), ['크롤러', '배포(2차)', '']);
+});
+
+test('기록은 세션의 폴더에서 바로 찾고, 거기 없을 때만 다 뒤진다', async () => {
+  const root = join(home, '.claude/projects'), put = (d: string, sid: string) => { mkdirSync(join(root, d), { recursive: true }); writeFileSync(join(root, d, `${sid}.jsonl`), ''); return join(root, d, `${sid}.jsonl`); };
+  const near = put('-w-my-app--claude-worktrees-a', 'n1');
+  put('b', 'n1');
+  assert.equal(await transcriptOf('n1', '/w/my_app/.claude/worktrees/a'), near);
+  const far = put('b', 'n2');
+  assert.equal(await transcriptOf('n2', '/w/my_app'), far);
+  assert.equal(await transcriptOf('n3', '/w/my_app'), null);
 });

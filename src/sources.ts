@@ -22,10 +22,12 @@ const STATE = { waiting: 'window', busy: 'working', shell: 'background', idle: '
 export const plainName = (s: string) => s.replace(/(?:\s*\((?:Branch|Fork)(?: \d+)?\))+$/, '').trim();
 
 const files = new Map<string, string>();
-export async function transcriptOf(sid: string): Promise<string | null> {
+/** 폴더(cwd)를 알면 바로 찾는다. 기록 폴더가 2천 개가 넘어 다 뒤지면 몇 초씩 걸린다 */
+export async function transcriptOf(sid: string, cwd = ''): Promise<string | null> {
   const hit = files.get(sid);
   if (hit) return hit;
-  const root = join(sys.home, '.claude', 'projects');
+  const root = join(sys.home, '.claude', 'projects'), near = join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sid}.jsonl`);
+  if (cwd && await stat(near).then(() => true, () => false)) { files.set(sid, near); return near; }
   const found = (await Promise.all((await readdir(root)).map(async (d) => {
     const p = join(root, d, `${sid}.jsonl`);
     return stat(p).then((s) => ({ p, m: s.mtimeMs }), () => null);
@@ -35,7 +37,7 @@ export async function transcriptOf(sid: string): Promise<string | null> {
 }
 
 export const toSession = async (l: Live): Promise<Session> => ({
-  sid: l.sid, name: plainName(l.name) || '이름 없는 세션', folder: tilde(l.cwd), path: await transcriptOf(l.sid),
+  sid: l.sid, name: plainName(l.name) || '이름 없는 세션', folder: tilde(l.cwd), path: await transcriptOf(l.sid, l.cwd),
   terminal: l.term, pid: l.pid, state: STATE[l.status], waitingFor: l.waitingFor, since: l.since,
 });
 export const sessions = async (shells = new Map<number, string>()): Promise<Session[]> => Promise.all((await live(shells)).map(toSession));

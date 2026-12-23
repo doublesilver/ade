@@ -45,7 +45,7 @@ test('Claude 가 뜨기 전에 막아선 창은 결재함에 올라오고, 그 �
 });
 
 test('목록을 읽는 사이에 연 터미널은 끊긴 것으로 보이지 않는다', async () => {
-  const { list, open } = terms, on = hub.on, seen: string[] = [];
+  const { list, open } = terms, on = hub.on, seen: string[] = [], from = told.length;
   hub.on = (p) => { if (p.ev === 'view') seen.push(...p.view.rows.map((x) => x.state)); else on(p); };
   // 목록을 받아 온 뒤에 열린다
   terms.list = async () => { const all = await list.call(terms); await sleep(400); return all; };
@@ -70,7 +70,7 @@ test('목록을 읽는 사이에 연 터미널은 끊긴 것으로 보이지 않
   gate.resolve();
   await hub.latest();
   hub.on = on;
-  assert.deepEqual([seen.includes('lost'), told.length, row(a)?.state, row(b)?.state], [false, 0, 'shell', 'shell']);
+  assert.deepEqual([seen.includes('lost'), told.length - from, row(a)?.state, row(b)?.state], [false, 0, 'shell', 'shell']);
   for (const t of [a, b]) await hub.close(t, true);
 });
 

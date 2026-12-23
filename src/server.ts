@@ -72,7 +72,7 @@ export function app(port: number, hub: Hub, token: string): App {
     const { ev, ...rest } = p;
     shell({ type: ev, ...rest });
   };
-  const badge = () => ({ type: 'badge', count: hub.board.cards.filter((c) => c.lane === '답할 것' || c.lane === '손이 필요한 것').length });
+  const badge = () => ({ type: 'badge', count: hub.count });
 
   const DO: Record<string, (b: any) => unknown> = {
     new: async (b: { run: string } & Open) => ({ term: await hub.open({ ...b, claude: b.run === 'claude', auto: undefined }) }),

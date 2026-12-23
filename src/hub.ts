@@ -17,7 +17,7 @@ import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
 import type { Terms } from './terms.ts';
-import { digest } from './transcript.ts';
+import { digest, effortOf, within } from './transcript.ts';
 
 /** program: 셸에서 Claude 아닌 것이 돌고 있음 · cut: 일하던 Claude 가 꺼지고 빈 셸만 남음 · ended: 셸이 끝남 · lost: 맥이나 상주 프로세스가 꺼짐 */
 export type RowState = 'window' | 'working' | 'background' | 'idle' | 'shell' | 'program' | 'starting' | 'cut' | 'ended' | 'lost';
@@ -113,7 +113,8 @@ export class Hub {
   /** 다른 앱(오르카)에서 돌다가 사라진 세션. 계정을 바꾸느라 잠깐 꺼진 것인지 보고 나서 「닫은 세션」에 올린다 */
   #left = new Map<string, { l: Live; at: number; title: string }>();
   #told: Set<string> | null = null;
-  #sent = { view: '', board: '', badge: -1 };
+  #sent = { view: '', board: '', badge: null as number | null };
+  #born = Date.now();
   #run: Promise<void> | null = null;
   #again = false;
   #stop: (() => void)[] = [];
@@ -263,7 +264,7 @@ export class Hub {
     if (this.#since.get(term)?.state !== state) this.#since.set(term, { state, at: l?.since || now });
     const since = this.#since.get(term)!.at;
     if (since > m.seen && this.#watched(term)) this.tabs.set(term, { seen: now });
-    const first = l && !m.name && !m.title ? await this.#first(l.sid) : '';
+    const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
       state, asks: items.length, line, since, fresh: state === 'idle' && since > m.seen, sid: m.sid,
@@ -273,24 +274,37 @@ export class Hub {
   async #adopt(now: number): Promise<void> {
     for (const [sid, { l, at, title }] of this.#left) {
       if (now - at < sys.leftFor) continue;
+      const first = await this.#first(sid, l.cwd), others = await Promise.all(this.#lives.map((x) => this.#first(x.sid, x.cwd)));
+      // 아직 읽지 못한 기록이 있으면 같은 대화인지 모른다. 다음에 본다
+      if (first === null || others.includes(null)) continue;
       this.#left.delete(sid);
       // 여기 목록에 이미 있는 대화다(상주 프로세스가 꺼지면 잠깐 다른 앱의 것처럼 보인다)
       if ([...Object.values(this.tabs.terms), ...this.tabs.closed].some((m) => m.sid === sid)) continue;
-      const path = await transcriptOf(sid), first = await this.#first(sid);
+      const path = await transcriptOf(sid);
       // 말을 나눈 적 없는 세션은 이을 것이 없다
       if (!path || !(await digest(path)).human) continue;
       // 계정을 바꾸면 같은 대화가 새 번호로 이어진다. 닫으신 것이 아니다
-      if (first && (await Promise.all(this.#lives.map((x) => this.#first(x.sid)))).includes(first)) continue;
+      if (first && others.includes(first)) continue;
       this.tabs.remember({ term: `other_${sid}`, sid, folder: l.cwd, name: '', title: title || first || plainName(l.name), born: at, seen: at, at });
     }
   }
-  #first = async (sid: string) => { const p = await transcriptOf(sid); return p ? mask((await digest(p)).first) : ''; };
+  /** 첫 지시. 아직 읽지 못했으면 null */
+  #first = async (sid: string, cwd = ''): Promise<string | null> => {
+    const p = await transcriptOf(sid, cwd), { d, late } = p ? await within(p, sys.readFor) : { d: null, late: false };
+    return d?.first ? mask(d.first) : late ? null : '';
+  };
+  /** 첫 지시가 같으면 같은 대화다 */
+  async #same(a: string, b: string, cwd: string): Promise<boolean> {
+    const [x, y] = await Promise.all([a, b].map(async (s) => { const p = await transcriptOf(s, cwd); return p ? (await digest(p)).first : ''; }));
+    return x === y;
+  }
   /** 칸에 적어 둔 대화 번호·이름·폴더를 지금 도는 것에 맞춘다 */
   async #follow(term: string, m: Meta, l: Live, card: Card | undefined): Promise<void> {
     if (l.sid !== m.sid) {
       // 계정이 바뀌면 같은 대화가 새 번호로 복사된다. 그때까지 이름이 바뀌면 찾지 못하신다
-      const same = m.sid && m.title && await this.#first(m.sid) === await this.#first(l.sid);
-      this.tabs.set(term, { sid: l.sid, ...(same ? {} : { title: '' }) });
+      const same = m.sid && m.title ? this.#same(m.sid, l.sid, l.cwd).catch(() => true) : false, quick = await Promise.race([same, sleep(sys.readFor)]);
+      this.tabs.set(term, { sid: l.sid, ...(quick === false ? { title: '' } : {}) });
+      if (quick === undefined) void Promise.resolve(same).then((ok) => { if (!ok && this.tabs.terms[term]?.sid === l.sid) this.tabs.set(term, { title: '' }); });
     }
     if (l.cwd !== m.folder) this.tabs.set(term, { folder: l.cwd });
     // 이름이 보고마다 바뀌면 찾기 어렵다. 한 번 지으면 대화가 바뀔 때까지 둔다
@@ -321,23 +335,26 @@ export class Hub {
     this.#keepAwake(rows.some((r) => r.state === 'working' || r.state === 'background'));
   }
 
-  /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 켜자마자 묵은 것을 쏟아 내지 않고, 보고 계신 세션은 알리지 않는다 */
+  /** 은석님 손을 기다리는 세션 수. 아직 읽지 못한 세션이 있어 0 이라고 할 수 없으면 -1 */
+  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) ? -1 : 0); }
+
+  /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 보고 계신 세션과, 켜기 전부터 있던 묵은 것은 알리지 않는다 */
   #tell(): void {
     const open = this.board.cards.filter(mine), ids = (c: Card) => (c.items.length ? c.items.map((i) => `${c.sid}|${i.id}`) : [`${c.id}|${c.title}`]);
-    if (open.length !== this.#sent.badge) { this.#sent.badge = open.length; this.on({ ev: 'badge', count: open.length }); }
-    const told = this.#told ?? new Set(open.flatMap(ids));
+    if (this.count !== this.#sent.badge) { this.#sent.badge = this.count; this.on({ ev: 'badge', count: this.count }); }
+    const told = this.#told ?? new Set(open.flatMap(ids)), quiet = (c: Card) => !c.terminal || this.#watched(c.terminal), old = (at: number) => at < this.#born - 60_000;
     for (const c of open) {
-      const fresh = ids(c).filter((i) => !told.has(i));
+      const fresh = ids(c).filter((i) => !told.has(i)), item = c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`) && !old(i.at));
       for (const i of fresh) told.add(i);
-      if (!fresh.length || !c.terminal || this.#watched(c.terminal)) continue;
+      if (!fresh.length || quiet(c) || (c.items.length ? !item : old(c.at))) continue;
       const row = this.view.rows.find((r) => r.term === c.terminal);
-      this.on({ ev: 'notify', id: `${c.id}:${c.at}`, title: row?.name ?? c.title, body: c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`))?.ask ?? (c.stuck.split('\n')[0] || c.title), path: `/s/${c.terminal}` });
+      this.on({ ev: 'notify', id: `${c.id}:${c.at}`, title: row?.name ?? c.title, body: item?.ask ?? (c.stuck.split('\n')[0] || c.title), path: `/s/${c.terminal}` });
     }
     for (const c of this.board.cards) {
       const long = c.lane === '끝남' && !c.put && c.orderAt && c.at - c.orderAt > 60_000 && this.#finished.get(c.sid) !== c.orderAt;
       if (!long) continue;
       this.#finished.set(c.sid, c.orderAt);
-      if (this.#told && c.terminal && !this.#watched(c.terminal)) this.on({ ev: 'notify', id: `done:${c.sid}`, title: `끝남: ${c.name}`, body: c.done || c.report.split('\n').find((x) => x.trim())?.slice(0, 160) || '', path: `/s/${c.terminal}`, silent: true });
+      if (this.#told && !quiet(c) && !old(c.at)) this.on({ ev: 'notify', id: `done:${c.sid}`, title: `끝남: ${c.name}`, body: c.done || c.report.split('\n').find((x) => x.trim())?.slice(0, 160) || '', path: `/s/${c.terminal}`, silent: true });
     }
     this.#told = told;
   }
@@ -378,9 +395,9 @@ export class Hub {
     return note;
   }
   /** 셸에 칠 한 줄 */
-  async #line(o: Pick<Open, 'sid' | 'auto'>): Promise<string> {
-    const path = o.sid ? await transcriptOf(o.sid) : null;
-    return o.auto?.line ?? command(o.sid, path ? (await digest(path)).effort : '');
+  async #line(o: Pick<Open, 'sid' | 'auto' | 'folder'>): Promise<string> {
+    const path = o.sid ? await transcriptOf(o.sid, untilde(o.folder)) : null;
+    return o.auto?.line ?? command(o.sid, path ? await effortOf(path).catch(() => '') : '');
   }
   /** 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
   async #notTwice(sid: string): Promise<void> {
@@ -429,7 +446,7 @@ export class Hub {
     const moved = this.#moved();
     return Promise.all((await theirs(this.#lives)).filter((t) => t.pid || !moved.has(t.key)).map(async (t) => {
       const c = t.pid ? this.board.cards.find((x) => x.pid === t.pid) : undefined, title = c?.by === 'model' ? c.title : '';
-      return { ...t, own: t.name, title, name: t.name || title || await this.#first(t.sid) || t.title || '새 세션', folder: tilde(t.folder), line: c?.items[0]?.ask ?? c?.done ?? '', asks: c?.items.length ?? 0 };
+      return { ...t, own: t.name, title, name: t.name || title || await this.#first(t.sid, t.folder) || t.title || '새 세션', folder: tilde(t.folder), line: c?.items[0]?.ask ?? c?.done ?? '', asks: c?.items.length ?? 0 };
     }));
   }
   /** 오르카의 세션 하나를 옮겨 온다. 저쪽이 꺼진 것을 보고 나서 여기서 잇고, 여기서 뜬 것을 보고 나서 저쪽 칸을 닫는다. up 이 false 면 아직 뜨지 않았다 */
@@ -495,7 +512,7 @@ export class Hub {
     const { cwd, note } = this.#folder(m.folder, m.sid);
     this.#boot.set(term, Date.now() + 20_000);
     // 쓰다 만 명령이 있으면 지우고 친다
-    await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid })}\r`);
+    await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: m.folder })}\r`);
     void this.refresh();
     return { note };
   }
@@ -523,6 +540,9 @@ export class Hub {
     return r;
   }
   async #answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
+    // 이 세션의 기록만은 끝까지 읽고 본다. 밀린 채로 보내면 이미 지나간 물음에 답하게 된다
+    const path = await transcriptOf(o.sid);
+    if (path) await digest(path).catch(() => null);
     await this.latest();
     const no = (why: string): Sent => ({ how: 'refused', why }), l = this.#liveOf(o.term), card = this.board.cards.find((c) => c.terminal === o.term);
     if (l?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 보내 주세요');

@@ -25,6 +25,8 @@ export const sys = {
   leftFor: 60_000,
   /** 옮겨 온 세션이 여기서 뜨기를 기다리는 시간(ms) */
   upFor: 30_000,
+  /** 한 번 살필 때 기록 읽기를 기다리는 시간(ms). 디스크가 밀리면 3MB 를 읽는 데 40초가 걸린 적이 있다. 늦는 세션 하나가 나머지를 멈추지 않게 한다 */
+  readFor: 700,
   alive: (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } },
   run: (cmd: string, args: string[]) => new Promise<string>((ok, no) => {
     execFile(cmd, args, { timeout: 15_000, maxBuffer: 32 * 1024 * 1024 }, (e, out) => (e && !out ? no(new Error(`${cmd} ${args[0]} 실행 실패`)) : ok(out)));

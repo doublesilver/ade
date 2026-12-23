@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -175,4 +176,27 @@ test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여�
   const t = (await hub.reopen('other_s-moved'))!.term;
   await wait(() => row(t)?.state === 'idle', '이어 열림');
   assert.deepEqual([row(t)!.sid, row(t)!.name, hub.view.closed.map((x) => x.term)], ['s-moved', c.name, ['other_s-short']]);
+});
+
+test('켜기 전부터 있던 물음은 늦게 읽혀도 알리지 않고, 그 뒤의 새 물음만 알린다', async () => {
+  const { sys } = await import('../src/live.ts'), { Hub } = await import('../src/hub.ts'), sid = randomUUID(), from = heard.length;
+  const line = (o: object) => `${JSON.stringify({ timestamp: new Date(Date.now() - 3600_000).toISOString(), ...o })}\n`;
+  r.write(`.claude/projects/x/${sid}.jsonl`, [
+    line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: '크롤러를 점검해 줘' } }), line({ type: 'progress', x: 'ㅁ'.repeat(4000) }).repeat(2500),
+    line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '묵은 일입니다. 크롤러를 운영에 배포할까요?' }] } }),
+  ].join(''));
+  const seen = (term: string) => heard.slice(from).flatMap((p) => (p.ev === 'board' ? p.board.cards.filter((c) => c.terminal === term) : [])), told = (term: string) => heard.slice(from).flatMap((p) => (p.ev === 'notify' && p.path === `/s/${term}` ? [p.body] : []));
+  sys.readFor = 0;
+  const term = await r.claude(undefined, { sid });
+  assert.deepEqual([seen(term)[0].lane, seen(term)[0].by], ['읽는 중', 'pending'], '다 읽기를 기다리지 않고 먼저 보인다');
+  sys.readFor = 700;
+  await wait(() => card(term)?.items.length === 1, '묵은 물음');
+  await hub.latest();
+  assert.deepEqual(told(term), []);
+  await say(term, '다시 보고 물어봐');
+  await wait(() => told(term).length, '새 물음');
+  assert.deepEqual(told(term), ['크롤러를 운영에 배포할까요?']);
+  // 아직 읽지 못한 세션이 있으면 「기다리는 것 없음」이라고 하지 않는다
+  const h = new Hub(terms), reading = seen(term)[0], count = (...cards: typeof reading[]) => { h.board = { cards, error: '' }; return h.count; };
+  assert.deepEqual([count(), count(reading), count(reading, card(term)!), count({ ...reading, key: 'v4:판정 중' })], [0, -1, 1, 0]);
 });

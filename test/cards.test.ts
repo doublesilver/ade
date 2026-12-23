@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { RawItem, Verdict } from '../src/judge.ts';
 import type { Session } from '../src/sources.ts';
-import { empty, type Digest } from '../src/transcript.ts';
+import { digest, empty, type Digest } from '../src/transcript.ts';
 
 process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
 const { board, deps, judgeInput, order, toCard } = await import('../src/cards.ts');
 const { settleAll } = await import('../src/check.ts');
+const { sys } = await import('../src/live.ts');
 const { answered, put } = await import('../src/state.ts');
 const { HOLD } = await import('../src/words.ts');
 const dismiss = (key: string, why: '이미 처리함' | '물음이 아님') => put.set([key], { why, t: Date.now() });
@@ -299,4 +300,45 @@ test('미루신 물음은 새 보고 없이 멈춰도 남고, 세션이 물은 �
   const human = { at: T - 1, text: `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」\n3. 「운영 DB를 지울까요?」` };
   const c = toCard(s('idle'), { ...empty(), human, humans: [human], held: [{ at: T - 9, text: '1. 크롤러를 운영에 배포할까요?' }], open: true });
   assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.vague])], ['답할 것', [['크롤러를 운영에 배포할까요?', false], ['운영 DB를 지울까요?', true]]]);
+});
+
+test('기록을 아직 다 읽지 못한 세션은 「읽는 중」이고, 멈췄다거나 끝났다고 하지 않는다', async () => {
+  deps.ask = () => { throw new Error('부르면 안 됨'); };
+  const c = toCard({ ...s('idle'), since: T }, null, Date.now(), true);
+  assert.deepEqual([c.lane, c.by, c.key, c.at], ['읽는 중', 'pending', '', T]);
+  const cut: Digest = { ...empty(), human: { at: T, text: '해줘' }, now: { at: T + 1, text: '파일을 고치는 중입니다.' }, open: true };
+  assert.deepEqual([toCard(s('idle'), cut, Date.now(), true)].map((x) => [x.lane, x.stuck]), [['도는 중', '']]);
+  assert.equal(toCard({ ...s('window'), waitingFor: 'permission prompt' }, null, Date.now(), true).lane, '손이 필요한 것', '창은 기록 없이도 안다');
+});
+
+test('늦게 읽히는 세션이 나머지를 기다리게 하지 않고, 상태가 그대로면 보이던 것도 그대로다', async () => {
+  deps.ask = async () => verdict(raw);
+  const f = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'), at = new Date(T).toISOString(), line = (o: object) => `${JSON.stringify({ timestamp: at, ...o })}\n`;
+  const noise = line({ type: 'progress', x: 'ㅁ'.repeat(4000) }).repeat(2500), me = { ...s('idle'), sid: 'slow', path: f, since: T }, look = async (x = me) => { const [c] = await board([x]); return [c.lane, c.stuck]; };
+  writeFileSync(f, `${line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: '해줘' } })}${noise}${line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '다 했습니다.' }] } })}`);
+  sys.readFor = 0;
+  try {
+    assert.deepEqual(await look(), ['읽는 중', '']);
+    sys.readFor = 20_000;
+    deps.ask = async () => verdict();
+    await look(); await settle();
+    assert.deepEqual(await look(), ['끝남', '']);
+    const work = line({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'text', text: '고치는 중' }] } });
+    sys.readFor = 0;
+    appendFileSync(f, noise);
+    assert.deepEqual(await look(), ['끝남', ''], '쉬던 세션은 늦게 읽혀도 그대로다');
+    await digest(f);
+    appendFileSync(f, `${work}${noise}`);
+    assert.equal((await look({ ...me, since: T + 9 }))[0], '도는 중', '그사이 움직인 세션은 다 읽을 때까지 끝났다고 하지 않는다');
+  } finally { sys.readFor = 700; }
+});
+
+test('멈춘 세션과 창이 뜬 세션의 시각은 마지막 보고가 아니라 그 일이 생긴 때다', async () => {
+  deps.ask = async () => verdict();
+  const g = d('다 했습니다.'), late = T + 50_000, at = (c: ReturnType<typeof toCard>) => [c.lane, c.at];
+  toCard(s('idle'), g); await settle();
+  assert.deepEqual(at(toCard(s('idle'), g)), ['끝남', T]);
+  assert.deepEqual(at(toCard(s('idle'), { ...g, stuck: { at: late, text: '사용량 한도' } }, late + 30_000)), ['손이 필요한 것', late]);
+  assert.deepEqual(at(toCard({ ...s('idle'), since: late }, { ...g, open: true }, late + 30_000)), ['손이 필요한 것', late]);
+  assert.deepEqual(at(toCard({ ...s('window'), waitingFor: 'permission prompt', since: late }, g, late + 1)), ['손이 필요한 것', late]);
 });

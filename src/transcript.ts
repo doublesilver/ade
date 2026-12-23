@@ -32,8 +32,6 @@ export type Digest = {
   link: string;
   /** 무엇을 하는 세션인지 알 만한 첫 지시 */
   first: string;
-  /** 마지막으로 답할 때의 추론 강도. 모델과 달리 --resume 이 되살려 주지 않는다 */
-  effort: string;
 };
 type Entry = {
   offset: number; rest: Buffer; ino: number; digest: Digest;
@@ -45,7 +43,7 @@ type Entry = {
   begun: boolean;
 };
 
-export const empty = (): Digest => ({ human: null, humans: [], held: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '', effort: '' });
+export const empty = (): Digest => ({ human: null, humans: [], held: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '' });
 const KEEP = 200, KEEP_BEFORE = 6, KEEP_HUMANS = 12;
 
 type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
@@ -108,7 +106,6 @@ export function apply(d: Digest, o: Line): void {
   if (o.type === 'assistant' && Array.isArray(c)) {
     d.stuck = o.isApiErrorMessage ? { at, text: textOf(c) } : null;
     d.halted = false;
-    d.effort = o.effort ?? d.effort;
     d.open = !d.stuck && (o.message?.stop_reason === 'tool_use' || !o.message?.stop_reason);
     if (d.stuck) return;
     for (const b of c) {
@@ -151,6 +148,28 @@ export function digest(path: string): Promise<Digest> {
   let p = reading.get(path);
   if (!p) reading.set(path, p = read(path).finally(() => reading.delete(path)));
   return p;
+}
+
+/** ms 안에 다 읽지 못하면 그때까지 읽어 둔 것(처음이면 null)을 주고 late 라 한다. 읽기는 뒤에서 이어져 다음에 부를 때 받는다 */
+export async function within(path: string, ms: number): Promise<{ d: Digest | null; late: boolean }> {
+  const late = Symbol(), d = await Promise.race([digest(path), new Promise<typeof late>((ok) => { setTimeout(ok, ms, late).unref(); })]);
+  return typeof d === 'symbol' ? { d: cache.get(path)?.digest ?? null, late: true } : { d, late: false };
+}
+
+/** 마지막으로 답할 때의 추론 강도. 모델과 달리 --resume 이 되살려 주지 않는다. 큰 기록을 처음부터 읽지 않고 끝에서부터 찾는다 */
+export async function effortOf(path: string): Promise<string> {
+  const f = await open(path, 'r'), step = 4 * 1024 * 1024;
+  try {
+    for (let end = (await f.stat()).size; end > 0; end -= step) {
+      const from = Math.max(0, end - step), { buffer } = await f.read(Buffer.alloc(end - from), 0, end - from, from);
+      for (const l of buffer.toString('utf8').split('\n').reverse()) {
+        if (!l.includes('"type":"assistant"') || !l.includes('"effort"')) continue;
+        // 조각의 첫 줄은 앞이 잘려 있어 풀리지 않는다
+        try { const o = JSON.parse(l) as Line; if (o.type === 'assistant' && !o.isSidechain && o.effort) return o.effort; } catch { /* 앞 조각에서 찾는다 */ }
+      }
+    }
+    return '';
+  } finally { await f.close(); }
 }
 
 /** 계정을 바꾸면 Claude 는 마지막 압축 자리부터만 새 기록에 옮겨 담는다. 그 앞의 지시와 물음을 옛 기록에서 찾아 온다 */

@@ -40,7 +40,8 @@ export async function page(o: Parameters<typeof rig>[0] = {}) {
   const got = (term: string): string[] => {
     const out: string[] = [], queued: string[] = [];
     for (const l of readFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))) {
-      const text = l.type === 'user' ? l.message.content as string : l.operation === 'enqueue' ? l.content as string : '';
+      // 여러 줄을 붙여 넣은 부분은 꼬리표로 감싸여 적힌다
+      const text = (l.type === 'user' ? l.message.content as string : l.operation === 'enqueue' ? l.content as string : '').replace(/\n\n<pasted_content[^>]*>\n([\s\S]*?)\n<\/pasted_content[^>]*>/g, '$1');
       if (!text) continue;
       if (l.type === 'user' && queued.includes(text)) queued.splice(queued.indexOf(text), 1);
       else { out.push(text); if (l.type !== 'user') queued.push(text); }
