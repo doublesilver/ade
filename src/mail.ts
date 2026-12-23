@@ -26,6 +26,8 @@ const KEEP = 30 * 86400_000;
 /** 화면을 읽는 줄 수. 보낸 알림이 대화에 올라갔는지까지 본다 */
 const LINES = 200;
 
+/** 고른 종류의 편지만. 비어 있으면 모두 */
+const fits = (r: Letter, types: string[]) => !types.length || types.includes(r.type);
 const pointer = (id: string, n: number) => `\nYou have ${n} orchestration message${n === 1 ? '' : 's'}. Run \`orca orchestration check --terminal ${id}\`.\n`;
 
 const needle = (id: string) => `Run\`orcaorchestrationcheck--terminal${id}\`.`;
@@ -33,7 +35,7 @@ const needle = (id: string) => `Run\`orcaorchestrationcheck--terminal${id}\`.`;
 const ours = (box: string, id: string) => new RegExp(`^Youhave\\d+orchestrationmessages?\\.${needle(id).replaceAll('.', '\\.')}$`).test(box);
 const count = (s: string, part: string) => s.split(part).length - 1;
 
-type Waiter = { consume: boolean; done: (rows: Letter[]) => void };
+type Waiter = { consume: boolean; types: string[]; done: (rows: Letter[]) => void };
 
 export class Mail {
   #desk: Desk;
@@ -60,6 +62,7 @@ export class Mail {
         created_at integer not null, notified_at integer, read_at integer);
       create index if not exists mail_inbox on mail(to_h, read_at, seq);
       create table if not exists known(id text primary key);
+      create table if not exists seat(id text primary key, who text not null);
       create table if not exists unsent(id text primary key, typed_at integer not null, seen integer not null);`);
     this.#purge();
     this.#timers = [setInterval(() => this.#tick(), AGAIN), setInterval(() => void this.live().catch(() => {}), 30_000)];
@@ -74,8 +77,15 @@ export class Mail {
   /** 살아 있는 터미널. 본 번호는 적어 두어, 나중에 「끝난 터미널」과 「모르는 주소」를 가른다 */
   async live(): Promise<Map<string, DeskTerm>> {
     const list = await this.#desk.list();
-    if (!this.#closed) for (const t of list) this.#run('insert or ignore into known(id) values(?)', t.id);
+    if (!this.#closed) for (const t of list) { this.#run('insert or ignore into known(id) values(?)', t.id); if (t.sid) this.#seated(t.id, `${t.pid}:${t.sid}`); }
     return new Map(list.map((t) => [t.id, t]));
+  }
+  /** 알림을 받은 Claude 가 꺼졌거나 대화를 비웠으면, 새로 앉은 Claude 는 안 읽은 편지가 있는 줄 모른다. 다시 알린다 */
+  #seated(id: string, who: string): void {
+    const was = this.#all<{ who: string }>('select who from seat where id=?', id)[0]?.who;
+    if (was === who) return;
+    this.#run('insert into seat(id,who) values(?,?) on conflict(id) do update set who=excluded.who', id, who);
+    if (was) this.#run('update mail set notified_at=null where to_h=? and read_at is null', id);
   }
   knows(id: string): boolean { return this.#all('select 1 from known where id=?', id).length > 0; }
 
@@ -100,20 +110,21 @@ export class Mail {
     this.#run('insert into mail(id,from_h,to_h,subject,body,type,priority,thread_id,reply_to,payload,created_at) values(?,?,?,?,?,?,?,?,?,?,?)',
       id, d.from, d.to, clean(d.subject), clean(d.body), d.type, d.priority, d.thread ?? null, d.replyTo ?? null, d.payload ?? null, Date.now());
     const letter = this.find(id)!;
-    const waiting = [...(this.#waiters.get(d.to) ?? [])];
-    if (waiting.length) {
-      const peeked = this.unread(d.to);
-      const taken = waiting.some((w) => w.consume) ? this.take(d.to) : [];
-      for (const w of waiting) w.done(w.consume ? taken : peeked);
+    const all = this.unread(d.to);
+    for (const w of [...(this.#waiters.get(d.to) ?? [])]) {
+      if (!fits(letter, w.types)) continue;
+      const rows = all.filter((r) => fits(r, w.types));
+      if (w.consume) for (const r of rows) this.read(r.id);
+      w.done(rows);
     }
     void this.poke(d.to);
     return letter;
   }
   find(id: string): Letter | undefined { return this.#all<Letter>('select * from mail where id=?', id)[0]; }
-  unread(to: string): Letter[] { return this.#all('select * from mail where to_h=? and read_at is null order by seq', to); }
-  /** 안 읽은 편지를 모두 꺼내며 읽은 것으로 친다. 건네지 못했으면 giveBack 으로 되돌린다 */
-  take(to: string): Letter[] {
-    const rows = this.unread(to);
+  unread(to: string, types: string[] = []): Letter[] { return this.#all<Letter>('select * from mail where to_h=? and read_at is null order by seq', to).filter((r) => fits(r, types)); }
+  /** 안 읽은 편지를 꺼내며 읽은 것으로 친다. 건네지 못했으면 giveBack 으로 되돌린다 */
+  take(to: string, types: string[] = []): Letter[] {
+    const rows = this.unread(to, types);
     for (const r of rows) this.read(r.id);
     return rows;
   }
@@ -125,13 +136,13 @@ export class Mail {
   }
 
   /** 편지가 오거나 시간이 다 될 때까지 기다린다. 부른 쪽이 끊으면 아무것도 꺼내지 않고 끝낸다 */
-  wait(to: string, consume: boolean, ms: number, signal: AbortSignal): Promise<Letter[]> {
+  wait(to: string, consume: boolean, types: string[], ms: number, signal: AbortSignal): Promise<Letter[]> {
     return new Promise((ok) => {
       if (signal.aborted) return ok([]);
       const set = this.#waiters.get(to) ?? new Set<Waiter>();
       this.#waiters.set(to, set);
       const done = (rows: Letter[]) => { clearTimeout(timer); signal.removeEventListener('abort', stop); set.delete(w); ok(rows); };
-      const w: Waiter = { consume, done };
+      const w: Waiter = { consume, types, done };
       const stop = () => done([]);
       const timer = setTimeout(stop, Math.min(ms, 2_147_000_000));
       signal.addEventListener('abort', stop);
@@ -160,7 +171,7 @@ export class Mail {
   async #notify(id: string): Promise<void> {
     if (this.#closed) return;
     if (this.unsent(id)) return this.#enter(id, false);
-    const fresh = () => [...(this.#waiters.get(id) ?? [])].some((w) => w.consume) ? [] : this.unread(id).filter((r) => r.notified_at === null);
+    const fresh = () => this.unread(id).filter((r) => r.notified_at === null && ![...(this.#waiters.get(id) ?? [])].some((w) => w.consume && fits(r, w.types)));
     const t = fresh().length ? (await this.live()).get(id) : undefined;
     if (!t || await this.#desk.hold(id)) return;
     let p = await this.look(id);
@@ -207,8 +218,15 @@ export class Mail {
       // 창에 답하실 수 있게 우리 글을 지운다. 창이 닫히면 아래에서 다시 알린다
       if (blocked) return this.#retract(id, box, t.keyed);
       if (why) return;
-      done();
-      return this.#desk.type(id, '\r');
+      await this.#desk.type(id, '\r');
+      // Enter 가 먹었는지 본다. 먹지 않았으면 적어 둔 것이 남아 있어 다음에 다시 친다
+      for (let i = 0; i < 20; i++) {
+        await sleep(100);
+        const now = (await this.look(id)).draft;
+        if (this.#closed) return;
+        if (now === null || !ours(squeeze(now), id)) return done();
+      }
+      return;
     }
     // 방금 넣은 글은 아직 안 그려졌을 수 있다
     if (first) return;

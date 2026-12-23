@@ -1,16 +1,17 @@
 // 시험용 가짜 Claude. 진짜가 하는 것 가운데 우리가 기대는 것만 흉내 낸다: 등록부, 대화 기록, 입력 칸(붙여넣기·Ctrl+S·Enter), 상태 신호.
 // 입력 칸의 규칙은 진짜(2.1.357)에서 재어 옮겼다: 자리 표시는 흐리게, 빈 칸의 Ctrl+S 는 치워 둔 글을 꺼내고, 글이 있을 때는 먼저 치운 것을 버리고 치운다.
-// 쓰는 법: node fake-claude.mjs <가짜 집> [--resume <대화 번호>] [첫 지시]
+// 쓰는 법: node fake-claude.mjs <가짜 집> [--effort <강도>] [--resume <대화 번호>] [첫 지시]
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
-let sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, status = 'idle', history = false;
+const strong = process.argv.indexOf('--effort');
+let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, status = 'idle', history = false, queue = [];
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', procStart: String(process.pid) })); };
 // 진짜는 첫 말이 오가기 전까지 기록 파일을 만들지 않는다
 const line = (o) => appendFileSync(`${dir}/${sid}.jsonl`, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
-const say = (s) => line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: s }] } });
+const say = (s) => line({ type: 'assistant', effort, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: s }] } });
 const osc = (s) => out.write(`\x1b]7501;${s}\x1b\\`);
 const wide = (c) => (c.codePointAt(0) > 0x10ff ? 2 : 1), cut = (s) => { let n = 0; return [...s.replaceAll('\n', '⏎')].filter((c) => (n += wide(c)) < (out.columns || 80) - 4).join(''); };
 /** 아래 네 줄: 치워 둔 표시, 줄금, 글, 줄금. 커서는 글 끝에 둔다 */
@@ -20,9 +21,14 @@ const print = (s) => { shown.push(s); if (!history) { wipe(); out.write(`${s}\r\
 const whole = () => { out.write('\x1b[2J\x1b[3J\x1b[H'); if (history) return out.write('Showing detailed transcript · ctrl+o to toggle'); for (const s of shown) out.write(`${s}\r\n`); box(); };
 function submit(t) {
   if (t === '/quit') { rmSync(reg, { force: true }); process.exit(0); }
+  if (t.startsWith('/effort ')) { effort = t.slice(8); return; }
   if (t === '/clear') { sid = randomUUID(); return mark('idle'); }
   if (t.startsWith('!')) return line({ type: 'user', message: { content: `<bash-input>${t.slice(1)}</bash-input>` } });
   if (t.includes('무시')) return;
+  // 일하는 중에 온 말은 줄만 세우고, 하던 일이 끝나면 읽는다. 꺼지면 줄은 사라진다
+  if (status === 'busy') { line({ type: 'queue-operation', operation: 'enqueue', content: t }); queue.push(t); return; }
+  // 닫혀도 잠깐 더 살아 있는 Claude
+  if (t.includes('늦게 꺼')) process.on('SIGHUP', () => setTimeout(() => process.exit(0), 1200));
   line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: t } });
   mark('busy');
   print(`받음: ${t.replaceAll('\n', '⏎')}`);
@@ -33,6 +39,7 @@ function submit(t) {
     if (t.includes('끊길')) return mark('idle'); // 답을 적지 못하고 쉬는 상태로 돌아간다
     say(t.includes('물어봐') ? '준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?' : `다 했습니다: ${t.slice(0, 40)}`);
     mark('idle');
+    if (queue.length) submit(queue.shift());
   }, t.includes('천천히') ? 1500 : 60);
 }
 process.stdin.setRawMode(true);
@@ -55,6 +62,8 @@ process.stdin.on('data', (b) => {
 });
 mark('idle');
 whole();
+// 뒤에서 돌던 일의 알림에 깨어나 은석님 말씀 없이 다시 일하는 때
+process.on('SIGUSR2', () => mark('busy'));
 // 앞에 「--무엇」이 없는 인자는 첫 지시다
 const first = process.argv.slice(3).find((a, i, all) => !a.startsWith('--') && !all[i - 1]?.startsWith('--'));
 if (first) submit(first);

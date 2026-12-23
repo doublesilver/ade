@@ -10,24 +10,46 @@ export function stateDir(sub = ''): string {
   return d;
 }
 const dir = () => stateDir();
+/** 쓰다 만 파일이 남지 않게 다른 이름으로 쓰고 바꿔 넣는다 */
+function save(name: string, s: string): void {
+  const p = join(dir(), name);
+  writeFileSync(`${p}.tmp`, s, { mode: 0o600 });
+  renameSync(`${p}.tmp`, p);
+}
+
+/** 화면 맨 위에 보일 탈: 읽지 못해 옆으로 치운 파일과, 적지 못한 파일 */
+export const trouble = new Map<string, string>();
+const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를' };
+/** 파일 하나가 깨졌다고 도는 세션을 모두 못 보게 되면 안 된다. 깨진 것은 옆에 두고 빈 것으로 시작한다 */
 export function readState<T>(name: string, none: T): T {
   const p = join(dir(), name);
   if (!existsSync(p)) return none;
-  return JSON.parse(readFileSync(p, 'utf8')) as T;
+  try {
+    const v = JSON.parse(readFileSync(p, 'utf8')) as T;
+    if (v && typeof v === typeof none && Array.isArray(v) === Array.isArray(none)) return v;
+  } catch { /* 아래에서 치운다 */ }
+  const aside = `${name}.broken-${Date.now()}`;
+  renameSync(p, join(dir(), aside));
+  if (WHAT[name]) trouble.set(`읽기 ${name}`, `${WHAT[name]} 읽지 못해 빈 것으로 시작했습니다. 읽지 못한 파일은 ${aside} 로 남겨 두었습니다`);
+  return none;
 }
-export function writeState(name: string, v: unknown): void {
-  const p = join(dir(), name);
-  writeFileSync(`${p}.tmp`, JSON.stringify(v), { mode: 0o600 });
-  renameSync(`${p}.tmp`, p);
+export const writeState = (name: string, v: unknown): void => save(name, JSON.stringify(v));
+/** 디스크가 차서 못 적어도 하던 일은 계속한다. 못 적었다는 것은 화면에 보인다 */
+export function keep(name: string, v: unknown): void {
+  try { writeState(name, v); trouble.delete(`적기 ${name}`); } catch (e) { trouble.set(`적기 ${name}`, `${WHAT[name] ?? name} 디스크에 적지 못했습니다. 지금 앱을 끄면 잃습니다 (${(e as Error).message})`); }
 }
 /** 화면을 여는 열쇠. 서버를 다시 켜도 열어 둔 화면이 끊기지 않게 파일에 둔다 */
 export function secret(): string {
-  const p = join(dir(), 'token');
-  if (!existsSync(p)) writeFileSync(p, randomBytes(24).toString('hex'), { mode: 0o600 });
+  const p = join(dir(), 'token'), now = existsSync(p) ? readFileSync(p, 'utf8') : '';
+  // 빈 파일을 열쇠로 쓰면 아무에게나 열린다
+  if (/^[0-9a-f]{48}$/.test(now)) return now;
+  save('token', randomBytes(24).toString('hex'));
   return readFileSync(p, 'utf8');
 }
-/** 쓰임을 재기 위한 한 줄 기록: 언제, 무엇을, 어느 세션(앞 8자)에. 내용은 남기지 않는다. */
-export const log = (what: string, sid: string) => appendFileSync(join(dir(), 'events.jsonl'), `${JSON.stringify({ t: Date.now(), what, sid: sid.slice(0, 8) })}\n`, { mode: 0o600 });
+/** 쓰임을 재기 위한 한 줄 기록: 언제, 무엇을, 어느 세션(앞 8자)에. 내용은 남기지 않는다 */
+export function log(what: string, sid: string): void {
+  try { appendFileSync(join(dir(), 'events.jsonl'), `${JSON.stringify({ t: Date.now(), what, sid: sid.slice(0, 8) })}\n`, { mode: 0o600 }); } catch { /* 디스크가 차도 하던 일은 한다 */ }
+}
 
 /** 물음마다 붙이는 표시. 30일 지나면 잊는다 */
 class Marks<T extends { t: number }> {
@@ -39,13 +61,14 @@ class Marks<T extends { t: number }> {
   set(keys: string[], v: T): void { this.#save({ ...this.#load(), ...Object.fromEntries(keys.map((k) => [k, v])) }); }
   drop(which: (key: string) => boolean): void { this.#save(Object.fromEntries(Object.entries(this.#load()).filter(([k]) => !which(k)))); }
   #save(all: Record<string, T>): void {
-    const month = Date.now() - 30 * 86400_000;
-    this.#all = Object.fromEntries(Object.entries(all).filter(([, v]) => v.t > month));
-    writeState(this.#file, this.#all);
+    const old = (k: string) => Date.now() - (k.startsWith('n|') ? 1 : 30) * 86400_000, kept = Object.fromEntries(Object.entries(all).filter(([k, v]) => v.t > old(k)));
+    // 적지 못했으면 표시하지 않은 것이다. 메모리만 바뀌면 보내지도 않은 답이 「보내는 중」으로 묶인다
+    writeState(this.#file, kept);
+    this.#all = kept;
   }
 }
 export type Reason = '이미 처리함' | '물음이 아님';
 /** 은석님이 치우신 카드와 물음 */
 export const put = new Marks<{ why: Reason; t: number }>('dismissed.json');
-/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다 */
+/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
 export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number }>('answered.json');

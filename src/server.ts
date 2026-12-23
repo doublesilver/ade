@@ -5,11 +5,12 @@ import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { probe } from './boot.ts';
+import { probe, proof } from './boot.ts';
 import type { Card } from './cards.ts';
 import { serveCli } from './cli.ts';
 import { Hub, type Open, type Push } from './hub.ts';
-import { folders, openInOrca } from './sources.ts';
+import { openInOrca } from './orca.ts';
+import { folders } from './sources.ts';
 import { log, secret, stateDir, writeState, type Reason } from './state.ts';
 import { Terms, type Link } from './terms.ts';
 
@@ -21,7 +22,9 @@ const STATIC: Record<string, [string, string]> = {
 };
 /** 화면 묶음이 바뀌면 열려 있던 화면이 스스로 다시 읽는다 */
 const build = () => createHash('sha256').update(file('app.js')).update(file('app.css')).digest('hex').slice(0, 12);
-const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const hash = (s: string) => createHash('sha256').update(s).digest();
+/** 길이가 다르거나 한글이 섞여 와도 견줄 수 있게 해시로 견준다 */
+const same = (a: string, b: string) => a !== '' && timingSafeEqual(hash(a), hash(b));
 class Refuse extends Error {
   code: number;
   constructor(code: number, message: string) { super(message); this.code = code; }
@@ -73,13 +76,13 @@ export function app(port: number, hub: Hub, token: string): App {
 
   const DO: Record<string, (b: any) => unknown> = {
     new: async (b: { run: string } & Open) => ({ term: await hub.open({ ...b, claude: b.run === 'claude', auto: undefined }) }),
-    close: async (b: { term: string; sure?: boolean }) => ({ ask: await hub.close(b.term, b.sure === true) }),
-    reopen: async (b: { term?: string }) => ({ term: await hub.reopen(b.term) }),
+    close: async (b: { term: string; sure?: boolean; calm?: boolean }) => ({ ask: await hub.close(b.term, b.sure === true, b.calm === true) }),
+    reopen: async (b: { term?: string }) => await hub.reopen(b.term) ?? { term: null },
     revive: (b: { term: string }) => hub.revive(b.term),
     name: (b: { term: string; name: string }) => hub.name(b.term, b.name),
     resize: (b: { tab: string; path: number[]; at: number }) => hub.resize(b.tab, b.path, b.at),
     order: (b: { tabs: string[] }) => hub.order(b.tabs),
-    send: (b: { term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
+    send: (b: { n?: string; term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
     put: (b: { id: string; key: string; why: Reason | null }) => hub.clear(b.id, b.key, b.why),
     orca: async (b: { pid: number }) => {
       const c = hub.board.cards.find((x) => x.pid === b.pid && !x.terminal);
@@ -87,6 +90,7 @@ export function app(port: number, hub: Hub, token: string): App {
       log('오르카에서 열기', c.sid);
       return { open: await openInOrca(c.pid) };
     },
+    bring: (b: { key: string; sid: string }) => hub.bring(b.key, b.sid),
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
     ticket: () => { ticket = randomBytes(24).toString('hex'); return { url: url() }; },
   };
@@ -118,6 +122,11 @@ export function app(port: number, hub: Hub, token: string): App {
         ticket = '';
         return reply(res, 303, 'text/plain', '', { location: '/', 'set-cookie': `gyeoljae=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` });
       }
+      // 붙는 쪽이 열쇠를 보내기 전에, 여기가 이 번호를 차지한 다른 프로그램이 아닌지 묻는다
+      if (req.method === 'GET' && pathname === '/hello') {
+        const n = searchParams.get('n') ?? '';
+        return /^[0-9a-f]{32,64}$/.test(n) ? plain(res, 200, proof(token, port, n)) : plain(res, 400, '물음의 꼴이 맞지 않습니다');
+      }
       if (!allowed(req)) return plain(res, 401, '열쇠가 없습니다. 터미널에서 다시 열어 주세요.');
       if (req.method === 'GET') {
         if (pathname === '/shell/events') {
@@ -128,6 +137,7 @@ export function app(port: number, hub: Hub, token: string): App {
           return;
         }
         if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
+        if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
         const s = STATIC[pathname.startsWith('/s/') ? '/' : pathname];
         return s ? reply(res, 200, s[1], file(s[0])) : plain(res, 404, '');
       }
@@ -151,9 +161,14 @@ export function app(port: number, hub: Hub, token: string): App {
 
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 32 * 1024 * 1024 });
   server.on('upgrade', (req, sock, head) => {
-    const host = req.headers.host ?? '';
-    if (req.url !== '/ws' || !hosts.includes(host) || req.headers.origin !== `http://${host}` || !allowed(req)) return void sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-    wss.handleUpgrade(req, sock, head, attach);
+    // 거절하는 답을 쓰는 사이에 저쪽이 끊으면 나는 오류를 받아 두지 않으면 서버가 꺼진다
+    sock.on('error', () => {});
+    const refuse = () => void sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    try {
+      const host = req.headers.host ?? '';
+      if (req.url !== '/ws' || !hosts.includes(host) || req.headers.origin !== `http://${host}` || !allowed(req)) return refuse();
+      wss.handleUpgrade(req, sock, head, attach);
+    } catch (e) { console.error(`${new Date().toISOString()} ${(e as Error).stack}`); refuse(); }
   });
   function attach(ws: WebSocket): void {
     /** 화면마다 터미널마다 줄을 따로 둔다. 한 화면이 느려도 다른 화면이 밀리지 않는다 */
@@ -182,9 +197,12 @@ export function app(port: number, hub: Hub, token: string): App {
       (await wires.get(m.id))?.tell(m.do === 'type' ? { do: 'type', id: m.id, d: m.d } : m.do === 'size' ? { do: 'size', id: m.id, cols: m.cols, rows: m.rows } : { do: 'ack', id: m.id, size: m.size });
     });
     say({ ev: 'hello', build: build() });
-    say({ ev: 'view', view: hub.view });
-    ws.send(boardMsg(hub.board.cards));
-    views.add(ws);
+    void hub.first().then(() => {
+      if (ws.readyState !== ws.OPEN) return;
+      say({ ev: 'view', view: hub.view });
+      ws.send(boardMsg(hub.board.cards));
+      views.add(ws);
+    });
   }
   return { server, url, close: () => { for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
 }
@@ -194,15 +212,20 @@ if (process.argv[1] === import.meta.filename) {
   const hub = new Hub(new Terms()), { server, url } = app(port, hub, token);
   const show = (u: string) => (process.argv.includes('--open') ? void execFile('open', [u]) : process.stdout.isTTY && console.log(`여는 주소(한 번만 쓸 수 있음): ${u}`));
   // 여기서 죽어도 세션은 살지만 화면이 끊긴다. 적어 두고 계속 돈다
-  process.on('unhandledRejection', (e) => console.error(`${new Date().toISOString()} ${(e as Error)?.stack ?? e}`));
+  const note = (e: unknown) => console.error(`${new Date().toISOString()} ${(e as Error)?.stack ?? e}`);
+  process.on('unhandledRejection', note);
   server.once('error', async (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EADDRINUSE') throw e;
     const r = await probe(at, token) !== 'ours' ? null : await fetch(`${at}/api/ticket`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
-    if (!r?.url) { console.error(`${port}번을 다른 프로그램이 쓰고 있습니다. PORT=4500 npm start 처럼 다른 번호로 띄워 주세요.`); process.exit(1); }
+    // 돌려받은 주소를 그대로 열지 않는다. 표만 꺼내 우리 주소에 붙인다
+    const k = /\?k=([0-9a-f]{48})$/.exec(String(r?.url))?.[1];
+    if (!k) { console.error(`${port}번을 다른 프로그램이 쓰고 있습니다. PORT=4500 npm start 처럼 다른 번호로 띄워 주세요.`); process.exit(1); }
     console.log('이미 켜져 있어 화면만 엽니다.');
-    show(r.url);
+    show(`${at}/?k=${k}`);
   });
   server.listen(port, '127.0.0.1', async () => {
+    // 포트를 잡은 뒤에만. 시작하지 못한 서버는 남아 있지 말고 끝나야 한다
+    process.on('uncaughtException', note);
     writeState('conn.json', { url: at, token });
     hub.start();
     await serveCli(join(stateDir(), 'cli.sock'), hub.desk);

@@ -108,11 +108,12 @@ export class Panes {
   /** 칸마다 이름을 적고, 끊기거나 끝난 칸에는 까닭과 할 수 있는 일을 덮어 보인다 */
   label(rows: Row[]): void {
     for (const [t, p] of this.#panes) {
-      const r = rows.find((x) => x.term === t), dead = r?.state === 'lost' || r?.state === 'ended';
+      const r = rows.find((x) => x.term === t), cut = r?.state === 'cut', dead = cut || r?.state === 'lost' || r?.state === 'ended';
       p.name.textContent = r?.name ?? '';
-      if (r && !dead && !p.dead.hidden) this.#renew(t, p);
+      if (r && !dead && !p.dead.hidden && !p.dead.classList.contains('cut')) this.#renew(t, p);
       if (p.dead.hidden === dead || p.dead.dataset.line !== r?.line) {
         p.dead.hidden = !dead;
+        p.dead.classList.toggle('cut', cut);
         p.dead.dataset.line = r?.line ?? '';
         p.dead.replaceChildren(el('p', {}, r?.line), el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: () => this.#on.revive(t) }, r?.sid ? '이어서 되살리기' : '새 셸 열기'), el('button', { type: 'button', onclick: () => this.#on.close(t) }, '칸 닫기')));
       }

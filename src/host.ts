@@ -34,12 +34,14 @@ const clients = new Set<Client>();
 const send = (c: Client, m: object) => { if (!c.sock.destroyed) c.sock.write(`${JSON.stringify(m)}\n`); };
 const changed = () => { for (const c of clients) send(c, { ev: 'changed' } satisfies Event); };
 
-/** 되살리기 부품이 빠뜨리는 것: 감춘 커서, 확장 키(없으면 Shift+Enter 가 글을 보내 버린다), 마우스 방식(없으면 휠이 먹지 않는다) */
+/** 되살리기 부품이 빠뜨리는 것: 커서 자리(맨 아랫줄이 폭 끝까지 차 있으면 한 칸 밀린다), 감춘 커서, 확장 키(없으면 Shift+Enter 가 글을 보내 버린다), 마우스 방식(없으면 휠이 먹지 않는다) */
 function modes(t: Term): string {
+  const b = t.vt.buffer.active;
   // 공개된 길이 없어 안쪽을 들여다본다. xterm 판을 올리면 host 시험의 「되살린다」가 먼저 깨진다
   const core = (t.vt as unknown as { _core: { coreService: { kittyKeyboard: { flags: number } }; mouseStateService: { activeEncoding: string } } })._core;
   const keys = core.coreService.kittyKeyboard.flags, mouse = core.mouseStateService.activeEncoding;
-  return (t.hidden ? '\x1b[?25l' : '') + (keys ? `\x1b[=${keys};1u` : '') + (mouse === 'SGR' ? '\x1b[?1006h' : mouse === 'SGR_PIXELS' ? '\x1b[?1016h' : '');
+  // 줄 끝에 걸친 커서는 숫자로 적을 수 없다. 그때는 부품이 맞게 되살린다
+  return (b.cursorX < t.info.cols && !t.vt.modes.originMode ? `\x1b[${b.cursorY + 1};${b.cursorX + 1}H` : '') + (t.hidden ? '\x1b[?25l' : '') + (keys ? `\x1b[=${keys};1u` : '') + (mouse === 'SGR' ? '\x1b[?1006h' : mouse === 'SGR_PIXELS' ? '\x1b[?1016h' : '');
 }
 /** 띄엄띄엄 오는 글(친 글자의 되돌이)은 곧바로, 쏟아지는 글은 5ms 씩 묶어 보낸다 */
 function relay(id: string, c: Client, s: Sub, d: string): void {
@@ -111,11 +113,13 @@ function open(spec: Spec): Info {
   for (const final of ['h', 'l'] as const) vt.parser.registerCsiHandler({ prefix: '?', final }, (ps) => { if (ps.includes(25)) t.hidden = final === 'l'; return false; });
   vt.onTitleChange((s) => { t.info.title = s; });
   pty.onData((d) => heard(t, d));
-  pty.onExit(({ exitCode }) => {
+  pty.onExit(({ exitCode, signal }) => {
     t.pty = null;
+    // 신호로 죽으면 코드가 0 이라 멀쩡히 끝난 것과 구별되지 않는다. 음수로 적는다
+    const code = signal ? -signal : exitCode;
     inOrder(t, () => {
-      t.info.exit = exitCode;
-      tell(t, { ev: 'exit', id: spec.id, code: exitCode });
+      t.info.exit = code;
+      tell(t, { ev: 'exit', id: spec.id, code });
       changed();
     });
   });
@@ -152,7 +156,7 @@ function handle(c: Client, m: Ask, reply: (v: object) => void): void {
   if (m.do === 'bye') {
     const live = [...terms.values()].filter((t) => t.pty).length;
     reply({ live });
-    if (!live) setTimeout(() => process.exit(0), 50);
+    if (!live) setTimeout(quit, 50);
     return;
   }
   const t = terms.get(m.id);
@@ -209,8 +213,13 @@ function serve(sock: Socket): void {
   sock.on('close', () => { clients.delete(c); for (const t of terms.values()) leave(t, c); });
 }
 
+/** 스스로 내려갈 때는 소켓 파일도 치운다 */
+let leaving = () => {};
+function quit(): void { leaving(); process.exit(0); }
+
 if (process.argv[1] === import.meta.filename) {
   const path = process.argv[2];
+  leaving = () => rmSync(path, { force: true });
   // 여기서 죽으면 모든 세션이 함께 죽는다. 적어 두고 계속 돈다
   const note = (e: unknown) => { try { appendFileSync(join(dirname(path), 'host.log'), `${new Date().toISOString()} ${(e as Error)?.stack ?? e}\n`, { mode: 0o600 }); } catch { /* 디스크가 차도 돈다 */ } };
   process.on('uncaughtException', note);
@@ -226,5 +235,5 @@ if (process.argv[1] === import.meta.filename) {
   listen();
   // 붙든 터미널도 붙은 화면도 없으면 스스로 내려간다
   let quiet = 0;
-  setInterval(() => { quiet = clients.size || [...terms.values()].some((t) => t.pty) ? 0 : quiet + 1; if (quiet >= 10) process.exit(0); }, 60_000).unref();
+  setInterval(() => { quiet = clients.size || [...terms.values()].some((t) => t.pty) ? 0 : quiet + 1; if (quiet >= 10) quit(); }, 60_000).unref();
 }

@@ -87,6 +87,20 @@ test('감춘 커서와 붙여넣기 방식까지 되살린다', async () => {
   s.l.close();
 });
 
+test('맨 아랫줄이 폭 끝까지 차 있어도 커서가 제자리로 돌아온다', async () => {
+  const t = await sh(`printf '\\033[?1049h\\033[24;1H%s\\033[2;9H' "$(head -c 80 /dev/zero | tr '\\0' '=')"; sleep 5`);
+  await wait(async () => (await terms.text(t.id)).includes('====='), '찬 줄');
+  const s = await screen(t.id);
+  await wait(() => s.text().includes('====='), '붙은 화면');
+  assert.deepEqual([s.vt.buffer.active.cursorX, s.vt.buffer.active.cursorY], [8, 1]);
+  s.l.close();
+});
+
+test('신호로 죽은 것은 멀쩡히 끝난 것과 다르게 적힌다', async () => {
+  const t = await sh('kill -9 $$');
+  await wait(async () => (await terms.list()).find((i) => i.id === t.id)?.exit === -9, '음수로 적힘');
+});
+
 test('다시 붙어도 Shift+Enter 와 휠이 먹도록 확장 키와 마우스 방식을 되살린다', async () => {
   const t = await sh(`printf '\\033[?1049h\\033[>5u\\033[?1003h\\033[?1006h\\033[?1004h안녕'; sleep 5`);
   await wait(async () => (await terms.text(t.id)).includes('안녕'), '안녕');

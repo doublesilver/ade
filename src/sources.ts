@@ -51,18 +51,3 @@ export async function folders(): Promise<string[]> {
   const rest = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => join(root, d.name));
   return [...new Set([...used, ...rest.sort()])].map(tilde);
 }
-
-/** 옮겨 오는 동안, 오르카에서 연 세션을 오르카 화면에 띄운다. 열었는지 확인되지 않으면 false */
-export async function openInOrca(pid: number): Promise<boolean> {
-  // 환경변수 가운데 칸 번호 하나만 꺼내고 나머지는 버린다
-  const pane = /\bORCA_PANE_KEY=([0-9a-f-]+:[0-9a-f-]+)/.exec(await sys.run('ps', ['-E', '-ww', '-o', 'command=', '-p', String(pid)]))?.[1];
-  if (!pane) return false;
-  type Agent = { paneKey?: string; address?: string };
-  const all = JSON.parse(await sys.run('orca', ['worktree', 'ps', '--limit', '1000', '--json'])) as { result?: { worktrees?: { agents?: Agent[] }[] } };
-  const address = all.result?.worktrees?.flatMap((w) => w.agents ?? []).find((a) => a.paneKey === pane)?.address;
-  if (!address) return false;
-  const r = JSON.parse(await sys.run('orca', ['terminal', 'switch', '--terminal', address, '--json'])) as { ok?: boolean; result?: { focus?: { navigated?: boolean } } };
-  if (!r.ok || r.result?.focus?.navigated === false) return false;
-  await sys.run('open', ['-a', 'Orca']);
-  return true;
-}

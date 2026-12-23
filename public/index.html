@@ -13,18 +13,21 @@
   <p id="lost" class="lost" hidden></p>
   <div id="sessions"></div>
   <p id="autos" hidden></p>
+  <p id="theirs" class="lost" hidden></p>
   <footer>
+    <button id="new-claude" type="button" title="폴더를 골라 Claude 를 띄웁니다. ⌥⌘T 는 지금 폴더에 바로 띄웁니다">새 Claude <kbd>⌥⌘T</kbd></button>
     <button id="new" type="button">새 터미널 <kbd>⌘N</kbd></button>
-    <button id="closed" type="button">닫은 세션</button>
+    <button id="closed" type="button">닫은 세션 <kbd>⇧⌘T</kbd></button>
     <button id="sweep" type="button">정리</button>
   </footer>
 </nav>
 <main>
   <p id="alert" role="alert" hidden></p>
+  <div id="notice" role="status" hidden></div>
   <section id="inbox" aria-label="결재함"><div id="asks"></div><div id="ask-card"></div></section>
   <section id="work" aria-label="터미널"><header id="head"></header><div id="stage"></div><aside id="drawer" aria-label="카드" hidden></aside></section>
 </main>
-<p id="toast" role="status" hidden></p>
+<p id="toast" role="status" popover="manual"></p>
 <script src="/app.js" type="module"></script>
 </body>
 </html>

@@ -6,8 +6,9 @@ export type DeskTerm = {
   folder: string;
   branch: string;
   tab: string;
-  /** 그 안에서 도는 Claude 세션. 셸만 있으면 null */
+  /** 그 안에서 도는 Claude 의 대화 번호와 프로세스. 셸만 있으면 null */
   sid: string | null;
+  pid: number | null;
   busy: boolean;
   /** 마지막으로 글이 나온 때(ms) */
   out: number;

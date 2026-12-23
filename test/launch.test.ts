@@ -24,6 +24,9 @@ test('새 터미널은 부모의 환경을 하나도 물려받지 않는다', ()
 test('되살릴 때는 그 대화를 잇고 크롬 창을 열지 않는다', () => {
   assert.equal(command(), 'ccr --dangerously-skip-permissions');
   assert.equal(command('abc'), 'CCR_CHROME=0 ccr --dangerously-skip-permissions --resume abc');
+  assert.equal(command('abc', 'max'), 'CCR_CHROME=0 ccr --dangerously-skip-permissions --effort max --resume abc');
+  // 기록에서 읽은 글이 셸에 그대로 쳐진다. 아는 낱말만 넣는다
+  assert.equal(command('abc', 'max; rm x'), command('abc'));
 });
 
 test('셸이 첫 줄을 그린 뒤에 친다. 늦게 떠도 글자를 잃지 않는다', async () => {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { prompt } from '../src/prompt.ts';
 import { clean, send, type Door } from '../src/send.ts';
+import { LEAD, lead } from '../src/words.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, terms, wait, row } = r;
@@ -22,6 +23,10 @@ test('입력 칸을 화면에서 알아본다: 세션 이름이 적힌 줄금, �
   assert.deepEqual(box(`본문 ${rule}\n   ◐ medium · /effort · draft stashed\n${named}\n❯ 첫 줄\n  둘째 줄\n${rule}\n  [Opus] 12%\n  ◯ ade-build  ▰▰▱▱  1/2`), ['첫 줄\n  둘째 줄', true, false]);
   assert.deepEqual(box(`${rule}\n! ls\n${rule}`), ['! ls', false, true], '셸 명령 칸');
   for (const s of [`${rule}\n  Showing detailed transcript · ctrl+o to toggle`, 'sh-3.2$ ', '']) assert.equal(prompt(s).draft, null, s);
+  // 글이 길어 첫 줄이 말려 올라간 칸(진짜 2.1.357 화면)
+  assert.match(prompt(`⏺ ok done\n─── ↑ 2 more ${rule}\n  건드리지 마세요. 이번 배포는\n  알려 주세\n${rule}\n  ⏵⏵ auto mode on`).draft ?? '', /^건드리지[\s\S]*알려 주세$/);
+  assert.match(prompt(`${rule}\n❯ 위\n  ${'─'.repeat(20)}\n  아래\n${rule}\n  ⏵⏵ auto mode on`).draft ?? '', /^위[\s\S]*아래$/, '쓴 글 속의 줄금은 테두리가 아니다');
+  assert.equal(prompt(`${'─'.repeat(30)} sub work ─\n❯\n${rule}\n  ⏸ manual mode on · esc to stop\n  ◯ main\n  ⏺ general-purpose  sub work    6s`).draft, null, '하위 일꾼 화면의 칸은 본 세션의 칸이 아니다');
   // 창이 뜬 채 글이 남은 화면. 선택지의 ❯ 는 입력 칸이 아니다
   const ask = ` Do you want to proceed?\n ❯ 1. Yes\n   2. No\n`;
   assert.deepEqual([prompt(`${rule}\n${ask}\n tab to amend`).draft, prompt(`${ask}\n  Send or clear your message to answer · ctrl+s to stash\n     ctrl+g to edit in Vim\n${rule}\n❯ 남은 글\n${rule}\n  ⏸ manual`).blocked], [null, true]);
@@ -67,18 +72,21 @@ test('글머리와 글꼬리가 특별해도 글자 그대로 간다', async () 
   const old = row(t)!.sid;
   assert.equal((await answer(t, '/clear')).how, 'sent', '기록에 안 남아도 대화가 바뀐 것으로 안다');
   await wait(() => row(t)?.sid !== old, '새 대화');
+  // 맥의 파일 이름은 한글이 풀려 있고, 옮겨 온 글에는 안 보이는 글자가 섞인다. 받은 것을 못 알아보면 「모름」이 된다
+  for (const s of ['보고서.pdf 를 봐 주세요'.normalize('NFD'), '앞\u200b뒤를 이어 주세요']) { await wait(() => row(t)?.state === 'idle', '쉼'); assert.equal((await answer(t, s)).how, 'sent'); }
   assert.equal(clean('가\u0007나\x1b[201~\r\n다\t라 '), '가나[201~\n다\t라', '붙여넣기를 끊는 글자는 버린다');
 });
 
 /** 입력 칸 하나만 있는 가짜 문. 뜻밖의 순간을 만들 때 쓴다 */
-function door(o: { typed?: (d: string) => void; status?: () => string; show?: () => string } = {}) {
+function door(o: { typed?: (d: string) => void; status?: () => string; show?: () => string; sid?: () => string; keyed?: () => number; odd?: string } = {}) {
   let text = '';
   const log: string[] = [], rule = '─'.repeat(20);
   const d: Door = {
-    live: async () => ({ pid: 1, sid: 's', cwd: '/', name: '', status: (o.status?.() ?? 'idle') as 'idle', waitingFor: '', since: 0, term: 't' }),
+    live: async () => ({ pid: 1, sid: o.sid?.() ?? 's', cwd: '/', name: '', status: (o.status?.() ?? 'idle') as 'idle', waitingFor: '', odd: o.odd ?? '', since: 0, term: 't' }),
     type: async (x) => { log.push(x); if (x !== '\r') text += x.replace(/\x1b\[20[01]~/g, ''); o.typed?.(x); },
     screen: async () => `${rule}\n❯ ${o.show ? o.show() : text}\n${rule}`,
     path: async () => null,
+    keyed: () => o.keyed?.() ?? 0,
   };
   return { d, log };
 }
@@ -86,16 +94,45 @@ function door(o: { typed?: (d: string) => void; status?: () => string; show?: ()
 test('글을 넣는 사이 창이 뜨면 Enter 를 치지 않는다', async () => {
   let up = false;
   const { d, log } = door({ typed: () => { up = true; }, status: () => (up ? 'waiting' : 'idle') });
-  assert.equal((await send('t1', '진행', d)).how, 'left');
+  assert.equal((await send('t1', 's', '진행', d)).how, 'left');
   assert.ok(!log.includes('\r'));
+});
+
+test('쓰실 때 보시던 대화가 아니면 넣지 않고, 넣는 사이에 바뀌면 Enter 를 치지 않는다', async () => {
+  const other = door({ sid: () => '새 대화' });
+  assert.deepEqual([(await send('u1', 's', '네, 배포하세요', other.d)).how, other.log], ['refused', []]);
+  let sid = 's';
+  const mid = door({ sid: () => sid, typed: () => { sid = '새 대화'; } }), r = await send('u2', 's', '네, 배포하세요', mid.d);
+  assert.deepEqual([r.how, mid.log.includes('\r')], ['left', false]);
+  assert.match(r.why, /대화가 바뀌어/);
+});
+
+test('글을 넣는 사이 은석님이 자판을 치시면 Enter 를 치지 않는다', async () => {
+  let at = 0;
+  const { d, log } = door({ typed: () => { at = Date.now() + 1; }, keyed: () => at });
+  assert.equal((await send('u3', 's', '진행', d)).how, 'left');
+  assert.ok(!log.includes('\r'));
+});
+
+test('모르는 상태의 Claude 에는 넣지 않고, 친 뒤에 끊기면 갔는지 모른다고 한다', async () => {
+  const odd = door({ odd: 'compacting' });
+  assert.deepEqual([(await send('u4', 's', '진행', odd.d)).how, odd.log], ['refused', []]);
+  const cut = door({ typed: (x) => { if (x === '\r') throw new Error('끊김'); } }), first = door({ typed: () => { throw new Error('끊김'); } });
+  assert.equal((await send('u5', 's', '진행', cut.d)).how, 'unknown');
+  assert.equal((await send('u6', 's', '진행', { ...first.d, screen: async () => { throw new Error('못 읽음'); } })).how, 'refused');
 });
 
 test('넣은 글이 보이지 않거나 Enter 가 먹지 않으면 남았다고 말한다', async () => {
   const lost = door({ show: () => '' });
-  assert.deepEqual([(await send('t2', '진행', lost.d)).how, lost.log.includes('\r')], ['left', false]);
-  const stuck = await send('t3', '그대로 진행해 주세요', door().d);
+  assert.deepEqual([(await send('t2', 's', '진행', lost.d)).how, lost.log.includes('\r')], ['left', false]);
+  const stuck = await send('t3', 's', '그대로 진행해 주세요', door().d);
   assert.equal(stuck.how, 'left');
   assert.match(stuck.why, /Enter/);
+});
+
+test('긴 /goal 은 명령 낱말을 쳐서 넣고, 여느 긴 글에는 앞말을 붙인다', () => {
+  const long = '가'.repeat(800);
+  assert.deepEqual([lead('짧은 말'), lead(long), lead(`/goal ${long}`), lead('/goal 짧은 일'), lead(`/Users/me/파일 ${long}`)], ['', LEAD, '/goal ', '', LEAD]);
 });
 
 test('한 터미널에 둘을 함께 보내도 글이 섞이지 않는다', async () => {

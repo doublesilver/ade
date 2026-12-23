@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apply, digest, empty, humanText } from '../src/transcript.ts';
+import { HOLD, relay } from '../src/words.ts';
 
 const ts = '2026-12-23T02:00:00.000Z';
 const typed = (text: string) => ({ type: 'user', timestamp: ts, promptSource: 'typed', origin: { kind: 'human' }, message: { content: text } });
@@ -70,4 +71,91 @@ test('늘어난 부분만 이어 읽어도 한글과 줄이 깨지지 않고, �
   const d = await digest(p);
   assert.equal(d.human?.text, '새로');
   assert.equal(d.reports.length, 0);
+});
+
+/** 진짜 기록의 모양 그대로: /goal 에는 사람 글이라는 표시가 없다 */
+const goal = (args: string) => ({ type: 'user', timestamp: ts, message: { content: `<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>${args}</command-args>` } });
+const tool = (name = 'Bash') => ({ type: 'assistant', timestamp: ts, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name, input: { questions: [] } }] } });
+const result = { type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } };
+const esc = (tail = '') => ({ type: 'user', timestamp: ts, message: { content: [{ type: 'text', text: `[Request interrupted by user${tail}]` }] } });
+const read = (...ls: object[]) => { const d = empty(); for (const l of ls) apply(d, l); return d; };
+
+test('지시가 붙은 /goal 은 은석님 말씀이고, /goal clear 는 아니다', () => {
+  const d = read(typed('시안 줘'), say('이 형태로 진행할까요?'), goal('진행하고 운영 배포까지 마쳐 줘'));
+  assert.deepEqual([d.human?.text, d.reports.length], ['진행하고 운영 배포까지 마쳐 줘', 0]);
+  assert.equal(read(goal('매장 목록 화면을 끝까지 만들어 줘')).first, '매장 목록 화면을 끝까지 만들어 줘');
+  assert.equal(humanText({ type: 'system', subtype: 'local_command', content: goal('이어서 끝까지 해').message.content }), '이어서 끝까지 해', '일하는 중에 치시면 이 꼴로 남는다');
+  for (const a of ['clear', ' clear ', '']) assert.equal(humanText(goal(a)), null, a);
+});
+
+test('다른 세션이 대신 친 글은 은석님 말로 세지 않는다', () => {
+  const paste = (t: string) => `<pasted_content id="38e5">\n${t}\n</pasted_content id="38e5">`;
+  for (const t of [
+    `${relay(`term_${'a'.repeat(36)}`)}확인했습니다. 배포하세요.`, `이것은 승인이 아닙니다 — 시작 통보: 앱 API 배포를 시작합니다.`, `[UR4(78b3) → 0e] 이것은 승인이 아닙니다. 회신 확인했습니다.`,
+    '[인계 — 이것은 승인이 아닙니다] 트랙을 넘겨받으세요.', paste('이것은 승인이 아닙니다. 요청을 넘깁니다.'), `<cross-session-message from="uds:/tmp/a.sock" from-name="buzz">\n알림(승인 아님): 빌드 중\n</cross-session-message>`,
+    `Please carry out this task from my Orca coordinator by following the brief I pasted below. ${paste('You are working inside Orca.')}`, '[재시작 안내] 이 세션을 ccr 로 재시작했습니다. 하던 작업을 이어서 진행하세요.',
+    '[opus/high] 너는 픽코 v2 검증 워커다. 문서를 읽고 시작하라.', '이 세션은 ingstory-env 에서 하던 원격 작업을 이어받습니다. 먼저 문서를 읽으세요.', '[Orca 자동화 시범 — 읽기 전용] 다음만 실행하세요.',
+  ]) assert.equal(humanText(typed(t)), null, t.slice(0, 40));
+});
+
+test('은석님이 직접 치신 글은 길거나 「승인이 아닙니다」가 들어 있어도 은석님 말로 센다', () => {
+  const long = '어제 말한 건 승인이 아닙니다. 운영 배포는 멈추고, 먼저 스테이징에서 결제 흐름을 처음부터 끝까지 다시 돌려 본 다음 결과를 표로 정리해서 보여 주세요. 그 뒤에 제가 보고 다시 말하겠습니다. 그리고 크롤러 쪽은 건드리지 말고 그대로 두세요.';
+  assert.ok(long.length > 120);
+  for (const t of [long, '(그건 승인이 아닙니다. 멈춰)', '[1번] 그건 승인이 아닙니다', '<pasted_content id="1">\n이것은 승인이 아닙니다. 넘깁니다.\n</pasted_content id="1">\n이 글 무슨 뜻이야?', `이런 글이 왔어: ${relay('term_a')}배포하세요`, '코디네이터한테 이어서 하라고 해'])
+    assert.equal(humanText(typed(t)), t, t.slice(0, 30));
+  // 우편 알림이 입력 칸에 치시던 글과 한 덩어리로 들어간 일이 있다
+  assert.equal(humanText(typed('\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_a`.\n이것도 봐줘'))?.trim(), '이것도 봐줘');
+});
+
+test('턴이 열려 있는지, 직접 멈추셨는지를 안다', () => {
+  const note = { type: 'user', timestamp: ts, promptSource: 'system', origin: { kind: 'task-notification' }, message: { content: '<task-notification> 끝' } }, meta = { type: 'user', timestamp: ts, isMeta: true, message: { content: '훅이 남긴 말' } };
+  const of = (...ls: object[]) => { const d = read(typed('해줘'), ...ls); return [d.open, d.halted]; };
+  assert.deepEqual(of(), [true, false]);
+  assert.deepEqual(of(say('했습니다')), [false, false]);
+  assert.deepEqual(of(say('했습니다'), meta), [false, false], '훅의 말만으로는 다시 일하지 않는다');
+  assert.deepEqual(of(say('했습니다'), { type: 'user', timestamp: ts, message: { content: '<local-command-stdout>ok</local-command-stdout>' } }), [false, false]);
+  for (const ls of [[note], [note, tool()], [note, tool(), result]]) assert.deepEqual(of(say('했습니다'), ...ls), [true, false]);
+  for (const e of [esc(), esc(' for tool use')]) assert.deepEqual(of(say('고치는 중', false), tool(), result, e), [false, true]);
+  assert.deepEqual(of(tool(), esc(), typed('다시 해')), [true, false]);
+  assert.deepEqual(of({ ...say('한도', false), isApiErrorMessage: true }), [false, false]);
+});
+
+test('미루거나 답하신 글은 말씀이 아무리 쌓여도 잊지 않는다', () => {
+  const hold = `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」`, answer = '「크롤러를 운영에 배포할까요?」 → 진행';
+  const d = read(typed('해줘'), say('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?'), typed(hold), typed(answer), ...Array.from({ length: 40 }, (_, i) => [typed(`다른 말 ${i}`), say(`다른 답 ${i}`)]).flat());
+  assert.deepEqual([d.humans.length, d.humans[0].text, d.humans[1].text], [14, hold, answer]);
+  assert.match(d.held[0].text, /크롤러를 운영에 배포할까요/, '원문과 맞춰 볼 보고도 남는다');
+});
+
+test('첫 지시의 열쇠는 자르기 전에 가린다', () => {
+  const key = ['aB3dEf', 'GhIjKlMnOpQrStUvWxYz0123456789AbCdEf'].join('').slice(0, 40);
+  assert.ok(!read(typed(`S3 업로드가 안 됩니다. 이 열쇠로 다시 해 주세요 ${key}`)).first.includes('aB3dEfGh'));
+});
+
+test('계정이 바뀌어 압축 자리부터 옮겨진 기록은 옛 기록과 이어서 읽는다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gj-')), at = (n: number) => new Date(Date.parse(ts) + n * 1000).toISOString();
+  const file = (sid: string, ls: object[]) => { const p = join(dir, `${sid}.jsonl`); writeFileSync(p, ls.map((l) => JSON.stringify(l)).join('\n') + '\n'); return p; };
+  const row = (n: number, l: object) => ({ ...l, uuid: `u${n}`, timestamp: at(n) });
+  const cut = (n: number, kept: string[]) => ({ type: 'system', subtype: 'compact_boundary', uuid: `u${n}`, timestamp: at(n), compactMetadata: { preservedMessages: { allUuids: kept } } });
+  const moved = (sid: string, ls: { uuid: string }[]) => ls.map((l) => ({ ...l, forkedFrom: { sessionId: sid, messageUuid: l.uuid } }));
+  const head = [row(1, typed('크롤러를 고쳐 줘. 끝나면 물어봐')), row(2, say('고쳤습니다. 새 크롤러를 운영에 배포할까요?')), row(3, say('시험도 통과했습니다.'))], tail = [cut(4, ['u3']), row(5, say('앞서 여쭌 답을 기다립니다.'))];
+  file('old', [...head, ...tail, row(6, typed('갈라진 뒤 옛 쪽에서 하신 말씀'))]);
+  // 압축하며 남긴 줄(u3)은 새 기록에 한 번 더 적힌다
+  const mid = [...moved('old', [tail[0] as { uuid: string }, head[2], tail[1]]), row(7, say('확인했습니다.'))];
+  const p = file('mid', mid), d = await digest(p);
+  assert.deepEqual([d.human?.text, d.first, d.reports.map((r) => r.text)], ['크롤러를 고쳐 줘. 끝나면 물어봐', '크롤러를 고쳐 줘. 끝나면 물어봐', ['고쳤습니다. 새 크롤러를 운영에 배포할까요?', '시험도 통과했습니다.', '앞서 여쭌 답을 기다립니다.', '확인했습니다.']]);
+  // 압축 없이 계정이 또 바뀌면 옛 기록의 옛 기록까지 거슬러 간다
+  const again = await digest(file('new', moved('mid', mid as { uuid: string }[])));
+  assert.deepEqual([again.human?.text, again.reports.length], ['크롤러를 고쳐 줘. 끝나면 물어봐', 4]);
+  // 옛 기록이 없으면 있는 것만 읽는다
+  assert.deepEqual([(await digest(file('lone', moved('gone', tail as { uuid: string }[])))).reports.map((r) => r.text)], [['앞서 여쭌 답을 기다립니다.']]);
+});
+
+test('같은 기록을 겹쳐 읽어도 줄이 두 번 들어가지 않는다', async () => {
+  const p = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl');
+  writeFileSync(p, `${JSON.stringify(typed('시작'))}\n`);
+  await digest(p);
+  appendFileSync(p, `${JSON.stringify(say('배포할까요?'))}\n`);
+  const [a, b] = await Promise.all([digest(p), digest(p)]);
+  assert.deepEqual([a.reports.map((r) => r.text), b.reports.length], [['배포할까요?'], 1]);
 });

@@ -1,6 +1,7 @@
 // 자동 처리: 살피는 명령은 가짜, 오르카의 대답도 가짜다. 세션은 가짜 Claude 로 진짜 띄운다.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { Push } from '../src/hub.ts';
@@ -81,4 +82,37 @@ test('잇달아 못 살피면 한 번만 알리고, 할 일이 끝없이 남으�
   assert.match(it().why, /두 시간에 6번/);
   assert.ok(told.some((p) => p.ev === 'notify' && p.title.includes('멈췄습니다')));
   assert.equal(saved().on, false, '다시 켜도 멈춘 채다');
+});
+
+test('폴더가 없어 띄우지 못하면 알리고, 오르카 쪽이 다시 켜져 있으면 띄우지 않고 멈춘다', async () => {
+  const f = join(r.home, 'projects/가나'), n = it().ran.length, count = () => told.filter((p) => p.ev === 'notify' && p.title.includes('띄우지 못하고')).length;
+  renameSync(f, `${f}-옮김`);
+  await autos.turn(ID, true);
+  await wait(() => it().bad === 1, '켜자마자 살핌');
+  let t = it().at;
+  for (let i = 0; i < 4; i++) await autos.tick(t += 5 * MIN);
+  renameSync(`${f}-옮김`, f);
+  assert.deepEqual([it().ran.length - n, count(), it().on], [0, 1, true]);
+  assert.match(it().why, /없는 폴더/);
+  theirs.enabled = true;
+  await autos.tick(t += 5 * MIN);
+  assert.deepEqual([it().ran.length - n, it().on], [0, false]);
+  assert.match(it().why, /오르카에서도/);
+  theirs.enabled = false;
+});
+
+test('이 앱이 모르는 상태의 Claude 가 있어도 목록은 살아 있고, 앞 세션이 도는 동안 또 띄우지 않는다', async () => {
+  const p = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }), reg = `.claude/sessions/${p.pid}.json`;
+  await autos.turn(ID, true);
+  await wait(() => it().ran[0]?.term && row(it().ran[0].term)?.state === 'working', '일하는 중', 15_000);
+  r.write(reg, { pid: p.pid, sessionId: 's-new', cwd: r.home, status: 'compacting', entrypoint: 'cli', procStart: 'x' });
+  await hub.latest();
+  assert.match(hub.view.error, /모르는 상태.*compacting/);
+  const n = it().ran.length;
+  await autos.tick(it().at + 5 * MIN);
+  await autos.tick(it().at + 5 * MIN);
+  p.kill();
+  rmSync(join(r.home, reg));
+  assert.equal(it().ran.length, n);
+  assert.ok(readdirSync(join(r.home, '.claude/sessions')).length);
 });

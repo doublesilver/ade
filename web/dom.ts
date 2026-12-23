@@ -1,4 +1,6 @@
 // 화면을 만드는 작은 도구들. 세션 글은 전부 글자로만 넣는다. 보고에 섞인 태그가 화면에서 실행되면 안 된다.
+import type { Sent } from '../src/send.ts';
+
 type Kid = Node | string | null | undefined | false;
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: Kid[]): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
@@ -13,6 +15,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<
   return n;
 }
 export const $ = (id: string) => document.getElementById(id)!;
+/** 다시 그린다. 스크롤과, 자판으로 짚고 계시던 자리(data-key)는 그대로 둔다 */
+export function fill(box: HTMLElement, ...kids: Node[]): void {
+  const top = box.scrollTop, at = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.key : undefined;
+  box.replaceChildren(...kids);
+  box.scrollTop = top;
+  if (at !== undefined) [...box.querySelectorAll<HTMLElement>('[data-key]')].find((x) => x.dataset.key === at)?.focus({ preventScroll: true });
+}
 export const isOutside = (url: string) => /^(https?|ingstory):\/\//i.test(url);
 export const link = (href: string, text: string) => el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
 
@@ -26,12 +35,22 @@ export const ago = (t: number) => {
 export const before = (t: number) => { const a = ago(t); return a && a !== '방금' ? `${a} 전` : a; };
 export const due = (d: string) => (!d ? '' : d < today() ? `기한 지남(${d.slice(5).replace('-', '/')})` : d === today() ? '오늘까지' : `${d.slice(5).replace('-', '/')}까지`);
 
-export type Reply<T> = T & { error?: string };
+/** cut: 말이 갔는지조차 모른다 */
+export type Reply<T> = T & { error?: string; cut?: boolean };
 export async function post<T extends object = object>(what: string, body: object = {}): Promise<Reply<T>> {
-  try {
-    const r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    return await r.json() as Reply<T>;
-  } catch { return { error: '서버와 끊겼습니다' } as Reply<T>; }
+  const none = (error: string, cut: boolean) => ({ error, cut }) as Reply<T>;
+  let r: Response;
+  try { r = await fetch(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); } catch { return none('서버와 끊겼습니다', true); }
+  try { return await r.json() as Reply<T>; } catch { return none(r.status === 401 ? '열쇠가 맞지 않습니다. 앱을 껐다 켜 주세요' : `서버가 이상한 답을 했습니다(${r.status})`, r.ok); }
+}
+/** 답을 보낸다. 연결이 끊기면 같은 번호(n)로 다시 묻는다. 서버는 같은 번호를 두 번 보내지 않고 처음 결과를 준다 */
+export async function deliver(body: { n: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
+  for (const end = Date.now() + 30_000; ; await new Promise((ok) => setTimeout(ok, 1000))) {
+    const r = await post<Sent>('send', body);
+    if (r.how) return r;
+    if (!r.cut) return { how: 'refused', why: r.error ?? '보내지 못했습니다' };
+    if (Date.now() > end) return { how: 'unknown', why: '서버와 끊겨 갔는지 모릅니다. 터미널에서 확인해 주세요' };
+  }
 }
 
 /** 보고 원문: 자주 나오는 꼴(제목·목록·표·굵게·코드·링크)만 그린다 */

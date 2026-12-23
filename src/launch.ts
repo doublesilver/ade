@@ -27,8 +27,8 @@ export function spec(id: string, tab: string, cwd: string, size: { cols: number;
   };
 }
 
-/** 여러 대화를 한꺼번에 되살릴 때 ccr 이 크롬 창을 줄줄이 열지 않게 끈다 */
-export const command = (sid = '') => (sid ? `CCR_CHROME=0 ${shell.claude} --resume ${sid}` : shell.claude);
+/** 여러 대화를 한꺼번에 되살릴 때 ccr 이 크롬 창을 줄줄이 열지 않게 끈다. 이어 띄우면 추론 강도는 기본값으로 떨어지므로 하던 대로 준다 */
+export const command = (sid = '', effort = '') => (sid ? `CCR_CHROME=0 ${shell.claude}${/^(low|medium|high|xhigh|max)$/.test(effort) ? ` --effort ${effort}` : ''} --resume ${sid}` : shell.claude);
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 /** 셸이 첫 줄을 그린 뒤에 친다. 먼저 치면 글자가 두 번 보인다. 늦게 떠도 글자는 잃지 않으므로 오래 기다리지 않는다 */

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
-import { sys } from '../src/live.ts';
-import { folders, openInOrca, plainName, sessions } from '../src/sources.ts';
+import { live, sys } from '../src/live.ts';
+import { folders, plainName, sessions } from '../src/sources.ts';
 
-type Proc = { pid: number; sid: string; up?: number; status?: string; entrypoint?: string; dead?: boolean; at?: string };
+type Proc = { pid: number; sid: string; up?: number; status?: string; entrypoint?: string; dead?: boolean; /** ps 가 말하는 태어난 때(UTC) */ born?: string };
 let home = '', asked: string[] = [];
 /** 지어낸 등록부와 프로세스 나무로 갈아 끼운다 */
 function setup(procs: Proc[], tree: [number, number][] = []) {
@@ -20,7 +20,7 @@ function setup(procs: Proc[], tree: [number, number][] = []) {
   sys.home = home;
   sys.alive = (pid) => !dead.has(pid);
   asked = [];
-  sys.run = async (cmd) => { asked.push(cmd); return [...procs.map((p) => [p.pid, p.up ?? 1]), ...tree].map((x) => x.join(' ')).join('\n'); };
+  sys.run = async (cmd) => { asked.push(cmd); return [...procs.map((p) => [p.pid, p.up ?? 1, p.born ?? 'Tue Dec 22 06:19:23 2020']), ...tree].map((x) => x.join(' ')).join('\n'); };
 }
 beforeEach(() => setup([]));
 
@@ -41,14 +41,30 @@ test('세션이 안에서 띄운 Claude 와 하위 실행은 세지 않는다', 
 test('등록부의 모양이 바뀌면 조용히 적게 보이지 않고 오류로 멈춘다', async () => {
   setup([{ pid: 301, sid: '' }]);
   await assert.rejects(sessions(), /모양이 바뀌었습니다/);
-  setup([{ pid: 302, sid: 'a', status: 'sleeping' }]);
-  await assert.rejects(sessions(), /모양이 바뀌었습니다/);
   setup([{ pid: 303, sid: 'a' }]);
   writeFileSync(join(home, '.claude/sessions/304.json'), '{"pid": 30'); // 쓰는 중에 읽힌 파일
   assert.equal((await sessions()).length, 1);
   const file = join(home, '.claude/sessions/303.json');
   writeFileSync(file, '');
   assert.deepEqual((await sessions()).map((s) => s.sid), ['a'], '이미 보던 세션은 그 한순간에도 사라지지 않는다');
+});
+
+test('모르는 상태 하나 때문에 다른 세션까지 못 보게 되지 않는다', async () => {
+  setup([{ pid: 311, sid: 'a', status: 'compacting' }, { pid: 312, sid: 'b' }]);
+  assert.deepEqual((await live(new Map())).map((l) => [l.sid, l.status, l.odd]), [['a', 'busy', 'compacting'], ['b', 'idle', '']]);
+});
+
+test('옛 등록 파일의 번호를 다른 프로그램이 받았으면 세션으로 치지 않는다', async () => {
+  const at = (pid: number, s: string) => utimesSync(join(home, `.claude/sessions/${pid}.json`), new Date(s), new Date(s));
+  setup([{ pid: 321, sid: '재부팅 전', born: 'Tue Dec 22 06:19:23 2026' }, { pid: 322, sid: '도는 것', born: 'Tue Dec 22 06:19:23 2026' }]);
+  at(321, '2026-12-22T06:00:00Z'); at(322, '2026-12-22T06:19:24Z');
+  assert.deepEqual((await sessions()).map((s) => s.sid), ['도는 것']);
+  // 보던 세션이 죽고 그 번호를 딴 프로그램이 받은 때
+  sys.alive = (pid) => pid !== 322;
+  assert.deepEqual(await sessions(), []);
+  sys.alive = () => true;
+  at(322, '2026-12-22T06:00:00Z');
+  assert.deepEqual(await sessions(), []);
 });
 
 test('새 세션을 열 폴더는 최근에 쓰신 것부터이고, 친 글은 새지 않는다', async () => {
@@ -63,18 +79,4 @@ test('새 세션을 열 폴더는 최근에 쓰신 것부터이고, 친 글은 �
 
 test('대화를 나눠 붙은 꼬리만 이름에서 뗀다', () => {
   assert.deepEqual(['크롤러 (Branch) (Fork 3)', '배포(2차)', '(Branch 2)'].map(plainName), ['크롤러', '배포(2차)', '']);
-});
-
-test('오르카 칸을 못 찾거나 열렸는지 모르면 열었다고 하지 않는다', async () => {
-  const key = '0000-aa:1111-bb', calls: string[][] = [];
-  const orca = (env: string, address: string | undefined, sw: object) => { sys.run = async (cmd, args) => { calls.push([cmd, ...args]); return cmd === 'ps' ? `claude ${env} SECRET=zebra` : args[0] === 'worktree' ? JSON.stringify({ result: { worktrees: [{ agents: [{ paneKey: key, address }] }] } }) : JSON.stringify(sw); }; };
-  orca('', 't1', { ok: true });
-  assert.equal(await openInOrca(1), false);
-  orca(`ORCA_PANE_KEY=${key}`, undefined, { ok: true });
-  assert.equal(await openInOrca(1), false);
-  orca(`ORCA_PANE_KEY=${key}`, 't1', { ok: true, result: { focus: { navigated: false } } });
-  assert.equal(await openInOrca(1), false);
-  assert.ok(!calls.some((c) => c[0] === 'open'), '실패했으면 창을 앞으로 가져오지 않는다');
-  orca(`ORCA_PANE_KEY=${key}`, 't1', { ok: true });
-  assert.equal(await openInOrca(1), true);
 });

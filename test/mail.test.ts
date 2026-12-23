@@ -13,7 +13,7 @@ const A = 'term_aaaaaaaa-0000-0000-0000-000000000001';
 const line = (n: number) => `\nYou have ${n} orchestration message${n === 1 ? '' : 's'}. Run \`orca orchestration check --terminal ${A}\`.\n`;
 
 function fake() {
-  const t: DeskTerm = { id: A, title: 'a', folder: '/tmp', branch: 'main', tab: 'tab', sid: 's', busy: false, out: 0, keyed: 0 };
+  const t: DeskTerm = { id: A, title: 'a', folder: '/tmp', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 0, keyed: 0 };
   const typed: { d: string; at: number }[] = [];
   const state = { why: '', screen: '', box: '', stash: '', ghost: '', hint: '', onType: (_d: string) => {} }, rule = '─'.repeat(20);
   const desk: Desk = {
@@ -212,17 +212,62 @@ test('서버가 다시 켜져도 미뤄 둔 Enter 를 이어서 친다', async (
   assert.deepEqual(f.sent(), [line(1), '\r']);
 });
 
+test('알림을 받은 Claude 가 꺼지거나 대화를 비우면 새로 앉은 Claude 에게 다시 알린다. 읽은 편지는 알리지 않는다', async (t) => {
+  const f = open(t);
+  f.mail.add(draft);
+  await until(() => f.typed.length === 2 && !f.mail.unsent(A));
+  // 계정이 바뀌어 이어 뜨는 동안에는 잠깐 아무도 없다
+  Object.assign(f.t, { sid: null, pid: null });
+  await f.mail.live();
+  Object.assign(f.t, { sid: 's', pid: 2 });
+  await f.mail.live();
+  await until(() => f.typed.length === 4 && !f.mail.unsent(A));
+  assert.deepEqual(f.sent().slice(2), [line(1), '\r']);
+  // /clear 는 번호만 바뀐다. 서버를 다시 켠 사이에 바뀌어도 알아본다
+  f.mail.close();
+  f.t.sid = 's2';
+  const again = f.start();
+  await until(() => f.typed.length === 6 && !again.unsent(A));
+  again.take(A);
+  f.t.sid = 's3';
+  await again.live();
+  await sleep(2300);
+  assert.equal(f.typed.length, 6);
+});
+
+test('친 Enter 가 먹지 않으면 글을 다시 넣지 않고 Enter 만 다시 친다', async (t) => {
+  const f = open(t);
+  let swallow = 1;
+  f.state.onType = (d) => { if (d === '\r' && swallow-- > 0) f.state.box = line(1); };
+  f.mail.add(draft);
+  await until(() => f.typed.length === 3 && !f.mail.unsent(A));
+  assert.deepEqual(f.sent(), [line(1), '\r', '\r']);
+});
+
+test('고른 종류만 기다리면 그 종류가 올 때 끝나고, 나머지는 여느 때처럼 알린다', async (t) => {
+  const f = open(t), gone = new AbortController();
+  t.after(() => gone.abort());
+  const got = f.mail.wait(A, true, ['worker_done'], 60_000, gone.signal);
+  f.mail.add({ ...draft, subject: '소식' });
+  await until(() => f.typed.length === 2);
+  f.mail.add({ ...draft, subject: '끝남', type: 'worker_done' });
+  assert.deepEqual((await got).map((r) => r.subject), ['끝남']);
+  assert.deepEqual(f.mail.unread(A).map((r) => r.subject), ['소식']);
+  await sleep(2300);
+  assert.equal(f.typed.length, 2, '거두어 간 편지는 알리지 않는다');
+});
+
 test('거두어 가는 기다림이 있으면 알림 대신 그쪽에 주고, 지켜보기만 하는 기다림은 알림을 막지 않는다', async (t) => {
   const f = open(t);
   const stop = new AbortController().signal;
-  const got = f.mail.wait(A, true, 5000, stop);
+  const got = f.mail.wait(A, true, [], 5000, stop);
   f.mail.add(draft);
   assert.equal((await got).length, 1);
   await sleep(2500);
   assert.equal(f.typed.length, 0);
   assert.equal(f.mail.unread(A).length, 0);
 
-  const seen = f.mail.wait(A, false, 5000, stop);
+  const seen = f.mail.wait(A, false, [], 5000, stop);
   f.mail.add(draft);
   assert.equal((await seen).length, 1);
   assert.equal(f.mail.unread(A).length, 1);

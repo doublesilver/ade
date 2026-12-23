@@ -1,6 +1,6 @@
 // 상주 프로세스(host.ts)와 이야기하는 쪽. 없으면 띄우고, 돌고 있는 것은 모두 찾아 붙는다.
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { startHost } from './boot.ts';
@@ -11,9 +11,12 @@ const HOST = new URL('./host.ts', import.meta.url).pathname;
 /** 상주 프로세스는 자기 코드의 지문을 이름으로 쓴다. 코드가 바뀌면 새 세션만 새 프로세스로 가고, 돌던 세션은 끊기지 않는다 */
 const current = () => `host-${createHash('sha256').update(readFileSync(HOST)).digest('hex').slice(0, 8)}.sock`;
 
+const MUTE = '터미널을 붙들고 있는 프로세스가 답하지 않습니다', CUT = '터미널을 붙들고 있는 프로세스와 끊겼습니다';
 export class Link {
   #sock: Socket;
   #n = 0;
+  /** 앞서 답이 없었다. 다시 답할 때까지는 오래 기다리지 않는다 */
+  #mute = false;
   #wait = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>();
   on: (e: Event) => void = () => {};
   closed: () => void = () => {};
@@ -23,6 +26,7 @@ export class Link {
     sock.on('data', (chunk: unknown) => {
       const parts = (rest + chunk).split('\n');
       rest = parts.pop()!;
+      this.#mute = false;
       for (const line of parts) {
         const m = JSON.parse(line) as Event | { n: number; error?: string };
         if ('ev' in m) { this.on(m); continue; }
@@ -32,14 +36,15 @@ export class Link {
       }
     });
     sock.on('error', () => {});
-    sock.on('close', () => { for (const w of this.#wait.values()) w.no(new Error('터미널을 붙들고 있는 프로세스와 끊겼습니다')); this.#wait.clear(); this.closed(); });
+    sock.on('close', () => { for (const w of this.#wait.values()) w.no(new Error(CUT)); this.#wait.clear(); this.closed(); });
   }
+  get dead(): boolean { return this.#sock.destroyed; }
   tell(m: Ask): void { if (!this.#sock.destroyed) this.#sock.write(`${JSON.stringify(m)}\n`); }
   ask<T>(m: Ask): Promise<T> {
     return new Promise((ok, no) => {
-      if (this.#sock.destroyed) return no(new Error('터미널을 붙들고 있는 프로세스와 끊겼습니다'));
-      const n = ++this.#n;
-      this.#wait.set(n, { ok, no });
+      if (this.dead) return no(new Error(CUT));
+      const n = ++this.#n, timer = setTimeout(() => { this.#mute = true; this.#wait.delete(n); no(new Error(MUTE)); }, this.#mute ? 1000 : 8000);
+      this.#wait.set(n, { ok: (v) => { clearTimeout(timer); ok(v); }, no: (e) => { clearTimeout(timer); no(e); } });
       this.#sock.write(`${JSON.stringify({ n, ...m })}\n`);
     });
   }
@@ -74,14 +79,16 @@ export class Terms {
   }
   async #find(): Promise<void> {
     await Promise.all(readdirSync(stateDir()).filter((f) => /^host-.*\.sock$/.test(f) && !this.#links.has(f)).map(async (f) => {
+      // 붙지 못해도 파일은 지우지 않는다. 잠깐 못 붙은 것이면 살아 있는 세션을 모두 잃는다. 죽은 흔적은 상주 프로세스가 스스로 치운다
       const l = await dial(join(stateDir(), f));
-      if (l) this.#keep(f, l); else rmSync(join(stateDir(), f), { force: true });
+      if (l) this.#keep(f, l);
     }));
   }
   async list(): Promise<Info[]> {
     await this.#find();
     const all = await Promise.all([...this.#links].map(async ([name, l]) => {
-      const { list } = await l.ask<{ list: Info[] }>({ do: 'list' }).catch(() => ({ list: [] as Info[] }));
+      // 끊겼으면 거기 있던 터미널은 없는 것이고, 붙어 있는데 답이 없으면 모르는 것이다
+      const { list } = await l.ask<{ list: Info[] }>({ do: 'list' }).catch((e) => { if (l.dead) return { list: [] as Info[] }; throw e; });
       for (const i of list) this.#home.set(i.id, name);
       // 옛 코드의 프로세스는 붙든 세션이 다 끝나면 내려보낸다
       if (name !== current() && !list.some((i) => i.exit === null)) l.tell({ do: 'bye' });

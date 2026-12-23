@@ -61,13 +61,16 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .drop-below { box-shadow: 0 2px 0 var(--blue); }
 /* 한 탭에 나눈 칸들은 왼쪽 줄로 이어 보인다 */
 .sess.mate::before { content: ''; position: absolute; left: 2px; top: 0; bottom: 0; width: 2px; background: var(--line); }
-#side footer { display: flex; gap: 2px; padding: 6px 8px; border-top: 1px solid #15181c; }
+#side footer { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 8px; border-top: 1px solid #15181c; }
 #side footer button { border: 0; border-radius: var(--r); background: none; padding: 6px 8px; color: var(--soft); font-size: 13px; white-space: nowrap; }
 #side footer button:hover { background: #2a2f37; color: var(--ink); }
 
 /* ── 가운데 */
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #alert { margin: 0; padding: 8px 16px; background: var(--seal); color: #2a1410; font-weight: 600; }
+#notice { background: var(--raise); border-bottom: 1px solid #15181c; font-size: 13px; }
+#notice p { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding: 6px 16px; }
+#notice button { flex-shrink: 0; border: 0; background: none; padding: 0; color: var(--blue); }
 #inbox, #work { flex: 1; min-height: 0; }
 body.inbox #work, body:not(.inbox) #inbox { display: none; }
 #inbox { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); }
@@ -82,16 +85,17 @@ body.inbox #work, body:not(.inbox) #inbox { display: none; }
 #asks small { display: block; margin-top: 2px; color: var(--soft); font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #ask-card { min-width: 0; min-height: 0; }
 .empty { padding: 12vh 20px 0; color: var(--soft); text-align: center; }
+.empty .bar { justify-content: center; }
 
 #work { position: relative; display: grid; grid-template: 34px minmax(0, 1fr) / minmax(0, 1fr); }
 #head { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 8px 0 12px; border-bottom: 1px solid #1c1f25; font-size: 13px; }
 #head .name { flex-shrink: 0; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; border-radius: 4px; background: none; padding: 3px 5px; margin-left: -5px; font-weight: 600; }
 #head .name:hover { background: var(--raise); }
-#head .where { flex-shrink: 0; color: var(--dim); }
+#head .where { flex: 0 3 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); }
 #head .line { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); }
-#head button[aria-expanded] { flex-shrink: 1; min-width: 0; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 1px solid var(--line); border-radius: var(--r); background: none; padding: 2px 10px; }
-#head button[aria-expanded] kbd { margin-left: 8px; }
-#head button[aria-expanded="true"] { background: var(--pick); }
+#head .more { flex: 0 1 auto; min-width: 110px; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 1px solid var(--line); border-radius: var(--r); background: none; padding: 2px 10px; }
+#head .more kbd { margin-left: 8px; }
+#head .more[aria-expanded="true"] { background: var(--pick); }
 #head .asks { border-color: var(--seal) !important; color: var(--seal); font-weight: 600; }
 #stage { min-width: 0; min-height: 0; }
 /* 터미널 위에 덮는다. 옆으로 밀면 폭이 바뀌어 Claude 가 화면을 다시 그린다 */
@@ -113,7 +117,11 @@ body.inbox #work, body:not(.inbox) #inbox { display: none; }
 .split .pane { opacity: .8; transition: opacity 140ms; }
 .split .pane.on { opacity: 1; }
 .split .pane.on .pane-name { color: var(--ink); }
-.pane-dead { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; background: color-mix(in srgb, var(--back) 88%, transparent); }
+.pane-dead { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; background: color-mix(in srgb, var(--back) 88%, transparent); }
+/* Claude 만 꺼지고 셸은 산 칸. 남은 글을 보실 수 있게 위쪽 한 줄만 덮는다 */
+.pane-dead.cut { inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 6px 14px; background: var(--raise); border-bottom: 1px solid var(--line); font-size: 13px; }
+.pane-dead.cut p { margin: 0; }
+.pane-dead.cut p:first-child { flex: 1; }
 .find { position: absolute; top: 42px; right: 18px; z-index: 3; }
 .find input { width: 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--raise); }
 .find .none { border-color: var(--seal); }
@@ -187,7 +195,7 @@ dialog .facts { margin-top: 8px; }
 .menu { position: fixed; z-index: 9; padding: 4px; border: 1px solid #4c5462; border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; }
 .menu button { display: block; width: 100%; padding: 6px 14px; border: 0; border-radius: 4px; background: none; text-align: left; }
 .menu button:hover { background: var(--pick); }
-#toast { position: fixed; left: 50%; bottom: 22px; z-index: 10; max-width: min(640px, 90vw); margin: 0; padding: 9px 16px; border: 1px solid #4c5462; border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; transform: translateX(-50%); }
+#toast { position: fixed; inset: auto auto 22px 50%; color: var(--ink); max-width: min(640px, 90vw); margin: 0; padding: 9px 16px; border: 1px solid #4c5462; border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; transform: translateX(-50%); }
 
 @media (max-width: 860px) {
   body { grid-template-columns: 200px minmax(0, 1fr); }

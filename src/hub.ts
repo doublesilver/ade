@@ -1,7 +1,7 @@
 // 터미널·세션·카드·배치를 한데 모아 화면에 보일 것을 만든다. 화면은 여기서 준 것을 그리기만 한다.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, statSync, watch } from 'node:fs';
+import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Autos, type Auto } from './auto.ts';
 import { board, type Board, type Card } from './cards.ts';
@@ -11,14 +11,16 @@ import { branchOf } from './git.ts';
 import { command, spec, typeWhenReady } from './launch.ts';
 import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
+import { closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
 import { send, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
-import { answered, log, put, type Reason } from './state.ts';
+import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
 import type { Terms } from './terms.ts';
 import { digest } from './transcript.ts';
 
-export type RowState = 'window' | 'working' | 'background' | 'idle' | 'shell' | 'starting' | 'ended' | 'lost';
+/** program: 셸에서 Claude 아닌 것이 돌고 있음 · cut: 일하던 Claude 가 꺼지고 빈 셸만 남음 · ended: 셸이 끝남 · lost: 맥이나 상주 프로세스가 꺼짐 */
+export type RowState = 'window' | 'working' | 'background' | 'idle' | 'shell' | 'program' | 'starting' | 'cut' | 'ended' | 'lost';
 export type Row = {
   term: string; tab: string; folder: string; name: string;
   /** 은석님이 직접 붙이신 이름인가 */
@@ -36,19 +38,23 @@ export type Row = {
 };
 export type View = {
   tabs: readonly Tab[]; rows: Row[]; error: string;
+  /** 은석님이 아셔야 할 탈(읽지 못한 기록, 적지 못한 기록) */
+  notice: string[];
   /** 폴더마다 지금 보고 있는 브랜치. 저장소가 아니면 없다 */
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
   autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { term: string })[];
 };
-export type Push = { ev: 'view'; view: View } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string } | { ev: 'badge'; count: number };
+export type Push = { ev: 'view'; view: View } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
-export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[] };
+export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
 export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
   /** 자동 처리가 띄울 때: 그 이름과 셸에 칠 줄 */
   auto?: { name: string; line: string };
 };
 
+/** 오르카에서 옮겨 올 수 있는 세션. name 은 목록에 보일 이름이고, own 은 은석님이 붙이신 이름이다 */
+export type Coming = Theirs & { own: string; line: string; asks: number };
 
 /** Claude 가 뜨기 전에 막아서는 창들. 셋 다 기본 선택이 「끝내기」이거나 되돌릴 수 없어, 기계가 대신 누르지 않고 알리기만 한다 */
 const GATES: [RegExp, string][] = [
@@ -64,6 +70,10 @@ const field = (raw: string, k: string) => {
 };
 const running = (i: Info) => Object.entries(i.said).filter(([id, d]) => id && field(d, 'state') === 'working').map(([, d]) => field(d, 'title')).filter(Boolean);
 const mine = (c: Card) => c.lane === '답할 것' || c.lane === '손이 필요한 것';
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+/** 명령의 앞부분만. 뒤에는 열쇠나 비밀번호가 실리기도 한다 */
+const brief = (cmd: string) => { const [first = '', ...rest] = mask(cmd).split(/\s+/); return [first.split('/').at(-1), ...rest.slice(0, 3)].join(' ').slice(0, 60); };
 
 export class Hub {
   readonly tabs = new Tabs();
@@ -73,13 +83,31 @@ export class Hub {
   /** 화면마다 지금 보고 계신 터미널 */
   readonly looking = new Map<object, { terms: string[]; front: boolean }>();
   on: (p: Push) => void = () => {};
-  view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '' };
+  view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '', notice: [] };
   board: Board = { cards: [], error: '' };
   #infos = new Map<string, Info>();
   #lives: Live[] = [];
   #since = new Map<string, { state: RowState; at: number }>();
-  /** Claude 를 띄웠거나 사라진 때. 등록부에 (다시) 적히기까지 잠깐을 「빈 셸」로 보이지 않기 위해서다 */
+  /** 이때까지는 Claude 가 뜨는 중으로 본다. 등록부에 적히기까지 잠깐을 「빈 셸」로 보이지 않기 위해서다 */
   #boot = new Map<string, number>();
+  /** Claude 가 없는 셸 앞에서 도는 프로그램 */
+  #fronts = new Map<string, { at: number; cmd: string }>();
+  /** 일하던 Claude 가 사라진 때. 계정을 바꾸느라 잠깐 꺼진 것인지 보고 나서 알린다 */
+  #gone = new Map<string, number>();
+  /** 닫는 중인 터미널과, 거기서 꺼지고 있는 Claude */
+  #closing = new Set<string>();
+  #ending = new Set<number>();
+  /** 되살리는 중인 것. 두 번 누르셔도 한 번만 한다 */
+  #reviving = new Map<string, Promise<{ note: string }>>();
+  #reopening = new Set<string>();
+  #bringing = new Set<string>();
+  /** 화면이 보내기마다 붙인 번호와 그 결과. 연결이 끊겨 다시 물어 와도 두 번 보내지 않는다 */
+  #sends = new Map<string, Promise<Sent>>();
+  /** 하던 일이 끝나기를 기다리며 Claude 안에 줄만 선 말 */
+  #queued: { term: string; pid: number; keys: string[]; at: number; text: string }[] = [];
+  /** 끝났다고 알린 일(대화 번호 → 그 일을 시키신 때) */
+  #finished = new Map<string, number>();
+  #began: Promise<void> | null = null;
   /** 여는 중이라 아직 배치에 적히지 않은 터미널 */
   #opening = new Set<string>();
   /** 다른 앱(오르카)에서 돌다가 사라진 세션. 계정을 바꾸느라 잠깐 꺼진 것인지 보고 나서 「닫은 세션」에 올린다 */
@@ -93,7 +121,8 @@ export class Hub {
 
   readonly autos = new Autos({
     open: (a, line) => this.open({ folder: a.folder, claude: true, auto: { name: a.name, line } }),
-    busy: (term) => ['working', 'background', 'window', 'starting'].includes(this.view.rows.find((r) => r.term === term)?.state ?? ''),
+    // 목록을 못 읽었으면 앞 세션이 도는지 모른다. 모르면 또 띄우지 않는다
+    busy: (term) => { const r = this.view.rows.find((x) => x.term === term); return !!this.view.error || (r ? !['idle', 'shell', 'cut', 'ended', 'lost'].includes(r.state) : this.#infos.get(term)?.exit === null); },
     tell: (title, body) => this.on({ ev: 'notify', id: `auto:${Date.now()}`, title, body, path: '/' }),
     changed: () => void this.refresh(),
   });
@@ -109,7 +138,7 @@ export class Hub {
     const t = setInterval(soon, 2000);
     const auto = setInterval(() => void this.autos.tick(), 20_000);
     this.#stop.push(() => clearInterval(t), () => clearInterval(auto), () => { if (timer) clearTimeout(timer); }, () => { this.#awake?.kill(); });
-    soon();
+    void this.first();
   }
   stop(): void { this.terms.on = () => {}; for (const f of this.#stop) f(); this.#stop = []; }
 
@@ -119,6 +148,8 @@ export class Hub {
     this.#run = this.#refresh().finally(() => { this.#run = null; if (this.#again) { this.#again = false; void this.refresh(); } });
     return this.#run;
   }
+  /** 처음 한 번 읽을 때까지. 그 전의 빈 목록을 보이면 화면이 「세션이 없다」로 안다 */
+  first(): Promise<void> { return (this.#began ??= this.refresh()); }
   /** 지금부터 새로 읽은 것 */
   async latest(): Promise<void> { if (this.#run) await this.#run; await this.refresh(); }
 
@@ -128,26 +159,34 @@ export class Hub {
   async #refresh(): Promise<void> {
     const now = Date.now();
     try {
-      const infos = await this.terms.list();
-      this.#infos = new Map(infos.map((i) => [i.id, i]));
-      const lives = await live(this.#shells());
-      for (const old of this.#lives) {
-        if (old.term) { if (!lives.some((l) => l.term === old.term)) this.#boot.set(old.term, now); continue; }
-        const card = this.board.cards.find((c) => c.sid === old.sid);
-        if (!lives.some((l) => l.pid === old.pid)) this.#left.set(old.sid, { l: old, at: now, title: card?.by === 'model' ? card.title : '' });
-      }
+      const was = new Map(this.#infos), infos = await this.terms.list();
+      // 묻는 사이에 연 터미널은 답에 없다. 끊긴 것으로 보면 「세션이 끊겼습니다」라는 거짓 알림까지 간다
+      this.#infos = new Map([...[...this.#infos].filter(([id]) => !was.has(id)), ...infos.map((i) => [i.id, i] as const)]);
+      // 닫기 전에 읽은 목록에 남아 있다고 되살리지 않도록, 목록에서 빠진 것을 보고 나서 잊는다
+      for (const t of this.#closing) if (!this.#infos.has(t)) this.#closing.delete(t);
+      const all = await live(this.#shells());
+      for (const p of this.#ending) if (!all.some((l) => l.pid === p)) this.#ending.delete(p);
+      const lives = all.filter((l) => !this.#ending.has(l.pid));
+      await this.#front(infos.filter((i) => i.exit === null && !lives.some((l) => l.term === i.id)));
+      for (const old of this.#lives) this.#vanished(old, lives, now);
       this.#lives = lives;
       const cards = await board(await Promise.all(lives.map(toSession)), now);
+      this.#unread(cards, now);
       for (const i of infos) {
+        if (this.#closing.has(i.id)) continue;
         // 배치 파일을 잃어도 돌고 있는 터미널은 반드시 목록에 있어야 한다
         if (i.exit === null && !this.tabs.terms[i.id] && !this.#opening.has(i.id)) this.tabs.add(i.id, { folder: sys.home });
-        // 셸이 멀쩡히 끝났으면(exit) 칸도 닫는다. 세션이 돌던 칸은 「닫은 것」에서 되살릴 수 있다
-        if (i.exit === 0 && this.tabs.terms[i.id]) { this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
+        // 셸이 스스로 끝났으면(exit) 칸도 닫는다. 코드는 마지막 명령의 것이라 0 이 아닐 때도 많다. 뜨자마자 실패했거나 신호로 죽은 것(음수)은 까닭을 보실 수 있게 남긴다
+        if (i.exit !== null && i.exit >= 0 && (i.exit === 0 || i.out - i.born > 5000) && this.tabs.terms[i.id]) { this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
       }
-      const rows = await Promise.all(Object.keys(this.tabs.terms).map((t) => this.#row(t, cards, now)));
+      const terms = Object.keys(this.tabs.terms).filter((t) => !this.#closing.has(t)), rows = await Promise.all(terms.map((t) => this.#row(t, cards, now)));
+      const cut = [...was.values()].filter((i) => i.exit === null && !this.#infos.has(i.id) && terms.includes(i.id)).length;
+      if (cut) this.on({ ev: 'notify', id: `lost:${now}`, title: `세션 ${cut}개가 끊겼습니다`, body: '터미널을 붙들고 있던 프로세스가 꺼졌습니다. 앱에서 되살리시면 이어집니다', path: '/' });
       await this.#adopt(now);
-      this.board = { cards: [...cards, ...rows.flatMap((r) => this.#gate(r))], error: '' };
-      this.#show(rows, '');
+      // 카드에도 목록과 같은 이름이 적혀야 어느 세션인지 아신다
+      this.board = { cards: [...cards.map((c) => ({ ...c, name: rows.find((r) => r.term === c.terminal)?.name ?? c.name })), ...rows.flatMap((r) => this.#gate(r))], error: '' };
+      const odd = lives.find((l) => l.odd)?.odd;
+      this.#show(rows, odd ? `이 앱이 모르는 상태의 세션이 있습니다(${odd}). Claude 가 새 판으로 바뀐 듯합니다` : '');
     } catch (e) {
       // 못 읽은 것을 「할 일 없음」으로 보이지 않는다. 마지막으로 읽은 것을 두고 오류를 얹는다
       this.board = { ...this.board, error: (e as Error).message };
@@ -156,23 +195,68 @@ export class Hub {
     this.#tell();
   }
 
+  /** 있던 Claude 가 안 보일 때 */
+  #vanished(old: Live, lives: Live[], now: number): void {
+    const card = this.board.cards.find((c) => c.sid === old.sid && c.pid === old.pid);
+    if (!old.term) {
+      if (!lives.some((l) => l.pid === old.pid)) this.#left.set(old.sid, { l: old, at: now, title: card?.by === 'model' ? card.title : '' });
+      return;
+    }
+    if (lives.some((l) => l.term === old.term) || this.#closing.has(old.term)) return;
+    // ccr 이 계정을 바꾸는 중이면 곧 다시 뜬다. 뒷정리만 하고 끝나는 때도 있으니, 앞에 남아 있는 동안만 기다린다
+    if (this.#fronts.get(old.term)?.cmd) this.#boot.set(old.term, now);
+    // 직접 끄신 것이 아니면 하던 일이나 물음이 그대로 묻힌다
+    if ((old.status !== 'idle' || card?.items.length) && now - (this.keyed.get(old.term) ?? 0) > 5000) this.#gone.set(old.term, now);
+  }
+  /** Claude 가 없는 셸마다 앞에서 도는 프로그램을 알아낸다. 글이 나온 지 3초가 지난 셸은 그대로일 테니 다시 묻지 않는다 */
+  async #front(shells: Info[], anew = false): Promise<void> {
+    const now = Date.now(), ask = shells.filter((i) => anew || i.out + 3000 > (this.#fronts.get(i.id)?.at ?? 0));
+    if (!ask.length) return;
+    const ps = async (...args: string[]) => (await sys.run('ps', args).catch(() => '')).split('\n').map((l) => l.trim()).filter(Boolean);
+    const front = new Map((await ps('-o', 'pid=,pgid=,tpgid=', '-p', ask.map((i) => i.pid).join(','))).map((l) => l.split(/\s+/).map(Number)).map(([pid, own, at]) => [pid, at > 0 && at !== own ? at : 0]));
+    const groups = [...new Set(front.values())].filter(Boolean), cmds = new Map<number, string>();
+    if (groups.length) for (const l of await ps('-o', 'pgid=,command=', '-g', groups.join(','))) { const [, g, cmd] = /^(\d+)\s+(.*)$/.exec(l) ?? []; if (g && !cmds.has(Number(g))) cmds.set(Number(g), cmd); }
+    for (const i of ask) { const g = front.get(i.pid); this.#fronts.set(i.id, { at: now, cmd: g ? brief(cmds.get(g) ?? '') || '프로그램' : '' }); }
+  }
+  /** 일하는 중에 보내신 말은 Claude 안에 줄만 서 있다. 읽기 전에 Claude 가 꺼지면 이어져도 그 말은 없다 */
+  #unread(cards: Card[], now: number): void {
+    this.#queued = this.#queued.filter((q) => {
+      const l = this.#liveOf(q.term), name = this.view.rows.find((r) => r.term === q.term)?.name ?? '';
+      if (l?.pid === q.pid) return !(l.status === 'idle' && l.since > q.at) && !((cards.find((c) => c.pid === q.pid)?.orderAt ?? 0) >= q.at);
+      if (this.#closing.has(q.term) || !this.tabs.terms[q.term]) return false;
+      if (q.keys.length) try { answered.set(q.keys, { how: 'unknown', why: '읽기 전에 Claude 가 꺼져 이 답이 전해지지 않았을 수 있습니다. 터미널에서 확인해 주세요', t: now }); } catch { /* 알림은 간다 */ }
+      this.on({ ev: 'notify', id: `unread:${q.term}:${q.at}`, title: name, body: `보내신 말이 전해지지 않았을 수 있습니다: 「${mask(q.text).slice(0, 60)}」`, path: `/s/${q.term}` });
+      return false;
+    });
+  }
+
   async #row(term: string, cards: Card[], now: number): Promise<Row> {
     const m = this.tabs.terms[term], info = this.#infos.get(term), l = this.#liveOf(term), card = cards.find((c) => c.terminal === term);
     if (l) await this.#follow(term, m, l, card);
     let state: RowState, line = '';
+    const cut = (at: number) => { this.#gone.delete(term); this.tabs.set(term, { cut: at }); };
     if (!info) { state = 'lost'; line = '맥이나 터미널 프로세스가 꺼져 끊겼습니다'; }
-    else if (info.exit !== null) { state = 'ended'; line = `프로그램이 끝났습니다(코드 ${info.exit})`; }
-    else if (l) {
-      this.#boot.delete(term);
+    else if (info.exit !== null) {
+      if (this.#gone.has(term)) cut(now);
+      state = 'ended';
+      line = info.exit < 0 ? `${m.cut ? '일하던 중에 ' : ''}셸이 꺼졌습니다(신호 ${-info.exit})` : `셸이 뜨자마자 끝났습니다(코드 ${info.exit})`;
+    } else if (l) {
+      this.#boot.delete(term); this.#gone.delete(term);
+      if (m.cut) cut(0);
       state = ({ waiting: 'window', busy: 'working', shell: 'background', idle: 'idle' } as const)[l.status];
       line = state === 'window' ? field(info.said[''] ?? '', 'msg') || card?.title || '고르는 창이 떠 있습니다'
         : card?.stuck ? card.stuck.split('\n')[0]
           : state === 'background' ? running(info).join(', ') || '뒤에서 도는 것이 있습니다'
             : (state === 'idle' ? card?.done : card?.now) ?? '';
     } else {
-      const seen = await this.terms.text(term, 40).catch(() => ''), gate = GATES.find(([re]) => re.test(seen));
-      state = gate ? 'window' : now - (this.#boot.get(term) ?? 0) < 20_000 ? 'starting' : 'shell';
-      line = gate?.[1] ?? (state === 'starting' ? 'Claude 를 띄우는 중입니다' : '');
+      // 창의 글은 그 프로그램이 끝난 뒤에도 화면에 남는다. 앞에서 도는 것이 있을 때만 창으로 본다
+      const front = this.#fronts.get(term)?.cmd ?? '', seen = front ? await this.terms.text(term, 40).catch(() => '') : '', gate = GATES.find(([re]) => re.test(seen));
+      const gone = this.#gone.get(term) ?? 0, touched = this.keyed.get(term) ?? 0, boot = this.#boot.get(term) ?? 0;
+      if (gone && touched > gone) this.#gone.delete(term);
+      else if (gone && now - gone > (front ? 20_000 : 3000)) cut(gone);
+      if (m.cut && touched > m.cut) cut(0);
+      state = gate ? 'window' : m.cut ? 'cut' : boot > now || (front && boot > now - 20_000) ? 'starting' : front ? 'program' : 'shell';
+      line = gate?.[1] ?? { cut: '일하던 Claude 가 꺼졌습니다. 되살리시면 하던 대화가 이어집니다', starting: 'Claude 를 띄우는 중입니다', program: front, window: '', shell: '' }[state as 'cut'];
     }
     const items = card && mine(card) ? card.items : [];
     if (items.length) line = items[0].ask;
@@ -190,6 +274,8 @@ export class Hub {
     for (const [sid, { l, at, title }] of this.#left) {
       if (now - at < sys.leftFor) continue;
       this.#left.delete(sid);
+      // 여기 목록에 이미 있는 대화다(상주 프로세스가 꺼지면 잠깐 다른 앱의 것처럼 보인다)
+      if ([...Object.values(this.tabs.terms), ...this.tabs.closed].some((m) => m.sid === sid)) continue;
       const path = await transcriptOf(sid), first = await this.#first(sid);
       // 말을 나눈 적 없는 세션은 이을 것이 없다
       if (!path || !(await digest(path)).human) continue;
@@ -211,12 +297,12 @@ export class Hub {
     if (!m.title && card?.by === 'model') this.tabs.set(term, { title: card.title });
   }
 
-  /** Claude 가 뜨기 전의 창은 대화 기록이 없어 카드가 저절로 생기지 않는다 */
+  /** Claude 가 뜨기 전의 창과 일하다 꺼진 Claude 는 등록부에 없어 카드가 저절로 생기지 않는다 */
   #gate(r: Row): Card[] {
-    if (r.state !== 'window' || this.#liveOf(r.term)) return [];
+    if (this.#liveOf(r.term) || !(r.state === 'window' || r.state === 'cut' || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
     return [{
       id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], done: '', running: '', now: '', working: false,
-      plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', key: '', put: null, sent: null,
+      plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, key: '', put: null, sent: null,
     }];
   }
 
@@ -224,7 +310,7 @@ export class Hub {
 
   #show(rows: Row[], error: string): void {
     this.view = {
-      tabs: this.tabs.tabs, rows, error,
+      tabs: this.tabs.tabs, rows, error, notice: [...trouble.values()],
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
       autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran }) => ({ id, name, on, every, at, bad, why, term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
@@ -235,7 +321,7 @@ export class Hub {
     this.#keepAwake(rows.some((r) => r.state === 'working' || r.state === 'background'));
   }
 
-  /** 새 물음만 알린다. 켜자마자 묵은 것을 쏟아 내지 않고, 보고 계신 세션은 알리지 않는다 */
+  /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 켜자마자 묵은 것을 쏟아 내지 않고, 보고 계신 세션은 알리지 않는다 */
   #tell(): void {
     const open = this.board.cards.filter(mine), ids = (c: Card) => (c.items.length ? c.items.map((i) => `${c.sid}|${i.id}`) : [`${c.id}|${c.title}`]);
     if (open.length !== this.#sent.badge) { this.#sent.badge = open.length; this.on({ ev: 'badge', count: open.length }); }
@@ -247,6 +333,12 @@ export class Hub {
       const row = this.view.rows.find((r) => r.term === c.terminal);
       this.on({ ev: 'notify', id: `${c.id}:${c.at}`, title: row?.name ?? c.title, body: c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`))?.ask ?? (c.stuck.split('\n')[0] || c.title), path: `/s/${c.terminal}` });
     }
+    for (const c of this.board.cards) {
+      const long = c.lane === '끝남' && !c.put && c.orderAt && c.at - c.orderAt > 60_000 && this.#finished.get(c.sid) !== c.orderAt;
+      if (!long) continue;
+      this.#finished.set(c.sid, c.orderAt);
+      if (this.#told && c.terminal && !this.#watched(c.terminal)) this.on({ ev: 'notify', id: `done:${c.sid}`, title: `끝남: ${c.name}`, body: c.done || c.report.split('\n').find((x) => x.trim())?.slice(0, 160) || '', path: `/s/${c.terminal}`, silent: true });
+    }
     this.#told = told;
   }
 
@@ -256,60 +348,156 @@ export class Hub {
     if (!on) { this.#awake?.kill(); this.#awake = null; return; }
     const p = this.#awake = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' });
     p.on('error', () => {}).on('exit', () => { if (this.#awake === p) this.#awake = null; });
+    p.unref(); // 이것이 남아 서버가 못 내려가면 안 된다. -w 라 서버가 꺼지면 따라 꺼진다
   }
 
   // ── 은석님이 시키신 일
 
   /** 새 터미널. claude 면 셸이 뜬 뒤 ccr 를 친다. sid 를 주면 그 대화를 잇는다 */
-  async open(o: Open): Promise<string> {
-    const id = `term_${randomUUID()}`;
-    await this.#start(id, this.tabs.tabOf(o.near ?? '')?.id ?? randomUUID(), o, () => this.tabs.add(id, { folder: untilde(o.folder), auto: o.auto?.name }, o.near, o.dir));
-    return id;
+  open = async (o: Open): Promise<string> => (await this.#open(o)).term;
+  async #open(o: Open, meta: Partial<Meta> = {}): Promise<{ term: string; note: string }> {
+    const term = `term_${randomUUID()}`;
+    const note = await this.#start(term, this.tabs.tabOf(o.near ?? '')?.id ?? randomUUID(), o, () => this.tabs.add(term, { folder: untilde(o.folder), auto: o.auto?.name, ...meta }, o.near, o.dir));
+    return { term, note };
   }
-  async #start(id: string, tab: string, o: Open, then: () => void): Promise<void> {
-    const cwd = untilde(o.folder.trim() || '~');
-    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`없는 폴더입니다: ${o.folder}`);
+  /** 하던 대화를 잇는 것이면 치워진 작업 폴더를 빈 채로 다시 만든다. Claude 는 그 자리에서만 그 대화를 찾는다. 만들었으면 그렇다는 말을 돌려준다 */
+  #folder(folder: string, sid = ''): { cwd: string; note: string } {
+    const cwd = untilde(folder.trim() || '~');
+    if (existsSync(cwd) && statSync(cwd).isDirectory()) return { cwd, note: '' };
+    if (sid) try { mkdirSync(cwd, { recursive: true }); return { cwd, note: `치워진 작업 폴더라 빈 폴더를 만들어 이었습니다: ${tilde(cwd)}` }; } catch { /* 아래에서 알린다 */ }
+    throw new Error(`없는 폴더입니다: ${folder}`);
+  }
+  async #start(id: string, tab: string, o: Open, then: () => void): Promise<string> {
     if (o.sid) await this.#notTwice(o.sid);
+    const { cwd, note } = this.#folder(o.folder, o.sid);
     this.#opening.add(id);
-    try { await this.terms.open(spec(id, tab, cwd, o.size ?? { cols: 120, rows: 40 })); then(); } finally { this.#opening.delete(id); }
-    if (o.claude) { this.#boot.set(id, Date.now() + 10_000); void typeWhenReady(this.terms, id, o.auto?.line ?? command(o.sid)).catch(() => {}); }
+    // 여는 사이에 #infos 가 새것으로 바뀔 수 있으니, 받은 뒤에 적는다
+    try { const info = await this.terms.open(spec(id, tab, cwd, o.size ?? { cols: 120, rows: 40 })); this.#infos.set(id, info); then(); } finally { this.#opening.delete(id); }
+    if (o.claude) { this.#boot.set(id, Date.now() + 20_000); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l)).catch(() => {}); }
     void this.refresh();
+    return note;
+  }
+  /** 셸에 칠 한 줄 */
+  async #line(o: Pick<Open, 'sid' | 'auto'>): Promise<string> {
+    const path = o.sid ? await transcriptOf(o.sid) : null;
+    return o.auto?.line ?? command(o.sid, path ? (await digest(path)).effort : '');
   }
   /** 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
   async #notTwice(sid: string): Promise<void> {
-    const l = (await live(this.#shells())).find((x) => x.sid === sid);
-    if (l) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
-  }
-  /** 닫는다. Claude 가 떠 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다 */
-  async close(term: string, sure: boolean): Promise<CloseAsk | null> {
-    await this.latest();
-    const l = this.#liveOf(term), info = this.#infos.get(term);
-    if (l && !sure) {
-      const card = this.board.cards.find((c) => c.terminal === term), row = this.view.rows.find((r) => r.term === term);
-      return { name: row?.name ?? '', line: card?.done || card?.report.split('\n').find((x) => x.trim()) || '', working: l.status === 'busy', running: info ? running(info) : [], asks: card?.items.map((i) => i.ask) ?? [] };
+    for (const end = Date.now() + 8000; ; await sleep(200)) {
+      const l = (await live(this.#shells())).find((x) => x.sid === sid);
+      if (!l) return;
+      if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
+      if (Date.now() > end) throw new Error('방금 닫으신 대화가 아직 꺼지는 중입니다. 잠시 뒤 다시 눌러 주세요');
     }
-    this.tabs.close(term);
-    if (info) await this.terms.drop(term);
+  }
+  /** 닫는다. 도는 것이 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다. calm 은 여럿을 한꺼번에 정리하실 때다: 그사이 일을 시작했거나 끝났는지 모르면 닫지 않고 돌려준다 */
+  async close(term: string, sure: boolean, calm = false): Promise<CloseAsk | null> {
+    await this.latest();
+    const l = this.#liveOf(term), info = this.#infos.get(term), card = this.board.cards.find((c) => c.terminal === term), row = this.view.rows.find((r) => r.term === term);
+    if (!l && info?.exit === null) await this.#front([info], true);
+    const front = l ? '' : this.#fronts.get(term)?.cmd ?? '', blind = this.view.error;
+    if (!sure && (blind || (calm && l ? l.status !== 'idle' || card?.lane !== '끝남' : l || (info?.exit === null && front)))) return {
+      name: row?.name ?? '', line: card?.done || card?.report.split('\n').find((x) => x.trim()) || '', working: l?.status === 'busy',
+      running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], blind,
+    };
+    this.#closing.add(term);
+    if (l) this.#ending.add(l.pid);
+    try {
+      if (info) await this.terms.drop(term);
+      this.tabs.close(term);
+    } catch (e) { this.#closing.delete(term); if (l) this.#ending.delete(l.pid); throw e; }
     void this.refresh();
     return null;
   }
   /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것 */
-  async reopen(term = ''): Promise<string | null> {
-    const c: Closed | undefined = this.tabs.closed.find((x) => (term ? x.term === term : !x.term.startsWith('other_')));
+  async reopen(term = ''): Promise<{ term: string; note: string } | null> {
+    const c: Closed | undefined = this.tabs.closed.find((x) => !this.#reopening.has(x.term) && (term ? x.term === term : !x.term.startsWith('other_')));
     if (!c) return null;
-    const id = await this.open({ folder: c.folder, claude: true, sid: c.sid });
-    this.tabs.set(id, { name: c.name, title: c.title, sid: c.sid });
-    this.tabs.take(c.term);
-    return id;
+    this.#reopening.add(c.term);
+    try {
+      const r = await this.#open({ folder: c.folder, claude: true, sid: c.sid }, { name: c.name, title: c.title, sid: c.sid });
+      this.tabs.take(c.term);
+      return r;
+    } finally { this.#reopening.delete(c.term); }
   }
-  /** 맥이 꺼졌다 켜진 뒤 같은 자리에 되살린다. 셸이었으면 빈 셸을 다시 연다 */
-  async revive(term: string): Promise<void> {
+  /** 옮겨 온 칸들: 오르카의 칸 번호 → 우리 터미널 */
+  #moved = () => new Map(Object.entries(this.tabs.terms).flatMap(([id, m]) => (m.orca ? [[m.orca, id] as const] : [])));
+  /** 오르카에서 옮겨 올 수 있는 것 */
+  async theirs(): Promise<Coming[]> {
+    await this.latest();
+    const moved = this.#moved();
+    return Promise.all((await theirs(this.#lives)).filter((t) => t.pid || !moved.has(t.key)).map(async (t) => {
+      const c = t.pid ? this.board.cards.find((x) => x.pid === t.pid) : undefined, title = c?.by === 'model' ? c.title : '';
+      return { ...t, own: t.name, title, name: t.name || title || await this.#first(t.sid) || t.title || '새 세션', folder: tilde(t.folder), line: c?.items[0]?.ask ?? c?.done ?? '', asks: c?.items.length ?? 0 };
+    }));
+  }
+  /** 오르카의 세션 하나를 옮겨 온다. 저쪽이 꺼진 것을 보고 나서 여기서 잇고, 여기서 뜬 것을 보고 나서 저쪽 칸을 닫는다. up 이 false 면 아직 뜨지 않았다 */
+  async bring(key: string, sid: string): Promise<{ term: string; note: string; up: boolean }> {
+    if (this.#bringing.has(key)) throw new Error('이미 옮기는 중입니다');
+    this.#bringing.add(key);
+    try { return await this.#bring(key, sid); } finally { this.#bringing.delete(key); }
+  }
+  async #bring(key: string, sid: string): Promise<{ term: string; note: string; up: boolean }> {
+    const t = (await this.theirs()).find((x) => x.key === key && x.sid === sid);
+    if (!t) throw new Error('그사이 바뀐 세션입니다. 목록을 다시 열어 주세요');
+    if (t.pid) {
+      if (t.status === 'busy' || t.status === 'waiting') throw new Error(t.status === 'busy' ? '일하는 중이라 옮기지 않았습니다' : '고르는 창이 떠 있어 옮기지 않았습니다');
+      const why = await unsaid(t.term), now = (await live(this.#shells())).find((l) => l.pid === t.pid);
+      if (why) throw new Error(why);
+      // 화면을 읽는 사이에 새 말을 하셨을 수 있다
+      if (now?.sid !== sid || now.status !== t.status) throw new Error('그사이 움직인 세션이라 옮기지 않았습니다');
+      this.#ending.add(t.pid);
+      try { process.kill(t.pid, 'SIGTERM'); } catch { /* 이미 꺼졌다 */ }
+    }
+    const term = t.term && !this.tabs.terms[t.term] ? t.term : `term_${randomUUID()}`, meta = { folder: untilde(t.folder), name: t.own, title: t.title, sid };
+    let note = '';
+    try {
+      note = await this.#start(term, randomUUID(), { folder: t.folder, claude: true, sid }, () => {
+        this.tabs.add(term, { ...meta, orca: key });
+        const layout = layoutOf(key, this.#moved());
+        if (layout) this.tabs.gather(layout);
+      });
+    } catch (e) {
+      const why = (e as Error).message, now = Date.now();
+      if (!t.pid) throw e;
+      if (sys.alive(t.pid)) { this.#ending.delete(t.pid); throw new Error('오르카의 세션이 제때 꺼지지 않아 옮기지 못했습니다'); }
+      this.tabs.remember({ ...meta, term: `other_${sid}`, born: now, seen: now, at: now });
+      void this.refresh();
+      throw new Error(`오르카에서는 껐는데 여기서 띄우지 못했습니다(${why}). 「닫은 세션」에서 되살리실 수 있습니다`);
+    }
+    log('오르카에서 옮겨 옴', sid);
+    // 계정을 묻는 창처럼 답하실 것이 떠도 여기로 온 것이다
+    for (const end = Date.now() + sys.upFor; !this.#liveOf(term) && this.view.rows.find((r) => r.term === term)?.state !== 'window'; await sleep(200))
+      if (Date.now() > end) return { term, up: false, note: '여기서 뜨지 않았습니다. 오르카의 칸은 그대로 두었습니다' };
+    if (t.term && !(await closeThere(t.term))) note ||= '옮겼지만 오르카의 칸을 닫지 못했습니다. 그 칸을 닫아 주세요';
+    return { term, note, up: true };
+  }
+  /** 끊긴 자리에 되살린다. 셸이었으면 빈 셸을 다시 열고, 셸은 살아 있고 Claude 만 꺼졌으면 그 셸에 이어 띄운다 */
+  revive(term: string): Promise<{ note: string }> {
+    const now = this.#reviving.get(term) ?? this.#revive(term).finally(() => this.#reviving.delete(term));
+    this.#reviving.set(term, now);
+    return now;
+  }
+  async #revive(term: string): Promise<{ note: string }> {
     await this.latest();
     const m = this.tabs.terms[term], info = this.#infos.get(term);
-    if (!m || info?.exit === null) return;
-    if (m.sid) await this.#notTwice(m.sid);
-    if (info) await this.terms.drop(term);
-    await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.folder, claude: !!m.sid, sid: m.sid }, () => {});
+    if (!m || this.#liveOf(term)) return { note: '' };
+    if (info?.exit !== null) {
+      if (m.sid) await this.#notTwice(m.sid);
+      if (info) await this.terms.drop(term);
+      return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.folder, claude: !!m.sid, sid: m.sid }, () => {}) };
+    }
+    if (!m.sid || (this.#boot.get(term) ?? 0) > Date.now()) return { note: '' };
+    await this.#front([info], true);
+    if (this.#fronts.get(term)?.cmd) throw new Error(`이 셸에서 「${this.#fronts.get(term)!.cmd}」 이 돌고 있어 이어서 띄우지 않았습니다`);
+    await this.#notTwice(m.sid);
+    const { cwd, note } = this.#folder(m.folder, m.sid);
+    this.#boot.set(term, Date.now() + 20_000);
+    // 쓰다 만 명령이 있으면 지우고 친다
+    await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid })}\r`);
+    void this.refresh();
+    return { note };
   }
   name(term: string, name: string): void { this.tabs.set(term, { name: name.trim().slice(0, 60) }); void this.refresh(); }
   resize(tab: string, path: number[], at: number): void { this.tabs.resize(tab, path, at); void this.refresh(); }
@@ -323,18 +511,35 @@ export class Hub {
     log(why ? `치움:${why}` : '되돌림', c.sid);
     await this.latest();
   }
-  /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다 */
-  async answer(o: { term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
+  /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다. n 은 화면이 이 보내기에 붙인 번호다 */
+  answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
+    const n = o.n ?? '', going = this.#sends.get(n), before = n ? answered.get(`n|${n}`) : null;
+    if (going) return going;
+    if (before) return Promise.resolve({ how: before.how, why: before.why });
+    // 여기까지 온 뒤의 뜻밖의 오류는 글이 들어간 뒤일 수도 있다
+    const r = this.#answer(o).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
+    if (n) this.#sends.set(n, r);
+    if (this.#sends.size > 200) this.#sends.delete(this.#sends.keys().next().value!);
+    return r;
+  }
+  async #answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
     await this.latest();
     const no = (why: string): Sent => ({ how: 'refused', why }), l = this.#liveOf(o.term), card = this.board.cards.find((c) => c.terminal === o.term);
     if (l?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 보내 주세요');
-    if (!o.ids.every((i) => card?.items.some((x) => x.id === i))) return no('그사이 물음이 바뀌었거나 이미 답하신 것입니다. 카드를 다시 보고 보내 주세요');
-    const keys = o.ids.map((i) => `${o.sid}|${i}`);
-    // 보내는 사이에 같은 답이 또 들어오거나 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
-    if (keys.length) answered.set(keys, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: Date.now() });
-    const r = await send(o.term, o.text, { live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf })
-      .catch((e: Error): Sent => no(e.message));
-    if (keys.length) { if (r.how === 'refused') answered.drop((k) => keys.includes(k)); else answered.set(keys, { how: r.how, why: r.why, t: Date.now() }); }
+    const keys = o.ids.map((i) => `${o.sid}|${i}`), marks = [...keys, ...(o.n ? [`n|${o.n}`] : [])];
+    // 두 화면에서 거의 동시에 답하시면 둘 다 여기까지 온다. 이 줄부터 표시를 적을 때까지 기다리는 것이 없어야 한 번만 나간다
+    if (!o.ids.every((i) => card?.items.some((x) => x.id === i)) || keys.some((k) => answered.get(k))) return no('그사이 물음이 바뀌었거나 이미 답하신 것입니다. 카드를 다시 보고 보내 주세요');
+    try {
+      // 보내는 사이에 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
+      if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: Date.now() });
+    } catch (e) { return no(`디스크에 적지 못해 보내지 않았습니다. 남은 공간을 봐 주세요 (${(e as Error).message})`); }
+    const at = Date.now();
+    const r = await send(o.term, o.sid, o.text, {
+      live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(o.term) ?? 0,
+    });
+    // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
+    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t: Date.now() }); } catch { /* 위에 적은 까닭 */ }
+    if (r.queued) this.#queued.push({ term: o.term, pid: l.pid, keys, at, text: o.text });
     log(`답:${r.how}`, o.sid);
     // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다
     await this.latest();
@@ -344,8 +549,8 @@ export class Hub {
   /** 대역 명령과 우편이 빌려 쓰는 것 */
   readonly desk: Desk = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
-      const i = this.#infos.get(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: this.#liveOf(r.term)?.sid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
+      const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
     }),
     text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
@@ -353,6 +558,7 @@ export class Hub {
       const l = (await live(this.#shells())).find((x) => x.term === id);
       if (!l) return 'Claude 가 떠 있지 않습니다';
       if (l.status === 'waiting') return '은석님의 답을 기다리는 창이 떠 있습니다';
+      if (l.odd) return `이 앱이 모르는 상태(${l.odd})입니다`;
       return Date.now() - (this.keyed.get(id) ?? 0) < 3000 ? '은석님이 글을 쓰고 계십니다' : '';
     },
   };

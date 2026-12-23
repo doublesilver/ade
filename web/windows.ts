@@ -1,0 +1,193 @@
+// 덮어 뜨는 창들: 닫기 전에 묻기, 이름 바꾸기, 찾아가기, 정리, 자동 처리.
+import type { CloseAsk, Coming, Row } from '../src/hub.ts';
+import { mine } from './card.ts';
+import { ago, before, el, post } from './dom.ts';
+import { ask, cardOf, MARK, nav, note, rowOf, S } from './model.ts';
+
+export function dialog(title: string, ...kids: (Node | null)[]): HTMLDialogElement {
+  const d = el('dialog', {}, el('h2', {}, title), ...kids);
+  d.addEventListener('close', () => { d.remove(); nav.back(); });
+  // 창 안쪽 여백도 dialog 자신이라, 누르신 자리로 가른다
+  d.addEventListener('mousedown', (e) => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close(); });
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+export function menu(at: MouseEvent, items: [string, () => void][]): void {
+  document.querySelector('.menu')?.remove();
+  const m = el('div', { class: 'menu', role: 'menu' }, ...items.map(([t, f]) => el('button', { type: 'button', role: 'menuitem', onclick: () => { m.remove(); f(); } }, t)));
+  document.body.append(m);
+  m.style.left = `${Math.min(at.clientX, innerWidth - m.offsetWidth - 8)}px`;
+  m.style.top = `${Math.min(at.clientY + 6, innerHeight - m.offsetHeight - 8)}px`;
+  setTimeout(() => addEventListener('mousedown', (e) => { if (!m.contains(e.target as Node)) m.remove(); }, { once: true, capture: true }));
+}
+
+const asking = new Set<string>();
+export async function close(term: string, sure = false): Promise<void> {
+  if (!term || asking.has(term)) return;
+  asking.add(term);
+  const a = (await ask<{ ask: CloseAsk | null }>('close', { term, sure }))?.ask;
+  if (!a) return void asking.delete(term);
+  const busy = a.working || a.running.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid;
+  const yes = el('button', { type: 'button', class: busy ? '' : 'go', onclick: () => { asking.delete(term); d.close(); void close(term, true); } }, '세션 닫기'), no = el('button', { type: 'button', class: busy ? 'go' : '', onclick: () => d.close() }, '그대로 두기');
+  const d = dialog(`「${a.name}」 세션을 닫을까요?`,
+    a.line ? el('p', {}, `마지막 보고: ${a.line}`) : null,
+    el('ul', { class: 'facts' }, a.blind ? el('li', { class: 'warn' }, '세션 목록을 읽지 못해 지금 일하는 중인지 모릅니다.') : null,
+      a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
+      a.running.length ? el('li', { class: 'warn' }, `도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
+      ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), !busy && !a.asks.length ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
+    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, talk ? '대화는 남아 ⇧⌘T 로 되살릴 수 있습니다.' : '셸에서 하던 것은 되살릴 수 없습니다.')));
+  d.addEventListener('close', () => asking.delete(term));
+  (busy ? no : yes).focus();
+}
+
+export function rename(term: string): void {
+  const r = rowOf(term);
+  if (!r) return;
+  const input = el('input', { type: 'text', value: r.named ? r.name : '', placeholder: r.name, maxlength: '60', 'aria-label': '세션 이름' });
+  const d = dialog('세션 이름', input, el('p', { class: 'src' }, '비워 두고 Enter 를 누르시면 자동으로 지은 이름을 씁니다.'));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { void ask('name', { term, name: input.value }); d.close(); } });
+  input.select();
+}
+
+export async function reopen(term?: string): Promise<void> {
+  const r = await ask<{ term: string | null; note?: string }>('reopen', { term });
+  if (!r) return;
+  if (r.note) note(r.note);
+  if (r.term) nav.come(r.term); else note('되살릴 세션이 없습니다.');
+}
+export async function revive(term: string): Promise<void> { const r = await ask<{ note: string }>('revive', { term }); if (r?.note) note(r.note); }
+/** 모두 되살리는 중인가. 두 번 누르시면 같은 일을 겹쳐 한다 */
+export let reviving = false;
+export async function reviveAll(rows: Row[]): Promise<void> {
+  if (reviving) return;
+  reviving = true;
+  const bad: string[] = [];
+  for (const [n, r] of rows.entries()) {
+    note(`되살리는 중입니다 ${n + 1}/${rows.length}: ${r.name}`);
+    const x = await post<{ note: string }>('revive', { term: r.term });
+    if (x.error || x.note) bad.push(`「${r.name}」 ${x.error ?? x.note}`);
+    // 한꺼번에 띄우면 맥이 밀려 셸이 뜨기 전에 명령을 치게 된다
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
+  reviving = false;
+  note([`${rows.length}개를 되살렸습니다.`, ...bad].join(' '));
+}
+
+// ── 찾아가기: 열린 세션, 닫은 세션, 폴더를 한 칸에서
+type Choice = { text: string; sub: string; key: string; act(): void };
+const ASK = { all: ['찾아가기', '세션이나 폴더 찾기'], shell: ['새 터미널', '어느 폴더에서 새 터미널을 여실지'], claude: ['새 Claude 세션', '어느 폴더에서 Claude 를 띄우실지'], closed: ['닫은 세션', '되살릴 세션'] };
+export async function palette(only: keyof typeof ASK): Promise<void> {
+  const run = only === 'claude' ? 'claude' : 'shell', input = el('input', { type: 'text', placeholder: ASK[only][1], 'aria-label': '찾기' }), list = el('div', { class: 'choices', role: 'listbox' });
+  const d = dialog(ASK[only][0], input, list), now = nav.folder();
+  d.classList.add('palette');
+  const sessions: Choice[] = only !== 'all' ? [] : S.view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}`, act: () => nav.term(r.term) }));
+  const closed: Choice[] = only !== 'all' && only !== 'closed' ? [] : S.view.closed.map((c) => ({ text: c.name, sub: `${before(c.at)}에 ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void reopen(c.term) }));
+  const move: Choice[] = only !== 'all' ? [] : [{ text: '오르카에서 옮겨 오기', sub: '오르카에 두신 세션을 골라 여기서 잇습니다', key: '오르카에서 옮겨 오기 orca', act: () => nav.theirs() }];
+  const place = (f: string): Choice => ({ text: f.split('/').at(-1) || f, sub: `${only === 'all' ? '새 터미널 · ' : ''}${f}${f === now ? ' · 지금 폴더' : ''}`, key: `${f} 폴더`, act: () => nav.open(run, f) });
+  let folders: Choice[] = only === 'closed' ? [] : [place(now)], at = 0, shown: Choice[] = [];
+  const draw = () => {
+    const words = input.value.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
+    shown = [...sessions, ...closed.slice(0, words.length || only === 'closed' ? 200 : 5), ...(words.length ? move : []), ...folders].filter((c) => words.every((w) => c.key.toLowerCase().normalize('NFC').includes(w))).slice(0, 60);
+    at = Math.min(at, Math.max(0, shown.length - 1));
+    list.replaceChildren(...shown.map((c, n) => el('button', { type: 'button', role: 'option', 'aria-selected': String(n === at), onclick: () => { d.close(); c.act(); } }, el('b', {}, c.text), el('small', {}, c.sub))), ...(shown.length ? [] : [el('p', { class: 'empty' }, '맞는 것이 없습니다.')]));
+    list.children[at]?.scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('input', () => { at = 0; draw(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const by = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (by) { e.preventDefault(); at = Math.max(0, Math.min(shown.length - 1, at + by)); draw(); }
+    if (e.key === 'Enter' && shown[at]) { e.preventDefault(); const c = shown[at]; d.close(); c.act(); }
+  });
+  draw();
+  input.focus();
+  if (only === 'closed') return;
+  const r = await fetch('/api/folders').then((x) => x.json() as Promise<{ folders: string[] }>).catch(() => ({ folders: [] as string[] }));
+  folders = [...new Set([now, ...r.folders])].map(place);
+  draw();
+}
+
+/** 끝난 세션을 몰아서 닫는다. 닫아도 되는지 판단하실 근거를 줄마다 보인다 */
+export function sweep(): void {
+  const rows = S.view.rows.map((r) => ({ r, c: cardOf(r.term), box: el('input', { type: 'checkbox', 'aria-label': r.name }) }));
+  type Line = (typeof rows)[number];
+  // 요약하지 못했거나 읽는 중이면 물음이 있는지 모른다. 끊긴 세션도 하던 일이 있었는지 모른다
+  const safe = ({ r, c }: Line) => !(c && mine(c)) && (r.state === 'shell' || r.state === 'ended' || (r.state === 'idle' && c?.lane === '끝남'));
+  const word = ({ r, c }: Line) => (r.asks ? `물음 ${r.asks}` : c?.by === 'failed' ? '요약 못 함' : c?.by === 'pending' ? '읽는 중' : MARK[r.state][1]);
+  const go = el('button', { type: 'button', class: 'go', disabled: true, onclick: async () => {
+    const picked = rows.filter((x) => x.box.checked), left: string[] = [];
+    d.close();
+    for (const x of picked) {
+      const now = rowOf(x.r.term);
+      if (!now) continue;
+      // 창을 여신 뒤에 일을 시작했거나 새로 물은 세션은 닫지 않는다. 마지막 판단은 서버가 한다
+      const same = now.state === x.r.state && now.asks === x.r.asks;
+      const r = safe(x) || !same ? await post<{ ask: CloseAsk | null }>('close', { term: x.r.term, calm: true }) : await post<{ ask: CloseAsk | null }>('close', { term: x.r.term, sure: true });
+      if (r.error || r.ask) left.push(`「${x.r.name}」${r.error ? ` ${r.error}` : ''}`);
+    }
+    note(`${picked.length - left.length}개를 닫았습니다.${left.length ? ` 그사이 달라져 남겨 둔 것: ${left.join(', ')}` : ''}`);
+  } }, '고른 것 닫기');
+  const count = () => { const n = rows.filter((x) => x.box.checked).length; go.disabled = !n; go.textContent = n ? `${n}개 닫기` : '고른 것 닫기'; };
+  const d = dialog('세션 정리', el('div', { class: 'sweep' }, ...rows.map((x) => el('label', {}, x.box, el('b', {}, x.r.name), el('span', { class: safe(x) ? '' : 'warn' }, word(x)), el('small', {}, x.c?.done || x.r.line), el('time', {}, before(x.r.since))))),
+    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => { for (const x of rows) x.box.checked = safe(x); count(); } }, '물음도 도는 일도 없는 것 고르기'), el('span', {}, '닫은 대화는 30일 동안 되살릴 수 있습니다.')));
+  d.classList.add('wide');
+  d.addEventListener('change', count);
+}
+
+/** 오르카에서 옮겨 오는 중이면 어디까지 왔는지 */
+export let moving = '';
+/** 오르카에 두신 세션을 골라 옮겨 온다. 일하는 중이거나 창이 떠 있는 것은 끊기므로 고를 수 없다 */
+export async function theirs(changed: () => void): Promise<void> {
+  if (moving) return note('이미 옮기는 중입니다.');
+  const STATE: Record<Coming['status'], string> = { idle: '쉬는 중', shell: '뒤에서 도는 것이 끊김', busy: '일하는 중', waiting: '고르는 창이 떠 있음', off: '꺼져 있음' };
+  let rows: { t: Coming; box: HTMLInputElement }[] = [];
+  const list = el('div', { class: 'sweep' }, el('p', { class: 'empty' }, '오르카를 살피는 중입니다…')), picked = () => rows.filter((x) => x.box.checked);
+  const count = () => { const n = picked().length; go.disabled = !n; go.textContent = n ? `${n}개 옮겨 오기` : '고른 것 옮겨 오기'; };
+  const choose = (on: (t: Coming) => boolean) => { for (const x of rows) x.box.checked = !x.box.disabled && on(x.t); count(); };
+  const go = el('button', { type: 'button', class: 'go', disabled: true, onclick: () => { const all = picked().map((x) => x.t); d.close(); void bringAll(all, changed); } }, '고른 것 옮겨 오기');
+  const d = dialog('오르카에서 옮겨 오기',
+    el('p', {}, '고르신 세션을 오르카에서 끄고 여기서 이어 띄웁니다. 대화와 이름, 나눠 두신 칸은 그대로이고, 오르카의 그 칸은 닫힙니다.'), list,
+    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => choose((t) => t.status === 'idle') }, '쉬는 것 모두 고르기'), el('button', { type: 'button', onclick: () => choose(() => false) }, '모두 풀기')));
+  d.classList.add('wide');
+  d.addEventListener('change', count);
+  const r = await fetch('/api/theirs').then((x) => x.json() as Promise<{ theirs?: Coming[]; error?: string }>).catch(() => ({ theirs: undefined, error: '서버와 이어지지 않습니다' }));
+  rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: t.status === 'busy' || t.status === 'waiting', checked: t.status === 'idle' }) }));
+  list.replaceChildren(...(rows.length ? rows.map(({ t, box }) => el('label', { class: box.disabled ? 'off' : '' }, box, el('b', {}, t.name), el('span', { class: t.status === 'shell' ? 'warn' : '' }, t.asks ? `물음 ${t.asks}` : STATE[t.status]), el('small', {}, t.line || t.folder), el('time', {}, before(t.since))))
+    : [el('p', { class: 'empty' }, r.error ?? '오르카에 옮겨 올 세션이 없습니다.')]));
+  count();
+}
+async function bringAll(all: Coming[], changed: () => void): Promise<void> {
+  const bad: string[] = [];
+  let done = 0, stop = '';
+  for (const [n, t] of all.entries()) {
+    moving = `옮겨 오는 중 ${n + 1}/${all.length}`;
+    changed();
+    note(`${moving}: ${t.name}`);
+    const r = await post<{ term: string; note: string; up: boolean }>('bring', { key: t.key, sid: t.sid });
+    if (!r.error) done++;
+    if (r.error || r.note) bad.push(`「${t.name}」 ${r.error ?? r.note}`);
+    // 하나가 뜨지 않으면 나머지도 뜨지 않을 때가 많다. 오르카에 두는 편이 낫다
+    if (r.up === false) { stop = n + 1 < all.length ? `나머지 ${all.length - n - 1}개는 오르카에 그대로 두었습니다.` : ''; break; }
+  }
+  moving = '';
+  changed();
+  note([`${done}개를 옮겨 왔습니다.`, stop, ...bad].filter(Boolean).join(' '));
+}
+
+/** 자동 처리 하나를 보고 켜거나 끈다 */
+export function auto(id: string): void {
+  const a = S.view.autos.find((x) => x.id === id)!, say = el('span', { role: 'status' });
+  const turn = el('button', { type: 'button', class: a.on ? '' : 'go', onclick: async () => {
+    turn.disabled = true;
+    say.textContent = a.on ? '끄는 중입니다…' : '오르카 쪽을 확인하고 켜는 중입니다…';
+    const r = await post('auto', { id, on: !a.on });
+    if (r.error) { say.textContent = r.error; turn.disabled = false; } else d.close();
+  } }, a.on ? '끄기' : '켜기');
+  const d = dialog(a.name,
+    el('p', {}, `${a.every}분마다 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
+    a.why ? el('p', { class: 'warn' }, a.why) : null,
+    a.on ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
+    el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null, say));
+}
+export const autoLine = (a: (typeof S.view.autos)[number]) => { const bad = a.bad >= 3 || (!a.on && !!a.why); return { bad, text: bad ? (a.on ? '살피지 못함' : '멈춤') : a.on ? (a.at ? ago(a.at) : '곧') : '꺼짐' }; };

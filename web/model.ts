@@ -1,0 +1,68 @@
+// 서버에서 온 것을 들고 있는 곳. 화면들은 여기서 찾아 쓴다.
+import type { Card } from '../src/cards.ts';
+import type { Row, View } from '../src/hub.ts';
+import { $, post } from './dom.ts';
+import { termsIn } from './panes.ts';
+
+/** 맥 앱 껍데기가 빌려주는 것. 크롬에서 열면 없다 */
+type Shell = { contract: number; hide(): void; onGoto(cb: (path: string) => void): void; openExternal(url: string): void; pathOf?(f: File): string };
+export const shell = (window as unknown as { ade?: Shell }).ade;
+export const store = {
+  get: <T>(k: string, none: T): T => { try { return JSON.parse(localStorage.getItem(k) ?? 'null') ?? none; } catch { return none; } },
+  set: (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v)),
+};
+
+export const S = {
+  view: { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '', notice: [] } as View,
+  cards: new Map<string, Card>(), order: [] as string[],
+  /** 카드를 한 번이라도 받았는가 */
+  ready: false, error: '',
+};
+export const rowOf = (term: string) => S.view.rows.find((r) => r.term === term);
+export const board = () => S.order.map((id) => S.cards.get(id)!).filter(Boolean);
+export const cardOf = (term: string) => board().find((c) => c.terminal === term);
+/** 왼쪽 목록에 보이는 순서: 폴더별로 묶고, 묶음 안에서는 연 순서 */
+export const groups = () => {
+  const out = new Map<string, Row[]>();
+  for (const t of S.view.tabs) { const rs = termsIn(t.layout).map(rowOf).filter((r): r is Row => !!r); if (rs.length) out.set(rs[0].folder, [...(out.get(rs[0].folder) ?? []), ...rs]); }
+  return out;
+};
+export const tabIds = () => [...new Set([...groups().values()].flat().map((r) => r.tab))];
+
+/** 상태마다 목록의 모양과 부르는 말 */
+export const MARK: Record<Row['state'], [string, string]> = {
+  window: ['wants', '고르는 창이 떠 있음'], working: ['work', '일하는 중'], background: ['back', '뒤에서 도는 것이 있음'], idle: ['idle', '쉬는 중'],
+  shell: ['shell', '빈 셸'], program: ['back', '프로그램이 도는 중'], starting: ['back', '띄우는 중'], cut: ['wants', 'Claude 가 꺼짐'], ended: ['dead', '끝남'], lost: ['dead', '끊김'],
+};
+/** 되살릴 수 있는 칸인가 */
+export const broken = (r: Row | undefined) => !!r && (r.state === 'lost' || r.state === 'ended' || r.state === 'cut');
+
+let quiet = 0;
+export function note(text: string): void {
+  const t = $('toast');
+  t.textContent = text;
+  // 창이 떠 있어도 그 위에 보이게 다시 올린다
+  t.hidePopover();
+  t.showPopover();
+  clearTimeout(quiet);
+  quiet = window.setTimeout(() => t.hidePopover(), Math.max(6000, text.length * 90));
+}
+export async function ask<T extends object>(what: string, body: object = {}): Promise<T | null> {
+  const r = await post<T>(what, body);
+  if (r.error) { note(r.error); return null; }
+  return r;
+}
+/** 화면 본체(main.ts)가 맡은 일. 창들이 부른다 */
+export const nav = {
+  /** 그 터미널로 간다 */
+  term: (_: string): void => {},
+  /** 막 연 터미널로 간다. 아직 목록에 없으면 오는 대로 */
+  come: (_: string | null | undefined): void => {},
+  open: (_run: 'shell' | 'claude', _folder?: string): void => {},
+  /** 오르카에서 옮겨 오는 창 */
+  theirs: (): void => {},
+  /** 창이 닫힌 뒤 치던 자리로 */
+  back: (): void => {},
+  /** 지금 보고 계신 세션의 폴더 */
+  folder: (): string => '~',
+};

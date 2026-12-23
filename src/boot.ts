@@ -1,6 +1,7 @@
 // 상주 프로세스와 서버를 띄우는 길. 맥 앱·서버·시험이 모두 여기를 거친다.
 // launchd 로 띄우면 맥의 권한이 창 앱이 아니라 ADE Host.app 에 붙고, 앱을 꺼도 주인이 바뀌지 않는다.
 import { execFile, spawn } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir, userInfo } from 'node:os';
@@ -114,21 +115,25 @@ export async function startHost(path: string): Promise<void> {
 }
 
 type Seen = 'ours' | 'other' | 'silent' | 'none';
-/** 열쇠 없이 먼저 물어 401 로 거절하는 곳에만 열쇠를 보낸다. 우연히 그 포트를 쓰는 다른 프로그램에 열쇠가 가지 않게 한다 */
+/** 열쇠를 아는 서버만 낼 수 있는 답. 포트까지 섞어, 다른 번호의 우리 서버에 되물어 온 답은 맞지 않게 한다 */
+export const proof = (token: string, port: number, n: string) => createHmac('sha256', token).update(`ade:${port}:${n}`).digest('hex');
+
+/** 그 자리에 누가 있는가. 열쇠는 보내지 않는다. 401 로 거절하는 것쯤은 아무 프로그램이나 흉내 낸다 */
 export async function probe(url: string, token: string): Promise<Seen> {
-  const stop = new AbortController(), late = AbortSignal.timeout(2000), signal = AbortSignal.any([stop.signal, late]);
-  const ask = (headers?: Record<string, string>) => fetch(new URL('/shell/events', url), { headers, signal });
+  const stop = new AbortController(), late = AbortSignal.timeout(2000), n = randomBytes(16).toString('hex');
+  let seen: Seen = 'silent';
   try {
-    if ((await ask()).status !== 401) return 'other';
-    const r = await ask({ authorization: `Bearer ${token}` });
-    return r.ok && (r.headers.get('content-type') ?? '').startsWith('text/event-stream') ? 'ours' : 'other';
+    const r = await fetch(new URL(`/hello?n=${n}`, url), { signal: AbortSignal.any([stop.signal, late]) });
+    seen = 'other';
+    // 빈 열쇠의 답은 누구나 지어낼 수 있다
+    return token && r.ok && (await r.text()) === proof(token, Number(new URL(url).port), n) ? 'ours' : 'other';
   } catch (e) {
-    if (late.aborted) return 'silent';
+    if (late.aborted) return seen;
     return (e as { cause?: { code?: string } }).cause?.code === 'ECONNREFUSED' ? 'none' : 'other';
   } finally { stop.abort(); }
 }
 
-/** conn.json 의 주소가 우리 열쇠로 실제 답하는가. 남아 있는 파일이나 그 자리를 차지한 다른 프로그램은 아니다 */
+/** conn.json 의 주소에 우리 열쇠를 아는 서버가 있는가. 남아 있는 파일이나 그 자리를 차지한 다른 프로그램은 아니다 */
 async function answering(): Promise<boolean> {
   try {
     const c = readState<{ url: string; token: string } | null>('conn.json', null);

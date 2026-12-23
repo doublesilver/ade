@@ -1,6 +1,6 @@
 // 은석님이 열어 두신 것의 배치와 이름. 맥을 껐다 켜도 이 파일만 있으면 같은 자리에 되살린다.
 import { randomUUID } from 'node:crypto';
-import { readState, writeState } from './state.ts';
+import { keep, readState } from './state.ts';
 
 /** 터미널 하나이거나, 둘로 나눈 칸. at 은 앞 칸이 차지하는 몫(0~1) */
 export type Layout = { term: string } | { dir: 'row' | 'col'; at: number; kids: [Layout, Layout] };
@@ -18,6 +18,10 @@ export type Meta = {
   born: number;
   /** 마지막으로 이 터미널을 보신 때 */
   seen: number;
+  /** 일하던 Claude 가 꺼진 때. 다시 뜨거나 은석님이 그 셸을 만지시면 지운다 */
+  cut?: number;
+  /** 오르카에서 옮겨 온 것이면 거기서의 칸 번호 */
+  orca?: string;
 };
 /** term 이 「other_」로 시작하면 다른 앱(오르카)에서 닫으신 세션이다 */
 export type Closed = Meta & { term: string; at: number };
@@ -34,13 +38,13 @@ const without = (l: Layout, term: string): Layout | null => {
 const KEEP = 30 * 86400_000;
 
 export class Tabs {
-  #s: Saved = readState<Saved>('tabs.json', { tabs: [], terms: {}, closed: [] });
+  #s: Saved = { tabs: [], terms: {}, closed: [], ...readState<Partial<Saved>>('tabs.json', {}) };
   get tabs(): readonly Tab[] { return this.#s.tabs; }
   get closed(): readonly Closed[] { return this.#s.closed; }
   get terms(): Readonly<Record<string, Meta>> { return this.#s.terms; }
   #save(): void {
     this.#s.closed = this.#s.closed.filter((c) => c.at > Date.now() - KEEP);
-    writeState('tabs.json', this.#s);
+    keep('tabs.json', this.#s);
   }
 
   tabOf(term: string): Tab | undefined { return this.#s.tabs.find((t) => termsIn(t.layout).includes(term)); }
@@ -56,6 +60,14 @@ export class Tabs {
     const m = this.#s.terms[term];
     if (!m || Object.entries(patch).every(([k, v]) => m[k as keyof Meta] === v)) return;
     Object.assign(m, patch);
+    this.#save();
+  }
+  /** 따로 떨어진 탭들을 이 모양의 한 탭으로 모은다. 그사이 다른 칸과 나눠 두신 탭이 있으면 건드리지 않는다 */
+  gather(layout: Layout): void {
+    const terms = termsIn(layout), olds = this.#s.tabs.filter((t) => termsIn(t.layout).some((x) => terms.includes(x)));
+    if (olds.length < 2 || olds.some((t) => termsIn(t.layout).some((x) => !terms.includes(x)))) return;
+    olds[0].layout = layout;
+    this.#s.tabs = this.#s.tabs.filter((t) => t === olds[0] || !olds.includes(t));
     this.#save();
   }
   /** 칸 사이 경계를 옮긴다. path 는 나눈 자리를 위에서부터 짚은 것 */

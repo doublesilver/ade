@@ -16,10 +16,13 @@ export type Prompt = {
   rest: string;
 };
 
-/** 입력 칸은 화면 맨 아래 두 줄금 사이에 있고, 위 줄금에는 세션 이름이 적히기도 한다 */
+/** 입력 칸은 화면 맨 아래 두 줄금 사이에 있고, 위 줄금에는 세션 이름이 적히기도 한다. 쓴 글 속의 줄금은 들여 써진다.
+ *  글이 길어 첫 줄이 말려 올라가면 ❯ 가 안 보이고, 위 줄금에 「↑ 2 more」가 적힌다 */
 function find(screen: string): { ls: string[]; from: number; to: number } | null {
-  const ls = screen.split('\n'), to = ls.findLastIndex((l) => /^─{10,}$/.test(l.trim())), from = ls.slice(0, Math.max(to, 0)).findLastIndex((l) => /^─{3}.*─$/.test(l.trim()));
-  return from >= 0 && /^[❯!]/.test(ls[from + 1]) ? { ls, from, to } : null;
+  const ls = screen.split('\n'), to = ls.findLastIndex((l) => /^─{10,}$/.test(l.trimEnd())), from = ls.slice(0, Math.max(to, 0)).findLastIndex((l) => /^─{3}.*─$/.test(l.trimEnd()));
+  if (from < 0 || !(/^[❯!]/.test(ls[from + 1]) || /↑ \d+ more/.test(ls[from]))) return null;
+  // 하위 일꾼의 화면을 열어 두셨으면(아래 목록에서 main 이 비어 있음) 그 칸에 넣은 글은 일꾼에게 간다
+  return ls.slice(to + 1).some((l) => /^\s*❯?\s*◯ main\b/.test(l)) ? null : { ls, from, to };
 }
 
 /** solid 는 흐린 글자를 뺀 화면이다. 자리 표시와 추천 글은 흐리므로, 여기에 남은 것만 진짜로 쓴 글이다. plain 은 보이는 그대로 */

@@ -16,16 +16,9 @@ function binary(): string {
   throw new Error('화면 시험에 쓸 크롬을 찾지 못했습니다');
 }
 
-export async function chrome() {
-  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'gj-cr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const ws = await new Promise<string>((ok, no) => {
-    let s = '';
-    p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });
-    p.on('exit', () => no(new Error('크롬이 바로 꺼졌습니다')));
-  });
-  const tabs = await (await fetch(`http://127.0.0.1:${new URL(ws).port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
-  const sock = new WebSocket(tabs.find((t) => t.type === 'page')!.webSocketDebuggerUrl);
-  await new Promise((r) => sock.addEventListener('open', r));
+async function attach(url: string) {
+  const sock = new WebSocket(url);
+  await new Promise((ok) => sock.addEventListener('open', ok));
   let id = 0;
   const wait = new Map<number, (v: any) => void>(), errors: string[] = [];
   sock.addEventListener('message', (e) => {
@@ -48,6 +41,25 @@ export async function chrome() {
       for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 40))) if (await js(expression)) return;
       throw new Error(`기다리던 화면이 되지 않았습니다: ${expression}`);
     },
-    close: () => { sock.close(); p.kill(); },
+    close: () => sock.close(),
+  };
+}
+type Tab = { id: string; type: string; webSocketDebuggerUrl: string };
+export async function chrome() {
+  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'gj-cr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const ws = await new Promise<string>((ok, no) => {
+    let s = '';
+    p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });
+    p.on('exit', () => no(new Error('크롬이 바로 꺼졌습니다')));
+  });
+  const at = `http://127.0.0.1:${new URL(ws).port}/json`, tabs = await (await fetch(`${at}/list`)).json() as Tab[], first = await attach(tabs.find((t) => t.type === 'page')!.webSocketDebuggerUrl);
+  return {
+    ...first,
+    /** 같은 크롬에 창을 하나 더 연다 */
+    another: async (url: string) => {
+      const t = await (await fetch(`${at}/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json() as Tab, w = await attach(t.webSocketDebuggerUrl);
+      return { ...w, close: () => { w.close(); void fetch(`${at}/close/${t.id}`); } };
+    },
+    close: () => { first.close(); p.kill(); },
   };
 }

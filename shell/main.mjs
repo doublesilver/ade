@@ -1,6 +1,7 @@
 // 맥 앱 껍데기: 창 하나, 메뉴, 알림, Dock 숫자. 판단은 서버가 하고 여기는 몇 달에 한 번 바뀐다.
 import { app, BrowserWindow, Menu, Notification, ipcMain, net, screen, session, shell, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
+import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -38,8 +39,8 @@ function readConn() {
     const conn = readJson(connFile)
     const url = new URL(conn.url)
     // 파일이 잘못돼도 열쇠가 이 맥 밖으로 나가지 않게 한다
-    if (url.hostname !== '127.0.0.1') return null
-    return { origin: url.origin, token: conn.token }
+    if (url.hostname !== '127.0.0.1' || !conn.token) return null
+    return { origin: url.origin, port: url.port, token: conn.token }
   } catch { return null }
 }
 
@@ -185,7 +186,7 @@ function heard(ev) {
   if (ev.type === 'badge') app.dock?.setBadge(ev.count > 99 ? '99+' : ev.count > 0 ? String(ev.count) : ev.count === 0 ? '' : '?')
   else if (ev.type === 'reload') void load()
   else if (ev.type === 'notify') {
-    const n = new Notification({ id: ev.id, title: ev.title, body: ev.body })
+    const n = new Notification({ id: ev.id, title: ev.title, body: ev.body, silent: !!ev.silent })
     notes.set(ev.id, n) // 참조를 놓으면 눌러도 click 이 안 온다
     n.on('click', () => { notes.delete(ev.id); pending = ev.path; openWindow(); flush() })
     n.on('close', () => notes.delete(ev.id))
@@ -204,11 +205,11 @@ async function listen() {
     try {
       const conn = readConn()
       if (!conn) throw new Error('접속 파일 없음')
-      const events = conn.origin + '/shell/events'
-      // 열쇠 없이 먼저 물어 401 로 거절하는 곳에만 열쇠를 보낸다. 우연히 그 포트를 쓰는 다른 프로그램은 여기서 걸린다
-      const bare = await net.fetch(events, { signal: stop.signal })
-      if (bare.status !== 401) throw new Error(`우리 서버가 아닙니다(응답 ${bare.status})`)
-      const res = await net.fetch(events, { headers: { authorization: 'Bearer ' + conn.token }, signal: stop.signal })
+      // 열쇠를 안다는 것을 저쪽이 먼저 보인 뒤에만 열쇠를 보낸다(src/boot.ts 의 proof 와 같은 계산)
+      const n = randomBytes(16).toString('hex')
+      const hello = await net.fetch(`${conn.origin}/hello?n=${n}`, { signal: stop.signal })
+      if ((await hello.text()) !== createHmac('sha256', conn.token).update(`ade:${conn.port}:${n}`).digest('hex')) throw new Error(`우리 서버가 아닙니다(응답 ${hello.status})`)
+      const res = await net.fetch(conn.origin + '/shell/events', { headers: { authorization: 'Bearer ' + conn.token }, signal: stop.signal })
       if (!res.ok || !res.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error(`응답 ${res.status}`)
       clearTimeout(first)
       origin = conn.origin

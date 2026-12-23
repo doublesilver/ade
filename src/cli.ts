@@ -9,6 +9,7 @@ import type { Desk } from './desk.ts';
 import { Mail, clean, type Letter } from './mail.ts';
 import { inTurn, squeeze } from './prompt.ts';
 import { stateDir } from './state.ts';
+import { relay } from './words.ts';
 
 type Flags = Record<string, string | true>;
 type Call = { flags: Flags; from: string; stdin: string | null; signal: AbortSignal; err: (s: string) => void };
@@ -20,17 +21,20 @@ class Fail extends Error {
   constructor(code: string, message: string) { super(message); this.code = code; }
 }
 const bad = (m: string) => new Fail('invalid_argument', m);
-const notOurs = (id: string) => new Fail('terminal_not_found', `${id}: 새 앱에서 연 세션이 아닙니다.`);
+const notOurs = (id: string, hint = '') => new Fail('terminal_not_found', `${id}: 새 앱에서 연 세션이 아닙니다.${hint}`);
 
 const TYPES = ['status', 'dispatch', 'worker_done', 'merge_ready', 'escalation', 'handoff', 'decision_gate', 'question', 'heartbeat'];
 const PRIORITIES = ['normal', 'high', 'urgent'];
+/** 정품 오르카의 터미널에서 온 것도 받으므로 꼴만 본다. 길거나 줄바꿈이 든 주소는 표식과 편지 머리줄을 흐트러뜨린다 */
+const HANDLE = /^term_[A-Za-z0-9_-]{1,64}$/;
 const BODY_MAX = 64 * 1024;
 const BOOL = new Set(['json', 'peek', 'unread', 'all', 'wait', 'full', 'help', 'enter', 'screen', 'interrupt']);
 const COMMON = ['json', 'help', 'full', 'environment'];
 
 const HELP: Record<string, string> = {
-  'orchestration check': `사용법: orca orchestration check [--terminal <term_…>] [--peek|--unread|--all] [--wait] [--timeout-ms <n>] [--json]
+  'orchestration check': `사용법: orca orchestration check [--terminal <term_…>] [--peek|--unread|--all] [--types <종류,…>] [--wait] [--timeout-ms <n>] [--json]
   안 읽은 편지를 모두 보여 주고 읽은 것으로 칩니다. --peek 와 --all 은 읽음 처리를 하지 않습니다.
+  --types 를 적으면 그 종류의 편지만 꺼내거나 기다립니다. 나머지는 안 읽은 채로 남습니다.
   --wait 는 편지가 올 때까지 기다립니다(기본 120000ms). 15초마다 표준오류에 _keepalive 줄이 나옵니다.`,
   'orchestration send': `사용법: orca orchestration send --to <term_…> --subject <글> [--body <글> | --body-file <경로|->] [--type <${TYPES.join('|')}>] [--priority <normal|high|urgent>] [--from <term_…>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--report-path <경로>] [--files-modified <csv>] [--json]`,
   'orchestration reply': `사용법: orca orchestration reply --id <msg_…> (--body <글> | --body-file <경로|->) [--from <term_…>] [--json]`,
@@ -40,7 +44,7 @@ const HELP: Record<string, string> = {
   'terminal read': `사용법: orca terminal read [--terminal <term_…>] [--limit <n>] [--screen] [--json]`,
   'terminal send': `사용법: orca terminal send --terminal <term_…> [--text <글>] [--enter] [--json]
   확인창이나 쓰다 만 글이 있으면 넣지 않고 까닭을 알려 드립니다. 다른 세션에 말할 때는 orchestration send 를 쓰십시오.
-  글 앞에는 「다른 세션이 보냄」 표식이 붙습니다. --enter 만 부르면 이 명령으로 넣어 둔 글이 그대로일 때만 칩니다.`,
+  글 앞에는 「다른 세션이 보냄」 표식이 붙고, 보낸 곳은 ORCA_TERMINAL_HANDLE 에서 읽습니다. 비어 있으면 보내지 않습니다. --enter 만 부르면 이 명령으로 넣어 둔 글이 그대로일 때만 칩니다.`,
 };
 
 const GUIDE = `# 세션끼리 우편
@@ -137,13 +141,14 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
   };
   const sender = (c: Call) => {
     const from = str(c.flags, 'from') || c.from;
-    if (!from) throw new Fail('no_active_sender_terminal', '보내는 터미널을 알 수 없습니다. --from 에 본인 주소를 적으십시오.');
+    if (!from) throw new Fail('no_active_sender_terminal', '보내는 터미널을 알 수 없습니다(ORCA_TERMINAL_HANDLE 이 비어 있음). orchestration 명령은 --from 에 본인 주소를 적어도 됩니다.');
+    if (!HANDLE.test(from)) throw bad('보낸 곳 주소의 꼴이 맞지 않습니다. term_ 뒤에 영문자·숫자·_·- 로 64자까지입니다.');
     return from;
   };
   /** 받는 쪽이 없으면 실패, 끝났거나 붙들려 있으면 보낸 쪽에 알릴 말 */
   const recipient = async (to: string): Promise<() => Promise<string[]>> => {
     if (!(await mail.live()).has(to)) {
-      if (!mail.knows(to)) throw notOurs(to);
+      if (!mail.knows(to)) throw notOurs(to, ' 오르카에 열려 있는 Claude 세션이면 SendMessage 로 보내십시오.');
       return async () => [`받는 쪽 터미널(${to})은 이미 끝났습니다. 편지는 남겨 두었지만 알림은 가지 않습니다.`];
     }
     return async () => {
@@ -189,7 +194,8 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
       const orig = mail.find(id);
       if (!orig) throw new Fail('message_not_found', `그런 편지가 없습니다: ${id}`);
       const warnings = await (await recipient(orig.from_h))();
-      mail.read(orig.id);
+      // 남에게 온 편지에 답한 것이면 그 편지의 주인은 아직 읽지 않았다
+      if (orig.to_h === from) mail.read(orig.id);
       const r = mail.add({ from, to: orig.from_h, subject: /^Re: /.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`, body, type: 'status', priority: 'normal', thread: orig.thread_id ?? orig.id, replyTo: orig.id });
       return receipt(c.flags, r.id, warnings);
     },
@@ -198,15 +204,16 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
       const f = c.flags;
       noRun(f);
       if (['unread', 'peek', 'all'].filter((k) => f[k]).length > 1) throw bad('--unread, --peek, --all 중 하나만 쓰십시오.');
-      const ms = count(f, 'timeout-ms', 120_000);
+      const ms = count(f, 'timeout-ms', 120_000), types = str(f, 'types')?.split(',').map((x) => x.trim()).filter(Boolean) ?? [], odd = types.find((x) => !TYPES.includes(x));
+      if (odd) throw bad(`--types 에 모르는 종류가 있습니다: ${odd}. ${TYPES.join(', ')} 가운데서 고르십시오.`);
       const me = str(f, 'terminal') || c.from;
       if (!me || (!(await mail.live()).has(me) && !mail.knows(me))) throw new Fail('stable_pane_required', `${me || '(주소 없음)'}: 새 앱에서 연 세션이 아닙니다. --terminal 에 본인 주소를 적으십시오.`);
       const consume = !f.peek && !f.all;
-      let rows = f.all ? mail.history(me, 100).reverse() : consume ? mail.take(me) : mail.unread(me);
+      let rows = f.all ? mail.history(me, 100).reverse().filter((r) => !types.length || types.includes(r.type)) : consume ? mail.take(me, types) : mail.unread(me, types);
       if (!rows.length && f.wait) {
         const started = Date.now();
         const beat = setInterval(() => c.err(`${JSON.stringify({ _keepalive: true, _heartbeat: true, elapsedMs: Date.now() - started, deadlineMs: ms })}\n`), keepaliveMs);
-        try { rows = await mail.wait(me, consume, ms, c.signal); } finally { clearInterval(beat); }
+        try { rows = await mail.wait(me, consume, types, ms, c.signal); } finally { clearInterval(beat); }
       }
       const messages = rows.map(view);
       const text = messages.map((v) => asText(v, v.type === 'question' ? `Reply: orca orchestration reply --id ${v.id} --from ${me} --body '...'` : undefined)).join('\n\n');
@@ -245,8 +252,8 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
       if (!str(c.flags, 'terminal')) throw bad('--terminal 이 필요합니다.');
       const id = await one(c), text = clean(str(c.flags, 'text') ?? ''), enter = !!c.flags.enter;
       if (!text && !enter) throw bad('--text 나 --enter 가 필요합니다.');
-      // 받는 쪽이 은석님 말씀(승인)으로 읽지 않게, 보낸 곳을 글 앞에 박는다. 붙여넣기 밖에 쳐야 입력칸에도 보인다
-      const mark = `[다른 세션 ${clean(c.from).replace(/\s/g, '') || '(주소 모름)'} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
+      // 붙여넣기 밖에 쳐야 입력칸에도 보인다
+      const mark = relay(sender(c));
       const bytesWritten = await inTurn(id, async () => {
         const box = async () => { const { draft } = await mail.look(id); return draft === null ? null : squeeze(draft); };
         let why = mail.unsent(id) ? '우편 알림의 Enter 가 아직 남아 있음' : await desk.hold(id);
@@ -258,12 +265,21 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
         }
         if (why) throw new Fail('terminal_held', `넣지 않았습니다: ${why}`);
         const at = Date.now();
-        const paste = text ? `${mark}\x1b[200~${text}\x1b[201~` : '';
-        left.delete(id);
-        if (!paste) {
+        // 맨 끝의 \ 는 Enter 를 줄바꿈으로 바꾼다. 한 칸 띄우면 글자로만 읽힌다
+        const paste = text ? `${mark}\x1b[200~${text}${text.endsWith('\\') ? ' ' : ''}\x1b[201~` : '';
+        /** 친 Enter 가 먹었는지까지 본다. 창이 막 떴거나 하면 글이 입력칸에 그대로 남는다 */
+        const press = async (was: string) => {
+          left.delete(id);
           await desk.type(id, '\r');
+          for (let i = 0; i < 20; i++) { await sleep(100); if (await box() !== was) return; }
+          left.set(id, was);
+          throw new Fail('terminal_held', 'Enter 를 쳤지만 글이 입력칸에 그대로 있습니다. 다시 보내지 말고 화면을 확인하십시오.');
+        };
+        if (!paste) {
+          await press(left.get(id)!);
           return 1;
         }
+        left.delete(id);
         await desk.type(id, paste);
         await sleep(500);
         const shown = await box();
@@ -272,8 +288,7 @@ function commands(desk: Desk, mail: Mail, keepaliveMs: number): Record<string, (
         if (!enter) return Buffer.byteLength(paste);
         const later = await desk.hold(id) || (((await mail.live()).get(id)?.keyed ?? Infinity) > at ? '그사이 자판 입력이 있었음' : '') || (drawn ? '' : '넣은 글이 입력칸에 보이지 않음');
         if (later) throw new Fail('terminal_held', `글은 넣었지만 Enter 는 치지 않았습니다: ${later}. 다시 보내지 말고 화면을 확인하십시오.`);
-        left.delete(id);
-        await desk.type(id, '\r');
+        await press(shown!);
         return Buffer.byteLength(paste) + 1;
       });
       return terminal(c.flags, { send: { handle: id, accepted: true, bytesWritten } }, `보냈습니다: ${id} (${bytesWritten} 바이트)`);

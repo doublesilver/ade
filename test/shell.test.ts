@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -24,6 +25,7 @@ const sign = (bundle: string) => { const r = execFileSync('/bin/sh', ['-c', '/us
 
 // ── 가짜 저장소: src/boot.ts 가 가짜 서버를 띄우거나 까닭을 말하고 실패한다 ──
 const SERVER = `
+import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { writeFileSync, appendFileSync } from 'node:fs';
 const state = process.env.GYEOLJAE_STATE, token = 'secret-' + process.pid;
@@ -36,8 +38,7 @@ const s = createServer((q, r) => {
   if (u.pathname === '/ctl/slow') { slow = Number(u.searchParams.get('ms')); return r.end('ok'); }
   if (u.pathname === '/ctl/stat') return r.end(JSON.stringify({ ...stat, subs: subs.size }));
   if (u.pathname === '/favicon.ico') { r.statusCode = 404; return r.end(); }
-  // 앱은 열쇠를 보내기 전에 열쇠 없이 한 번 물어 401 을 확인한다
-  if (u.pathname === '/shell/events' && !q.headers.authorization) { r.statusCode = 401; return r.end('no'); }
+  if (u.pathname === '/hello') return r.end(createHmac('sha256', token).update('ade:' + s.address().port + ':' + u.searchParams.get('n')).digest('hex'));
   if (q.headers.authorization !== 'Bearer ' + token) { stat.denied++; r.statusCode = 401; return r.end('no'); }
   if (u.pathname === '/shell/events') {
     r.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -366,11 +367,25 @@ test('붙은 뒤에 서버가 죽고 다시 뜨지 못하면 대기 화면에 �
   await recovered(a);
 });
 
-test('우리 포트를 다른 프로그램이 쓰면 그 화면을 띄우지 않고 열쇠도 보내지 않는다', async () => {
+test('우리 포트를 다른 프로그램이 쓰면, 우리 서버인 척해도 그 화면을 띄우지 않고 열쇠도 보내지 않는다', async () => {
   await recovered(launched!);
   const a = launched!;
   const port = Number(new URL(conn().url).port), seen: (string | undefined)[] = [];
-  const other = createServer((q, r) => { seen.push(q.headers.authorization); r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html><meta charset="utf-8">남의 개발 서버 화면'); });
+  const { token } = conn(), hellos: string[] = [];
+  // 다른 번호에 우리 서버가 하나 더 떠 있는 셈 친다. 차지한 프로그램은 물음을 거기에 되물어 넘긴다
+  const relayed = (n: string) => createHmac('sha256', token).update(`ade:${port + 1}:${n}`).digest('hex');
+  const other = createServer((q, r) => {
+    seen.push(q.headers.authorization);
+    const u = new URL(q.url!, 'http://x');
+    if (u.pathname === '/hello') { hellos.push(u.searchParams.get('n')!); return r.end(relayed(hellos.at(-1)!)); }
+    if (u.pathname === '/shell/events') {
+      if (!q.headers.authorization) { r.statusCode = 401; return r.end(); }
+      r.writeHead(200, { 'content-type': 'text/event-stream' });
+      return r.write('data: {"type":"badge","count":5}\n\n');
+    }
+    r.setHeader('content-type', 'text/html; charset=utf-8');
+    r.end('<!doctype html><meta charset="utf-8">남의 개발 서버 화면');
+  });
   writeFileSync(join(state, 'refuse'), '');
   const pid = serverPid();
   process.kill(pid);
@@ -388,6 +403,7 @@ test('우리 포트를 다른 프로그램이 쓰면 그 화면을 띄우지 않
     assert.ok(await offline(a), await url(a));
     assert.doesNotMatch(await text(a), /남의 개발 서버/);
     assert.deepEqual(seen.filter(Boolean), [], '열쇠가 나가지 않는다');
+    assert.ok(hellos.length >= 2 && new Set(hellos).size === hellos.length && hellos.every((n) => /^[0-9a-f]{32}$/.test(n)), '물을 때마다 새 값이다');
   } finally { other.closeAllConnections(); await new Promise((r) => other.close(r)); }
   await recovered(a);
 });

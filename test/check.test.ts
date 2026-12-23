@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HOLD, inSource, knownOption, leftovers, settle, settleAll, spots } from '../src/check.ts';
+import { HOLD, inSource, knownOption, leftovers, missed, settle, settleAll, spots } from '../src/check.ts';
+import { LEAD } from '../src/words.ts';
 import type { RawItem } from '../src/judge.ts';
 
 const raw = (o: Partial<RawItem>): RawItem => ({ ask: '물음', quote: '', kind: '승인', recommend: '', options: [], notes: [], deadline: '', ...o });
@@ -98,4 +99,47 @@ test('일부에만 답하셨으면 남은 물음을 잃지 않는다', () => {
   assert.deepEqual(said(mine, '「크롤러를 운영에 배포할까요?」 → 진행'), [], '답하시면 사라진다');
   assert.deepEqual(said('2번은 바꿔'), ['크롤러를 운영에 배포할까요?']);
   for (const h of ['ㄱㄱ', '2번만 해', '1번은 하고 나머지는 됐어', '1번 2번 다 해']) assert.deepEqual(said(h), [], h);
+});
+
+test('짧은 물음은 원문의 한 문장과 통째로 같을 때만 찾은 것으로 본다', () => {
+  for (const q of ['지울까요?', '올릴까요?', '켤까요?']) assert.equal(settle(raw({ quote: q }), at(`옛 로그 106개를 찾았습니다.\n\n**${q}**`), [])!.verified, true, q);
+  assert.ok(inSource('지울까요?', '1. 준비가 끝났습니다. 지울까요? 27GB입니다.'));
+  assert.ok(!inSource('지울까요?', '옛 로그를 지울까요?') && !inSource('네.', '네.'));
+});
+
+test('추천은 이 물음에 대한 것만 받는다', () => {
+  const of = (src: string, quote: string, recommend: string) => settle(raw({ quote, recommend }), at(src), [])!.recommend;
+  const two = '1. 콘솔 DB를 지금 닫을까요?\n2. 보관 기간은 14일로 할까요? 14일을 추천합니다.';
+  assert.deepEqual([of(two, '콘솔 DB를 지금 닫을까요?', '14일을 추천합니다.'), of(two, '보관 기간은 14일로 할까요?', '14일을 추천합니다.')], ['', '14일을 추천합니다.']);
+  assert.equal(of('1. 문구는 그대로 둘까요? 그대로 두기를 권합니다.\n\n마지막으로 운영에 배포할까요?', '마지막으로 운영에 배포할까요?', '그대로 두기를 권합니다.'), '');
+  assert.equal(of('1. 바로 켜기\n2. 내일 켜기(추천합니다)\n\n어느 쪽으로 할까요?', '어느 쪽으로 할까요?', '내일 켜기(추천합니다)'), '내일 켜기(추천합니다)', '번호로 늘어놓은 선택지');
+  assert.equal(of('1. 가 매장을 켤까요?\n2. 나 매장을 켤까요?\n\n둘 다 켜는 쪽을 추천합니다.', '가 매장을 켤까요?', '둘 다 켜는 쪽을 추천합니다.'), '둘 다 켜는 쪽을 추천합니다.', '목록이 끝난 뒤의 말');
+  assert.equal(of('### 1. 콘솔\n\n콘솔 DB를 닫을까요?\n\n닫는 것을 추천합니다.\n\n### 2. 기간', '콘솔 DB를 닫을까요?', '닫는 것을 추천합니다.'), '닫는 것을 추천합니다.');
+  assert.equal(settle(raw({ quote: '운영에 배포할까요?', recommend: '배포를 권합니다.' }), at('배포를 권합니다.', '운영에 배포할까요?'), [])!.recommend, '', '다른 보고의 추천');
+});
+
+test('물음 속의 「」와 여러 줄 답이 있어도 미룬 물음을 통째로 읽는다', () => {
+  const q = '「크롤러」 스위치를 운영에 켤까요?', arrow = '「초록」 → 「파랑」으로 바꿀까요?', src = at(`1. ${q}\n2. 문구를 바꿀까요?\n3. ${arrow}`);
+  const first = `2. 「문구를 바꿀까요?」 → 이렇게 해 주세요\n첫 줄은 그대로\n둘째 줄은 「새 글」로\n\n그리고 표도 고쳐 줘\n\n${HOLD}\n1. 「${q}」\n3. 「${arrow}」`;
+  const said = (...h: string[]) => leftovers(at(...h), src).map((i) => [i.said, i.verified, i.vague]);
+  assert.deepEqual(said(first), [[q, true, false], [arrow, true, false]]);
+  assert.deepEqual(said(`${LEAD}<pasted_content id="3">\n${first}\n</pasted_content id="3">`), [[q, true, false], [arrow, true, false]]);
+  assert.deepEqual(said(first, `1. 「${q}」 → 진행\n2. 「${arrow}」 → 하지 않음`), []);
+  assert.deepEqual(said(first, `「${q}」 → 진행`), [[arrow, true, false]]);
+});
+
+test('앞 보고에 없는 문장은 미뤄 두셔도 단추로 허락하지 못한다', () => {
+  const hold = `1. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n2. 「운영 DB를 지울까요?」`;
+  const [i] = leftovers(at(hold), at('옛 로그 정리를 마쳤습니다.\n문구를 바꿀까요?'));
+  assert.deepEqual([i.said, i.verified, i.vague], ['운영 DB를 지울까요?', false, true]);
+  assert.equal(leftovers(at(hold), [], at('운영 DB를 지울까요?'))[0].verified, true, '오래전 보고라도 남겨 둔 것에 있으면 찾은 것이다');
+});
+
+test('모델이 놓친 물음을 마지막 보고의 끝에서 찾는다', () => {
+  const of = (text: string) => missed({ at: 7, text }).map((i) => i.said);
+  assert.deepEqual(of('정리를 마쳤습니다.\n\n**운영에 배포할까요?**'), ['**운영에 배포할까요?**']);
+  assert.deepEqual(of('**남은 결정: 크롤러도 배포할까요?** 배포를 권합니다.\n"크롤러도 해"라고 답해 주시면 시작하겠습니다.'), ['**남은 결정: 크롤러도 배포할까요?** 배포를 권합니다.']);
+  assert.deepEqual(missed({ at: 7, text: '지울까요?' }).map((i) => [i.verified, i.vague, i.at]), [[true, false, 7]]);
+  for (const t of ['더 필요하신 것이 있을까요?', '다른 궁금한 점 있으신가요?', '도와드릴까요?', '운영에 배포할까요?\n\n네, 배포했습니다.\n시험도 통과했습니다.\n기록을 남겼습니다.', '「운영에 배포할까요?」라는 물음에 답하셨습니다.', '보낼 답장\n> 언제 가능하실까요?', '팀장님, 번호는 접수됐나요?', '화면을 캡처해 이 상담창에 올려 주시겠어요?', '| 배포할까요? | 네 |'])
+    assert.deepEqual(of(t), [], t);
 });

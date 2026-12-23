@@ -42,7 +42,7 @@ before(async () => {
 });
 after(async () => { for (const i of await terms.list()) await terms.drop(i.id); terms.close(true); server.closeAllConnections(); server.close(); });
 
-type Page = Omit<Awaited<ReturnType<typeof chrome>>, 'on'>;
+type Page = Omit<Awaited<ReturnType<typeof chrome>>, 'another'>;
 
 /** 창을 보이지 않고, 앞에 나서지도 않는 Electron. 크롬과 같은 통로로 들여다본다 */
 async function electron(): Promise<Page> {

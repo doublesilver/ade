@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { shell } from './launch.ts';
 import { sys } from './live.ts';
 import { mask } from './mask.ts';
-import { log, readState, stateDir, writeState } from './state.ts';
+import { keep, log, readState, stateDir } from './state.ts';
 
 export type Auto = {
   id: string; name: string; on: boolean;
@@ -60,30 +60,35 @@ export class Autos {
   #do: Doer;
   constructor(d: Doer) { this.#do = d; }
   get all(): readonly Auto[] { return this.#all; }
-  #save(): void { writeState('autos.json', this.#all); this.#do.changed(); }
+  #save(): void { keep('autos.json', this.#all); this.#do.changed(); }
 
   /** 때가 된 것을 살핀다. 맥이 자다 깨면 밀린 것을 한 번만 살핀다 */
   async tick(now = Date.now()): Promise<void> {
     await Promise.all(this.#all.filter((a) => a.on && now - a.at >= a.every * 60_000 && !this.#looking.has(a.id)).map(async (a) => {
       this.#looking.add(a.id);
       a.at = now;
-      try {
-        const r = await look(a.check);
-        a.bad = r.code === 0 || r.code === 1 ? 0 : a.bad + 1;
-        a.why = r.why;
-        // 한두 번은 잠깐 끊긴 것일 수 있다. 잇달아 못 살피면 할 일이 쌓여도 모르므로 한 번 알린다
-        if (a.bad === 3) this.#do.tell(`「${a.name}」을 살피지 못하고 있습니다`, a.why);
-        if (r.code === 0 && a.on) await this.#start(a, now);
-      } catch (e) { a.why = (e as Error).message; } finally { this.#looking.delete(a.id); this.#save(); }
+      const r = await look(a.check);
+      let why = r.why, what = '살피지';
+      if (r.code === 0 && a.on) try { await this.#start(a, now); } catch (e) { why = (e as Error).message; what = '띄우지'; }
+      if (a.on) {
+        a.bad = why ? a.bad + 1 : 0;
+        a.why = why;
+        // 한두 번은 잠깐 끊긴 것일 수 있다. 잇달아 못 하면 할 일이 쌓여도 모르므로 한 번 알린다
+        if (a.bad === 3) this.#do.tell(`「${a.name}」을 ${what} 못하고 있습니다`, why);
+      }
+      this.#looking.delete(a.id);
+      this.#save();
     }));
+  }
+  #halt(a: Auto, why: string): void {
+    Object.assign(a, { on: false, bad: 0, why });
+    this.#do.tell(`「${a.name}」을 멈췄습니다`, why);
   }
   async #start(a: Auto, now: number): Promise<void> {
     if (a.ran[0] && this.#do.busy(a.ran[0].term)) return;
-    if (a.ran.filter((r) => now - r.at < WITHIN).length >= MANY) {
-      a.on = false;
-      a.why = `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다`;
-      return this.#do.tell(`「${a.name}」을 멈췄습니다`, a.why);
-    }
+    if (a.ran.filter((r) => now - r.at < WITHIN).length >= MANY) return this.#halt(a, `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다`);
+    // 오르카가 꺼져 있으면 답이 없고, 그러면 오르카 쪽 자동화도 돌지 않는다
+    if (this.orca() && (await inOrca().catch(() => [])).some((x) => x.id === a.id && x.enabled)) return this.#halt(a, '오르카에서도 같은 자동화가 켜져 있어 멈췄습니다. 한쪽만 켜 주세요');
     const file = join(stateDir('autos'), `${a.id.replace(/[^\w-]/g, '')}.txt`);
     writeFileSync(file, a.prompt, { mode: 0o600 });
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다

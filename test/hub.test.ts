@@ -98,9 +98,9 @@ test('도는 일이 있으면 닫기 전에 무엇이 남았는지 알리고, �
   await wait(() => !row(term) && hub.view.closed.some((c) => c.term === term), '닫힘');
   // 가짜 Claude 는 끊겨도 등록부를 치우지 않는다. 진짜도 강제로 끄면 그렇다
   await wait(async () => { await hub.latest(); return !hub.board.cards.some((c) => c.sid === sid); }, '세션이 사라짐');
-  const back = await hub.reopen();
-  await wait(() => row(back!)?.state === 'idle', '되살아남');
-  assert.deepEqual([row(back!)!.sid, row(back!)!.name], [sid, '닫을 것']);
+  const back = (await hub.reopen())!.term;
+  await wait(() => row(back)?.state === 'idle', '되살아남');
+  assert.deepEqual([row(back)!.sid, row(back)!.name], [sid, '닫을 것']);
   assert.ok(!hub.view.closed.some((c) => c.term === term));
   await assert.rejects(hub.open({ folder: r.home, claude: true, sid }), /이미 다른 칸에 열려/);
 });
@@ -172,7 +172,7 @@ test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여�
   await hub.latest();
   assert.deepEqual(hub.view.closed.filter((x) => x.term.startsWith('other_')).map((x) => [x.term, x.name]).sort(), [['other_s-moved', c.name], ['other_s-short', '오르카 s-short']]);
   assert.equal(await hub.reopen(), null, '⌘⇧T 는 여기서 닫은 것만 되살린다');
-  const t = (await hub.reopen('other_s-moved'))!;
+  const t = (await hub.reopen('other_s-moved'))!.term;
   await wait(() => row(t)?.state === 'idle', '이어 열림');
   assert.deepEqual([row(t)!.sid, row(t)!.name, hub.view.closed.map((x) => x.term)], ['s-moved', c.name, ['other_s-short']]);
 });

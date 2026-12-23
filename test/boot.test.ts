@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createHmac } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server as HttpServer } from 'node:http';
 import { createConnection, createServer as createNetServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -20,13 +21,13 @@ const tmp = mkdtempSync(join(tmpdir(), 'gj-boot-'));
 const script = (name: string, body: string) => { const p = join(tmp, name); writeFileSync(p, body); return p; };
 /** contract 1 만 흉내 내는 서버. 뜰 때마다 pid 를 남긴다 */
 const server = script('server.mjs', `
+import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { appendFileSync, writeFileSync } from 'node:fs';
 const state = process.env.GYEOLJAE_STATE, token = 'tok-' + process.pid;
 const s = createServer((q, r) => {
-  if (q.headers.authorization !== 'Bearer ' + token) { r.statusCode = 401; return r.end(); }
-  r.writeHead(200, { 'content-type': 'text/event-stream' });
-  r.write('data: {"type":"badge","count":0}\\n\\n');
+  const n = new URL(q.url, 'http://x').searchParams.get('n');
+  r.end(createHmac('sha256', token).update('ade:' + s.address().port + ':' + n).digest('hex'));
 });
 s.listen(0, '127.0.0.1', () => {
   writeFileSync(state + '/conn.json', JSON.stringify({ url: 'http://127.0.0.1:' + s.address().port, token }), { mode: 0o600 });
@@ -118,6 +119,11 @@ test('파일을 직접 실행하면 쓰는 법을 알리고, server 는 떠 있�
 
 const listen = (s: Server) => new Promise<void>((r) => s.listen(Number(process.env.PORT), '127.0.0.1', () => r()));
 const close = (s: Server) => new Promise((r) => s.close(r));
+/** 열쇠를 아는 서버. 자기 포트의 답만 낸다 */
+const genuine = (token: string) => {
+  const s: HttpServer = createServer((q, r) => { r.end(createHmac('sha256', token).update(`ade:${(s.address() as AddressInfo).port}:${new URL(q.url!, 'http://x').searchParams.get('n')}`).digest('hex')); });
+  return s;
+};
 const connFile = join(state, 'conn.json');
 const readConn = () => JSON.parse(readFileSync(connFile, 'utf8')) as { url: string; token: string };
 /** 뜨면 안 되는 자리에 쓴다 */
@@ -131,11 +137,7 @@ test('앱이 띄우는 서버에도 USER 와 LOGNAME 이 있다. 없으면 판�
 
 test('살아 있는 서버를 접속 파일이 가리키지 않으면 접속 파일을 다시 쓴다', async () => {
   const token = secret(), url = `http://127.0.0.1:${process.env.PORT}`;
-  const real = createServer((q, r) => {
-    if (q.headers.authorization !== `Bearer ${token}`) { r.statusCode = 401; return r.end(); }
-    r.writeHead(200, { 'content-type': 'text/event-stream' });
-    r.write('\n\n');
-  });
+  const real = genuine(token);
   await listen(real);
   try {
     rmSync(connFile, { force: true });
@@ -147,15 +149,45 @@ test('살아 있는 서버를 접속 파일이 가리키지 않으면 접속 파
   } finally { real.closeAllConnections(); await close(real); }
 });
 
-test('포트를 다른 프로그램이 쓰고 있으면 열쇠를 보내지 않고 까닭을 말한다', async () => {
-  const seen: unknown[] = [];
-  const other = createServer((q, r) => { seen.push(q.headers.authorization ?? q.headers.cookie); r.end('<!doctype html>남의 화면'); });
+test('포트를 다른 프로그램이 쓰고 있으면, 우리 서버인 척해도 열쇠를 보내지 않고 까닭을 말한다', async () => {
+  const token = secret(), twin = genuine(token);
+  await new Promise<void>((r) => twin.listen(0, '127.0.0.1', () => r()));
+  const twinAt = `http://127.0.0.1:${(twin.address() as AddressInfo).port}`;
+  let seen: unknown[] = [], hello: (path: string) => Promise<string> | string;
+  // 열쇠가 없으면 401 로 거절하고, 있으면 받아 주는 척한다
+  const other = createServer(async (q, r) => {
+    seen.push(q.headers.authorization ?? q.headers.cookie);
+    if (q.url!.startsWith('/hello')) return r.end(await hello(q.url!));
+    if (!q.headers.authorization) { r.statusCode = 401; return r.end(); }
+    r.writeHead(200, { 'content-type': 'text/event-stream' });
+    r.write('\n\n');
+  });
   await listen(other);
   try {
-    writeFileSync(connFile, JSON.stringify({ url: `http://127.0.0.1:${process.env.PORT}`, token: secret() }));
+    for (const [what, f] of Object.entries<typeof hello>({
+      '보통 개발 서버': () => '<!doctype html>남의 화면',
+      '물은 값을 되돌려 줌': (p) => p.split('n=')[1] ?? '',
+      '다른 포트의 우리 서버에 되물어 옴': async (p) => (await fetch(twinAt + p)).text(),
+    })) {
+      [seen, hello] = [[], f];
+      const conn = JSON.stringify({ url: `http://127.0.0.1:${process.env.PORT}`, token });
+      writeFileSync(connFile, conn);
+      await assert.rejects(startServer(never), /번을 다른 프로그램이 쓰고 있습니다/, what);
+      rmSync(connFile);
+      await assert.rejects(startServer(never), /번을 다른 프로그램이 쓰고 있습니다/, what);
+      assert.ok(!existsSync(connFile), `${what}: 접속 파일이 그쪽을 가리키지 않는다`);
+      assert.ok(seen.length > 0);
+      assert.deepEqual(seen.filter(Boolean), [], what);
+    }
+  } finally { for (const s of [other, twin]) { s.closeAllConnections(); await close(s); } }
+});
+
+test('빈 열쇠로는 아무나 답을 지어낼 수 있으므로 우리 서버로 치지 않는다', async () => {
+  const other = genuine('');
+  await listen(other);
+  try {
+    writeFileSync(connFile, JSON.stringify({ url: `http://127.0.0.1:${process.env.PORT}`, token: '' }));
     await assert.rejects(startServer(never), /번을 다른 프로그램이 쓰고 있습니다/);
-    assert.ok(seen.length > 0);
-    assert.deepEqual(seen.filter(Boolean), []);
   } finally { other.closeAllConnections(); await close(other); }
 });
 
@@ -167,4 +199,13 @@ test('포트를 쥐고 대답하지 않는 서버는 pid 를 알려 준다', asy
     rmSync(connFile, { force: true });
     await assert.rejects(startServer(never), new RegExp(`응답 없는 서버\\(pid ${process.pid}\\)`));
   } finally { for (const s of held) s.destroy(); await close(dumb); }
+});
+
+test('답을 끝맺지 않는 다른 프로그램은 멈춘 서버로 보지 않는다', async () => {
+  const other = createServer((_q, r) => { r.write('남의 화면'); });
+  await listen(other);
+  try {
+    rmSync(connFile, { force: true });
+    await assert.rejects(startServer(never), /번을 다른 프로그램이 쓰고 있습니다/);
+  } finally { other.closeAllConnections(); await close(other); }
 });

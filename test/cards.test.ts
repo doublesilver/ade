@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,9 +8,10 @@ import type { Session } from '../src/sources.ts';
 import { empty, type Digest } from '../src/transcript.ts';
 
 process.env.GYEOLJAE_STATE = mkdtempSync(join(tmpdir(), 'gj-'));
-const { deps, judgeInput, order, toCard } = await import('../src/cards.ts');
+const { board, deps, judgeInput, order, toCard } = await import('../src/cards.ts');
 const { settleAll } = await import('../src/check.ts');
-const { put } = await import('../src/state.ts');
+const { answered, put } = await import('../src/state.ts');
+const { HOLD } = await import('../src/words.ts');
 const dismiss = (key: string, why: '이미 처리함' | '물음이 아님') => put.set([key], { why, t: Date.now() });
 
 const T = Date.now() - 60_000;
@@ -117,14 +118,14 @@ test('카드의 어느 칸으로도 비밀값이 나가지 않는다', async () 
 });
 
 test('멈춘 세션을 「끝남」으로 보이지 않는다', () => {
-  assert.deepEqual([toCard(s('idle'), { ...empty(), stuck: { at: T, text: '사용량 한도' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '사용량 한도']]);
+  assert.deepEqual([toCard(s('idle'), { ...empty(), stuck: { at: T, text: '사용량 한도' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (사용량 한도)']]);
   assert.deepEqual([toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '지시를 받은 뒤 답 없이 멈췄습니다']]);
   assert.equal(toCard(s('idle'), empty()).lane, '끝남', '아직 아무 지시도 없는 새 세션');
 });
 
 test('일하던 중에 끊긴 세션은 멈췄다고 알리고, 막 바뀌는 순간에는 알리지 않는다', async () => {
   deps.ask = () => { throw new Error('부르면 안 됨'); };
-  const cut: Digest = { ...empty(), human: { at: T, text: '해줘' }, now: { at: T + 1, text: '파일을 고치는 중입니다.' } };
+  const cut: Digest = { ...empty(), human: { at: T, text: '해줘' }, now: { at: T + 1, text: '파일을 고치는 중입니다.' }, open: true };
   const c = toCard(s('idle'), cut);
   assert.deepEqual([c.lane, c.by, c.at], ['손이 필요한 것', 'none', T + 1]);
   assert.match(c.stuck, /끝맺지 못하고/);
@@ -132,7 +133,7 @@ test('일하던 중에 끊긴 세션은 멈췄다고 알리고, 막 바뀌는 �
   assert.equal(toCard({ ...s('idle'), since: T + 100 }, cut, T + 200).lane, '도는 중');
   assert.equal(toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } }, T + 200).lane, '도는 중');
   deps.ask = async () => verdict(raw);
-  const both = await done({ ...d('운영에 배포할까요?'), now: { at: T + 9, text: '알림을 받고 확인하는 중' } });
+  const both = await done({ ...d('운영에 배포할까요?'), now: { at: T + 9, text: '알림을 받고 확인하는 중' }, open: true });
   assert.deepEqual([both.lane, both.items.length, !!both.stuck], ['답할 것', 1, true], '남은 물음은 그대로 두고 멈춘 것도 보인다');
 });
 
@@ -163,7 +164,7 @@ async function done(g: Digest, state: Session['state'] = 'idle') { toCard(s(stat
 test('물음을 남긴 채 오류로 멈춰도 물음은 보인다', async () => {
   deps.ask = async () => verdict(raw);
   const c = await done({ ...d('한도 전 보고. 운영에 배포할까요?'), stuck: { at: T + 5, text: '사용량 한도' } });
-  assert.deepEqual([c.lane, c.items.length, c.stuck], ['답할 것', 1, '사용량 한도']);
+  assert.deepEqual([c.lane, c.items.length, c.stuck], ['답할 것', 1, '사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (사용량 한도)']);
   deps.ask = async () => verdict();
   assert.equal((await done({ ...d('물음 없는 보고'), stuck: { at: T + 5, text: '사용량 한도' } })).lane, '손이 필요한 것');
 });
@@ -221,4 +222,81 @@ test('남기는 기록은 본인만 읽을 수 있고, 치운 것은 파일에 �
   dismiss('남는 열쇠', '물음이 아님');
   for (const n of ['verdicts.json', 'dismissed.json']) assert.equal(statSync(at(n)).mode & 0o777, 0o600, n);
   assert.equal(JSON.parse(readFileSync(at('dismissed.json'), 'utf8'))['남는 열쇠'].why, '물음이 아님');
+});
+
+test('알림에 깨어나 도구만 돌리다 끊긴 세션도 멈췄다고 알린다', async () => {
+  deps.ask = async () => verdict();
+  const c = await done({ ...d('워커 셋을 띄웠습니다. 끝나면 이어서 하겠습니다.'), open: true });
+  assert.deepEqual([c.lane, c.stuck], ['손이 필요한 것', '하던 일을 끝맺지 못하고 멈췄습니다']);
+  assert.equal((await done(d('제대로 끝맺은 보고입니다.'))).lane, '끝남');
+});
+
+test('물음 창이 떠 있던 채로 꺼진 세션은 그 물음을 글로 답하실 수 있게 보인다', async () => {
+  deps.ask = async () => verdict();
+  const ask = { id: 'q1', at: T + 20, questions: [{ question: '운영에 배포할까요?', options: [{ label: '배포' }, { label: '내일' }] }] };
+  for (const g of [{ ...d('조사를 시작했습니다.'), ask, open: true }, { ...d(), ask, open: true }]) {
+    const c = await done(g);
+    assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.options, i.kind])], ['답할 것', [['운영에 배포할까요?', ['배포', '내일'], '승인']]]);
+    assert.notEqual(c.by, 'window', '창은 이미 없다');
+    assert.ok(c.key && c.stuck, '치울 수 있고, 멈춘 것도 보인다');
+    dismiss(c.key, '이미 처리함');
+    assert.equal(toCard(s('idle'), g).lane, '끝남');
+  }
+  const other = { ...d(), ask: { ...ask, id: 'q2' }, open: true };
+  answered.set(['a|q2|0'], { how: 'unknown', why: '모름', t: Date.now() });
+  const c = toCard(s('idle'), other);
+  assert.deepEqual([c.lane, c.items.length, c.sent?.how], ['손이 필요한 것', 0, 'unknown'], '답을 보냈으면 다시 묻지 않는다');
+});
+
+test('은석님이 직접 멈추신 세션은 손이 필요한 것이 아니다', async () => {
+  deps.ask = () => { throw new Error('부르면 안 됨'); };
+  const g: Digest = { ...d(), now: { at: T, text: '파일을 고치는 중입니다.' }, halted: true };
+  const c = toCard(s('idle'), g);
+  assert.deepEqual([c.lane, c.stuck, c.halted], ['끝남', '', true]);
+  assert.equal(toCard(s('working'), g).halted, false);
+  deps.ask = async () => verdict(raw);
+  const both = await done({ ...d('멈추기 전 보고. 운영에 배포할까요?'), halted: true });
+  assert.deepEqual([both.lane, both.halted], ['답할 것', true], '남은 물음은 그대로다');
+});
+
+test('한도에 걸려도 20초는 다른 계정으로 넘어가는지 지켜본다', async () => {
+  const now = Date.now(), at = (ago: number, text = "You've hit your weekly limit · resets 3am"): Digest => ({ ...d(), stuck: { at: now - ago, text } });
+  const of = (x: Session, g: Digest) => { const c = toCard(x, g, now); return [c.lane, c.stuck]; };
+  assert.deepEqual(of(s('idle'), at(15_000)), ['도는 중', '']);
+  assert.deepEqual(of(s('idle'), at(21_000)), ['손이 필요한 것', "사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (You've hit your weekly limit · resets 3am)"]);
+  assert.deepEqual(of(s('idle'), at(21_000, 'Login reached its time limit · Please run /login')), ['손이 필요한 것', 'API 오류로 멈췄습니다. (Login reached its time limit · Please run /login)']);
+  deps.ask = async () => verdict();
+  const g = { ...d('물음 없는 보고입니다.'), stuck: { at: now - 15_000, text: '한도' } };
+  toCard(s('idle'), g, now);
+  await settle();
+  assert.equal(toCard(s('idle'), g, now).lane, '도는 중');
+  assert.equal(toCard(s('idle'), g, now + 10_000).lane, '손이 필요한 것');
+  const w = (ago: number, waitingFor = 'input needed') => toCard({ ...s('window'), since: now - ago, waitingFor }, empty(), now).lane;
+  assert.deepEqual([w(5000), w(21_000), w(5000, 'permission prompt')], ['도는 중', '손이 필요한 것', '손이 필요한 것']);
+});
+
+test('칸이 빠진 판정은 저장하지 않고, 한 세션의 오류가 다른 세션을 멈추지 않는다', async () => {
+  for (const bad of [{}, { ...verdict(), title: undefined }, { ...verdict(), plans: undefined }, verdict({ ...raw, notes: undefined as never }), verdict({ ...raw, kind: '기타' as never })]) {
+    deps.ask = async () => bad as Verdict;
+    const c = await done(d(`깨질 보고 ${JSON.stringify(bad)}`));
+    assert.deepEqual([c.lane, c.by], ['답할 것', 'failed']);
+  }
+  // 선택지 칸이 빠진 물음 창: 카드를 만들다 오류가 난다
+  const file = (l: object) => { const p = join(mkdtempSync(join(tmpdir(), 'gj-')), 's.jsonl'); writeFileSync(p, `${JSON.stringify({ timestamp: new Date(T).toISOString(), ...l })}\n`); return p; };
+  const broken = file({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x', name: 'AskUserQuestion', input: { questions: [{ question: '?' }] } }] } }), good = file({ type: 'user', promptSource: 'typed', message: { content: '해줘' } });
+  const cards = await board([{ ...s('window'), sid: 'broken', path: broken }, { ...s('working'), sid: 'good', path: good }]);
+  assert.deepEqual(cards.map((c) => [c.sid, c.lane, c.by]), [['broken', '손이 필요한 것', 'failed'], ['good', '도는 중', 'none']]);
+});
+
+test('모델이 물음을 놓쳐도 마지막 줄의 물음은 올린다', async () => {
+  deps.ask = async () => verdict();
+  const c = await done(d('정리를 마쳤습니다.\n\n크롤러도 운영에 배포할까요?'));
+  assert.deepEqual([c.lane, c.items.map((i) => [i.ask, i.kind, i.verified])], ['답할 것', [['크롤러도 운영에 배포할까요?', '승인', true]]]);
+  assert.equal((await done(d('정리를 마쳤습니다. 더 필요하신 것이 있을까요?'))).lane, '끝남');
+});
+
+test('미루신 물음은 새 보고 없이 멈춰도 남고, 세션이 물은 적 없는 문장이면 단추를 주지 않는다', () => {
+  const human = { at: T - 1, text: `2. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n1. 「크롤러를 운영에 배포할까요?」\n3. 「운영 DB를 지울까요?」` };
+  const c = toCard(s('idle'), { ...empty(), human, humans: [human], held: [{ at: T - 9, text: '1. 크롤러를 운영에 배포할까요?' }], open: true });
+  assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.vague])], ['답할 것', [['크롤러를 운영에 배포할까요?', false], ['운영 DB를 지울까요?', true]]]);
 });

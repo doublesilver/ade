@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
-import { request } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createConnection, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { WebSocket } from 'ws';
+import { probe } from '../src/boot.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, wait, row, card } = r;
@@ -117,4 +122,111 @@ test('없는 폴더·없는 카드·사라진 칸에는 까닭을 말한다', as
   assert.equal((await r.post('send', { term: 'term_없음', sid: 'x', ids: [], text: '안녕' })).body.how, 'refused');
   const { folders } = JSON.parse((await call('/api/folders', { headers: { cookie } })).body) as { folders: string[] };
   assert.deepEqual(folders, ['~/projects/가나', '~/projects/다라']);
+});
+
+const proof = (token: string, at: number, n: string) => createHmac('sha256', token).update(`ade:${at}:${n}`).digest('hex');
+
+test('열쇠 없이 물으면 열쇠를 안다는 증명만 하고, 다른 포트에서 되물어 온 답은 받아들이지 않는다', async () => {
+  const n = randomBytes(16).toString('hex'), hi = await call(`/hello?n=${n}`);
+  assert.deepEqual([hi.status, hi.body], [200, proof(r.token, port, n)]);
+  assert.equal(await status(`/hello?n=${n}`, { headers: { host: 'evil.example' } }), 403);
+  for (const bad of ['', '?n=', `?n=${n.slice(1)}`, `?n=${'a'.repeat(65)}`, `?n=${n.toUpperCase()}g`, `?n=${n}%0a`]) assert.equal(await status(`/hello${bad}`), 400, bad);
+  assert.equal(await status(`/hello?n=${n}`, { method: 'POST' }), 401);
+  assert.equal(await probe(r.at(), r.token), 'ours');
+  assert.equal(await probe(r.at(), 'cd'.repeat(24)), 'other');
+  const relay = createServer(async (q, a) => { a.end((await call(q.url!)).body); });
+  await new Promise<void>((ok) => relay.listen(0, '127.0.0.1', ok));
+  assert.equal(await probe(`http://127.0.0.1:${(relay.address() as AddressInfo).port}`, r.token), 'other');
+  relay.closeAllConnections();
+  relay.close();
+});
+
+// ── 서버를 따로 띄워 본다. 집과 상태 폴더는 임시이고, open 은 받은 인자만 적는 가짜다 ──
+const TOKEN = 'cd'.repeat(24);
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+function alone(at: number, args: string[] = [], env: Record<string, string> = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'gj-srv-')), state = join(home, 'state'), bin = join(home, 'bin'), opened = join(home, 'opened');
+  for (const d of [state, bin, join(home, '.claude/sessions'), join(home, '.claude/projects')]) mkdirSync(d, { recursive: true, mode: 0o700 });
+  writeFileSync(join(state, 'token'), TOKEN, { mode: 0o600 });
+  writeFileSync(join(bin, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`);
+  chmodSync(join(bin, 'open'), 0o755);
+  const p = spawn(process.execPath, [new URL('../src/server.ts', import.meta.url).pathname, ...args], { env: { HOME: home, PATH: bin, GYEOLJAE_STATE: state, PORT: String(at), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { said += d; });
+  const gone = new Promise<number | null>((ok) => p.on('exit', (code) => ok(code)));
+  return { p, home, gone, said: () => said, opened: () => (existsSync(opened) ? readFileSync(opened, 'utf8').trim() : ''), alive: () => p.exitCode === null && p.signalCode === null, stop: async () => { if (p.exitCode === null && p.signalCode === null) p.kill(); await gone; } };
+}
+const free = () => new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address() as AddressInfo; s.close(() => ok(p)); }); });
+
+test('열쇠 없는 연결도, 붙잡지 못한 오류도 서버를 끄지 못한다. 두 번째로 켜면 떠 있는 서버의 한 번짜리 주소를 연다', async () => {
+  const hook = join(mkdtempSync(join(tmpdir(), 'gj-hook-')), 'throw.mjs');
+  writeFileSync(hook, `process.on('SIGUSR2', () => { throw new Error('시험으로 던진 오류'); });`);
+  const at = await free(), a = alone(at, [], { NODE_OPTIONS: `--import=${hook}` });
+  try {
+    await wait(() => a.said().includes('ADE: http'), '서버가 뜸');
+    const dial = (auth: string, cut = false) => new Promise<string>((ok) => {
+      const s = createConnection(at, '127.0.0.1');
+      let got = '';
+      s.on('data', (d) => { got += d; }).on('error', () => {}).on('close', () => ok(got));
+      s.write(Buffer.from(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${at}\r\nOrigin: http://127.0.0.1:${at}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer ${auth}\r\n\r\n`, 'latin1'), () => cut && s.resetAndDestroy());
+      s.on('end', () => s.end());
+    });
+    // 길이만 맞춘 비ASCII, 짧은 것, 긴 것
+    for (const auth of [`${'a'.repeat(47)}\xe9`, 'a', 'a'.repeat(500)]) assert.match(await dial(auth), /^HTTP\/1\.1 403/, auth.slice(0, 5));
+    // 거절하는 답을 쓰기 전에 끊어 버린다
+    for (let i = 0; i < 20; i++) await dial('a', true);
+    await sleep(200);
+    assert.ok(a.alive(), a.said());
+    assert.doesNotMatch(a.said(), /Error/, '여기까지는 오류로 남을 일도 아니다');
+    a.p.kill('SIGUSR2');
+    await wait(() => a.said().includes('시험으로 던진 오류') || !a.alive(), '적힘');
+    assert.equal(await probe(`http://127.0.0.1:${at}`, TOKEN), 'ours', '오류를 적고 계속 돈다');
+
+    const b = alone(at, ['--open']);
+    await b.gone;
+    await sleep(100);
+    assert.match(b.opened(), new RegExp(`^http://127\\.0\\.0\\.1:${at}/\\?k=[0-9a-f]{48}$`), b.said());
+    assert.equal((await fetch(b.opened(), { redirect: 'manual' })).status, 303);
+  } finally { await a.stop(); }
+});
+
+test('포트를 잡지 못하면 돌지 않고 끝난다', async () => {
+  for (const bad of [1, 99999]) {
+    const a = alone(bad);
+    await Promise.race([a.gone, sleep(10_000)]);
+    const up = a.alive();
+    await a.stop();
+    assert.ok(!up, `${bad}번: ${a.said()}`);
+    assert.match(a.said(), /EACCES|ERR_SOCKET_BAD_PORT/);
+  }
+});
+
+test('포트를 차지한 프로그램에는 열쇠를 보내지 않고, 돌려받은 주소를 그대로 열지 않는다', async () => {
+  const twinAt = port;
+  let seen: string[] = [], hello = async (_n: string) => '', back = '';
+  const other = createServer(async (q: IncomingMessage, a: ServerResponse) => {
+    seen.push(String(q.headers.authorization ?? q.headers.cookie ?? ''));
+    if (q.url!.startsWith('/hello')) return a.end(await hello(q.url!.split('n=')[1]));
+    if (q.url === '/api/ticket') return a.end(JSON.stringify({ url: back }));
+    if (!q.headers.authorization) { a.statusCode = 401; return a.end(); }
+    a.writeHead(200, { 'content-type': 'text/event-stream' });
+    a.write('\n\n');
+  });
+  await new Promise<void>((ok) => other.listen(0, '127.0.0.1', ok));
+  const at = (other.address() as AddressInfo).port;
+  const run = async () => { seen = []; const a = alone(at, ['--open']), code = await a.gone; await sleep(100); return { code, opened: a.opened(), said: a.said(), keys: seen.filter((s) => s.includes(TOKEN)).length }; };
+  try {
+    back = '/Users/Shared/planted.app';
+    for (const f of [async () => '', async (n: string) => n, async (n: string) => (await call(`/hello?n=${n}`)).body, async (n: string) => proof(TOKEN, twinAt, n)]) {
+      hello = f;
+      const got = await run();
+      assert.deepEqual([got.code, got.opened, got.keys], [1, '', 0]);
+      assert.match(got.said, /다른 프로그램이 쓰고 있습니다/);
+    }
+    // 열쇠를 아는 쪽이 준 것이라도 표만 받는다
+    hello = async (n) => proof(TOKEN, at, n);
+    for (back of ['/Users/Shared/planted.app', 'http://evil.example/', `http://evil.example/?k=${'a'.repeat(47)}`, `-a Calculator ?k=${'A'.repeat(48)}`]) assert.deepEqual((await run()).opened, '', back);
+    back = `http://evil.example/?k=${'a'.repeat(48)}`;
+    assert.equal((await run()).opened, `http://127.0.0.1:${at}/?k=${'a'.repeat(48)}`);
+  } finally { other.closeAllConnections(); other.close(); }
 });
