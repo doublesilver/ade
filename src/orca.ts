@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { sys, type Live, type Status } from './live.ts';
 import { prompt } from './prompt.ts';
+import { transcriptOf } from './sources.ts';
 import type { Layout } from './tabs.ts';
 
 export type Theirs = {
   /** 오르카의 칸 번호 「탭:칸」 */
   key: string;
-  /** 꺼져 있는 대화면 0 */
-  pid: number; sid: string; folder: string; status: Status | 'off';
+  /** 꺼져 있는 대화면 0. gone 은 꺼져 있는데 대화 기록마저 지워져 이을 수 없는 것 */
+  pid: number; sid: string; folder: string; status: Status | 'off' | 'gone';
   /** 은석님이 오르카 탭에 붙이신 이름과, 오르카가 지은 이름 */
   name: string; title: string;
   since: number;
@@ -55,14 +56,14 @@ export async function theirs(lives: Live[]): Promise<Theirs[]> {
   const out = lives.filter((l) => !l.term), at = await panes(out.map((l) => l.pid)), b = book();
   const named = (key: string) => { const t = b.tabs.get(tabOf(key)); return { key, name: t?.customTitle?.trim() ?? '', title: t?.generatedTitle?.trim() ?? '' }; };
   const on: Theirs[] = out.flatMap((l) => { const x = at.get(l.pid); return x ? [{ ...named(x.key), term: x.term, pid: l.pid, sid: l.sid, folder: l.cwd, status: l.status, since: l.since }] : []; });
-  const off: Theirs[] = b.asleep.flatMap((s) => {
+  const off = await Promise.all(b.asleep.flatMap((s) => {
     const { id = '', cwd = '' } = s.providerSession ?? {};
     // 그 칸에 다른 대화가 떠 있거나, 그 대화가 다른 데 떠 있으면 꺼진 것이 아니다
     return s.agent === 'claude' && id && cwd && b.tabs.has(tabOf(s.paneKey)) && !on.some((x) => x.key === s.paneKey) && !lives.some((l) => l.sid === id)
-      ? [{ ...named(s.paneKey), term: '', pid: 0, sid: id, folder: cwd, status: 'off' as const, since: s.updatedAt ?? 0 }] : [];
-  });
+      ? [transcriptOf(id, cwd).then((path): Theirs => ({ ...named(s.paneKey), term: '', pid: 0, sid: id, folder: cwd, status: path ? 'off' : 'gone', since: s.updatedAt ?? 0 }))] : [];
+  }));
   const order = (x: Theirs) => b.tabs.get(tabOf(x.key))?.at ?? Infinity;
-  return [on, off].flatMap((g) => g.toSorted((x, y) => order(x) - order(y)));
+  return [on, ...['off', 'gone'].map((s) => off.filter((x) => x.status === s))].flatMap((g) => g.toSorted((x, y) => order(x) - order(y)));
 }
 
 /** 오르카에서 한 탭에 나눠 두신 모양. 이미 옮겨 온 칸(moved: 칸 번호 → 우리 터미널)만 담는다 */
@@ -82,11 +83,17 @@ export const ORCA_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca';
 export const orca = async (...args: string[]) => JSON.parse(await sys.run(ORCA_CLI, [...args, '--json'])) as { ok?: boolean; result?: any };
 /** 끄면 사라질 글이 그 화면에 있으면 옮기지 않을 까닭을, 없으면 '' 을 준다 */
 export async function unsaid(term: string): Promise<string> {
-  const t = (await orca('terminal', 'read', '--terminal', term, '--screen').catch(() => null))?.result?.terminal as { source?: string; tail?: string[] } | undefined;
+  const t = (await orca('terminal', 'read', '--terminal', term, '--screen').catch(() => null))?.result?.terminal as { source?: string; tail?: string[]; draft?: string } | undefined;
   if (t?.source !== 'screen' || !t.tail) return '오르카 화면을 읽지 못해 쓰다 만 글이 있는지 모릅니다. 오르카를 켜 두고 다시 해 주세요';
-  const p = prompt(t.tail.join('\n'));
-  if (p.draft === null) return '입력 칸이 보이지 않습니다. 떠 있는 창이나 기록 보기를 닫고 다시 해 주세요';
-  return p.draft ? `입력 칸에 쓰다 만 글이 있습니다: 「${p.draft.slice(0, 40)}」` : p.stashed ? '치워 두신 글(⌃S)이 있습니다' : '';
+  // 오르카는 입력 칸의 글을 화면에서 지우고 따로 준다. Claude 가 흐리게 띄운 추천 글도 섞이는데, 가를 길이 없다
+  const p = prompt(t.tail.join('\n')), draft = t.draft?.trim() || p.draft;
+  if (draft === null) return '입력 칸이 보이지 않습니다. 떠 있는 창이나 기록 보기를 닫고 다시 해 주세요';
+  return draft ? `입력 칸에 글이 있습니다: 「${draft.slice(0, 40)}」. 옮기면 사라지니 먼저 보내거나 지워 주세요(흐린 글이면 Claude 가 띄운 추천입니다)` : p.stashed ? '치워 두신 글(⌃S)이 있습니다' : '';
+}
+/** 꺼져 있는 대화가 있던 칸의 터미널 번호. 그 칸에 셸이 살아 있으면 다른 일을 하고 계실 수 있어 '' 을 준다 */
+export async function asleepAt(key: string): Promise<string> {
+  const all = (await orca('terminal', 'list', '--limit', '1000').catch(() => null))?.result?.terminals as { handle: string; tabId: string; leafId: string; connected: boolean }[] | undefined;
+  return all?.find((t) => `${t.tabId}:${t.leafId}` === key && !t.connected)?.handle ?? '';
 }
 /** 비어 있는 칸을 닫는다. 그대로 두면 오르카를 다시 켤 때 옮겨 온 대화를 거기서도 이어 띄운다 */
 export const closeThere = async (term: string): Promise<boolean> => !!(await orca('terminal', 'close', '--terminal', term).catch(() => null))?.ok;

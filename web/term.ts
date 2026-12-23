@@ -6,20 +6,15 @@ import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
+import { filesIn, pathsOf, type FileHooks } from './files.ts';
 import { refreshOnReturn, type Refresh } from './ime/refresh.ts';
 import { textKeys, type TextKeys } from './ime/text.ts';
 import { keyText, letter } from './keys.ts';
 import type { Wire } from './wire.ts';
 
-export type TermHooks = {
+export type TermHooks = FileHooks & {
   /** 터미널 속 주소를 눌렀을 때. 열지는 부르는 쪽이 정한다 */
   link(url: string, at: MouseEvent): void;
-  /** 화면 아래에 잠깐 보일 한 줄(붙여넣기 실패 등) */
-  note(text: string): void;
-  /** 그림을 파일로 저장하고 그 자리를 돌려준다 */
-  savePicture(picture: Blob): Promise<string>;
-  /** 끌어다 놓은 파일의 진짜 자리. 알 수 없으면 '' */
-  pathOf(file: File): string;
   copied?(text: string): void;
 };
 export type TermView = {
@@ -55,8 +50,6 @@ export function tidy(text: string, from = 0): string {
   if (!Number.isFinite(gutter)) return '';
   return [first.slice(Math.max(0, gutter - from)), ...rest.map((l) => l.slice(gutter))].join('\n');
 }
-/** 셸과 Claude 가 같은 파일로 읽게 빈칸과 특수문자를 막는다. 줄바꿈이 든 이름은 막을 길이 없다 */
-const quote = (path: string) => (/[\x00-\x1f\x7f]/.test(path) ? '' : path.replace(/[^a-zA-Z0-9_./@:\-\u0080-\uffff]/g, '\\$&'));
 
 export function openTerm(id: string, wire: Wire, hooks: TermHooks, px = 14): TermView {
   const el = document.createElement('div');
@@ -169,23 +162,15 @@ export function openTerm(id: string, wire: Wire, hooks: TermHooks, px = 14): Ter
   /** 파일과 그림은 경로로 붙인다. 그림 경로는 하나씩 따로 붙여야 Claude 가 [Image #1] 로 받는다 */
   async function pasteFiles(files: File[]): Promise<void> {
     if (!ready()) return;
-    const paths = await Promise.all(files.map(async (f) => {
-      const path = hooks.pathOf(f);
-      if (path || !f.type.startsWith('image/')) return path;
-      return hooks.savePicture(f).catch((e: Error) => { hooks.note(`그림을 저장하지 못해 붙이지 못했습니다(${e?.message || '까닭 모름'}).`); return null; });
-    }));
-    for (const path of paths) {
-      if (path === null) continue;
-      if (!path || !quote(path)) { hooks.note(path ? '이름에 줄바꿈이 든 파일이라 붙일 수 없습니다. 이름을 바꿔 주세요.' : '파일의 자리를 알 수 없어 붙이지 못했습니다. Finder 에서 끌어다 놓아 주세요.'); continue; }
+    for (const path of await pathsOf(files, hooks)) {
       if (!ready()) return;
       settle();
-      term.paste(PICTURE.test(path) ? quote(path) : `${quote(path)} `);
+      term.paste(PICTURE.test(path) ? path : `${path} `);
     }
   }
   const take = (data: DataTransfer | null) => {
-    const files = [...data?.files ?? []], text = data?.getData('text/plain') ?? '';
-    // 엑셀은 칸을 글과 그림으로 함께 준다. 진짜 파일이 아니면 글이 먼저다
-    if (files.length && (!text || files.some((f) => hooks.pathOf(f)))) void pasteFiles(files);
+    const files = filesIn(data, hooks), text = data?.getData('text/plain') ?? '';
+    if (files.length) void pasteFiles(files);
     else if (text) paste(text);
     else hooks.note('붙여 넣을 글이나 그림이 없습니다.');
   };

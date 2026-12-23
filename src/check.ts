@@ -18,6 +18,8 @@ export type Item = Omit<RawItem, 'options'> & {
   dropped: boolean;
   /** 앞에서 물었는데 은석님이 답을 미루신 물음인가 */
   left?: boolean;
+  /** 마지막 보고에서 세션이 이 물음에 붙인 번호. 카드가 따로 번호를 매기면 「2번 진행」이 세션에게는 다른 일이 된다 */
+  no?: string;
   at: number;
 };
 
@@ -32,7 +34,7 @@ export const sentences = (text: string) => text.split('\n').flatMap((l) => tidy(
 const tidy = (line: string) => line.replace(/^\s*(?:[-*•>]|#+|\d+[.)])\s+/, '').replace(/^\s*\|\s*|\s*\|\s*$/g, '').replace(/\s*\|\s*/g, ' · ').trim();
 /** 물음이 적힌 자리. line 은 줄 전체다 — 「23시 이후」 같은 조건은 물음 바로 옆에 붙어 있는 일이 많아 함께 보여야 한다.
  *  block 은 그 줄과 딸린 줄들(다음 번호나 제목 앞까지)로, 선택지·기한은 이 안에 있어야 인정한다 */
-export type Spot = { at: number; line: string; block: string };
+export type Spot = { at: number; line: string; block: string; no: string };
 const head = (l: string) => /^(?:#+\s|\s{0,1}\d+[.)]\s|\*\*\d+[.)])/.test(l);
 const numbered = (l: string) => /^(?:\s?|#+\s*)(?:\*\*)?\d+[.)](?=[\s*])|^\s*\|/.test(l);
 /** 그 줄이 든 번호 항목(표는 한 줄이 한 항목)의 첫 줄. 번호 항목 밖이면 -1 */
@@ -42,6 +44,7 @@ function owner(L: string[], i: number): number {
   // 빈 줄 뒤에 들여 쓰지 않고 시작한 글은 목록이 끝난 뒤의 말이다. 번호가 제목에 붙었으면 다음 제목까지가 그 항목이다
   return !/^#/.test(L[top]) && L.slice(top + 1, i + 1).some((l, n) => !L[top + n].trim() && /^[^\s\-*•>]/.test(l)) ? -1 : top;
 }
+const numberOf = (L: string[], i: number) => /^\s*(?:#+\s*)?(?:\*\*)?(\d+)[.)]|^\s*\|\s*(\d+)\s*\|/.exec(L[owner(L, i)] ?? '')?.slice(1).find(Boolean) ?? '';
 /** 추천이 이 물음에 대한 것인가. 다른 번호 항목에 적힌 추천을 옮겨 오면 「추천대로」 한 번으로 엉뚱한 답이 나간다 */
 function forThis(recommend: string, spot: Spot | undefined, reports: Report[]): boolean {
   const L = spot ? reports.find((r) => r.at === spot.at && r.text.includes(spot.block))?.text.split('\n') : undefined;
@@ -58,12 +61,12 @@ export function spots(quote: string, reports: Report[]): Spot[] {
     if (!inSource(quote, r.text)) continue;
     const L = r.text.split('\n'), rows = L.flatMap((l, i) => (inSource(quote, l) ? [i] : []));
     // 여러 줄에 걸친 문장은 한 줄로 찾을 수 없다
-    if (!rows.length) out.set(flat(quote), { at: r.at, line: tidy(quote), block: r.text });
+    if (!rows.length) out.set(flat(quote), { at: r.at, line: tidy(quote), block: r.text, no: '' });
     for (const i of rows) {
       let end = i + 1;
       while (end < L.length && end < i + 14 && !head(L[end])) end++;
       out.delete(flat(L[i]));
-      out.set(flat(L[i]), { at: r.at, line: tidy(L[i]), block: L.slice(Math.max(0, i - 2), end).join('\n') });
+      out.set(flat(L[i]), { at: r.at, line: tidy(L[i]), block: L.slice(Math.max(0, i - 2), end).join('\n'), no: numberOf(L, i) });
     }
   }
   return [...out.values()];
@@ -123,6 +126,7 @@ export function settle(raw: RawItem, reports: Report[], before: Report[]): Item 
     vague: !sure || (kind !== '손' && !ASKS.test(quote)),
     dropped: kind !== '손' && options.length < raw.options.length,
     at: spot?.at ?? 0,
+    no: spot?.at === reports.at(-1)?.at ? spot?.no : '',
   };
 }
 
@@ -131,9 +135,12 @@ export function settleAll(raws: RawItem[], reports: Report[], before: Report[]):
   const items = raws.flatMap((r) => { const i = settle(r, reports, before); return i ? [{ i, own: sentence(r.quote) }] : []; });
   const twin = (key: (x: (typeof items)[number]) => string, x: (typeof items)[number]) => items.some((y) => y !== x && flat(key(y)) === flat(key(x)));
   const told = items.map((x) => (twin((y) => y.i.said, x) ? { i: { ...x.i, said: x.own }, own: x.own } : x));
+  const bare = told.every((x) => !x.i.no);
   return told.map(({ i }, n) => {
-    const same = told.some((y, m) => m !== n && flat(y.i.said) === flat(i.said));
-    return { ...i, vague: i.vague || same, id: `${i.at}|${flat(i.said)}${same ? `|${n}` : ''}` };
+    const like = told.flatMap((y, m) => (flat(y.i.said) === flat(i.said) ? [m] : [])), same = like.length > 1;
+    // 두 목록에 같은 번호가 있으면 번호로는 가리킬 수 없다. 번호도 없이 같은 문장을 되풀이해 물었으면 차례로 가른다
+    const no = told.some((y) => y.i.no === i.no && y.i.quote !== i.quote) ? '' : same && bare ? String(like.indexOf(n) + 1) : i.no;
+    return { ...i, no, vague: i.vague || same, id: `${i.at}|${flat(i.said)}${same ? `|${n}` : ''}` };
   });
 }
 
@@ -151,10 +158,23 @@ const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(/<\/?pa
 /** 「아래는 아직 답하지 않았습니다」 아래에 적힌 물음들. 물음 속에 「」가 들어 있을 수 있어 줄 끝의 」까지로 본다 */
 export function holdRows(text: string): string[] {
   const L = rowsOf(text), n = L.lastIndexOf(HOLD);
-  return n < 0 ? [] : L.slice(n + 1).flatMap((l) => /^\d+\.\s*「(.+)」$/.exec(l)?.[1] ?? []);
+  return n < 0 ? [] : L.slice(n + 1).flatMap((l) => /^(?:\d+\.\s*)?「(.+)」$/.exec(l)?.[1] ?? []);
 }
 /** 답한 물음들. 물음이나 답 속에 「…」 → 가 또 있으면 어디까지가 물음인지 모르므로, 그럴 수 있는 것을 모두 준다 */
 const answeredRows = (text: string) => rowsOf(text).flatMap((l) => { const q = /^(?:\d+\.\s*)?「/.exec(l)?.[0].length; return q ? [...l.matchAll(/」\s*→/g)].map((m) => l.slice(q, m.index)) : []; });
+
+/** 글에서 짚으신 번호들. 「1, 2번」「1~3번」「1번부터 3번까지」「3번까지」를 낱낱으로 편다. 「2번 매장」은 물음의 번호가 아니다 */
+export function picked(text: string): Set<string> {
+  const out = new Set<string>(), run = /\d+(?:\s*번)?(?:\s*(?:,|·|\/|와|과|이랑|랑|하고|및|그리고|~|-|–|부터|에서)\s*\d+(?:\s*번)?)*/g;
+  for (const m of text.matchAll(run)) {
+    const after = text.slice(m.index + m[0].length);
+    if (!m[0].includes('번') || (/번$/.test(m[0]) && /^\s*(?:매장|지점|점포|출구|서버|기기|키오스크|좌석|룸|째)/.test(after))) continue;
+    const all = [...m[0].matchAll(/(\d+)(?:\s*번)?\s*(~|-|–|부터|에서)?/g)].map(([, n, to]) => ({ n: Number(n), to: !!to }));
+    all.forEach(({ n, to }, i) => { for (let k = n; k <= (to ? Math.min(all[i + 1]?.n ?? n, n + 50) : n); k++) out.add(String(k)); });
+    if (all.length === 1 && /^\s*까지/.test(after)) for (let k = 1; k < Math.min(all[0].n, 50); k++) out.add(String(k));
+  }
+  return out;
+}
 
 /** 은석님이 답을 미루신 물음. 이 화면이 만든 답(「아래는 아직 답하지 않았습니다」)과 「2번은 바꿔」처럼 번호로 일부만 답한 글에서 찾는다.
  *  held 는 미루신 물음이 적혀 있던 보고다. 거기에도 없는 문장은 세션이 물은 적 없는 것일 수 있어 단추로 허락하지 못하게 한다 */
@@ -166,7 +186,7 @@ export function leftovers(humans: Report[], before: Report[], held: Report[] = [
   }
   const last = humans.at(-1), asked = before.at(-1);
   if (last && asked && !last.text.includes(HOLD) && !/번만|나머지|전부|모두|다\s|둘\s*다/.test(last.text)) {
-    const told = new Set([...last.text.matchAll(/(\d+)\s*번/g)].map((m) => m[1]));
+    const told = picked(last.text);
     const rows = asked.text.split('\n').flatMap((l) => { const m = /^\s*(?:\*\*)?(\d+)[.)]\s/.exec(l); return m && /까요|주세요|주십시오/.test(l) ? [{ n: m[1], text: sentence(l) }] : []; });
     if (rows.some((r) => told.has(r.n))) for (const r of rows) if (!told.has(r.n)) open.set(flat(r.text), { at: asked.at, text: r.text });
   }

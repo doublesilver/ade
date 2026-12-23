@@ -302,6 +302,37 @@ test('미루신 물음은 새 보고 없이 멈춰도 남고, 세션이 물은 �
   assert.deepEqual([c.lane, c.items.map((i) => [i.said, i.vague])], ['답할 것', [['크롤러를 운영에 배포할까요?', false], ['운영 DB를 지울까요?', true]]]);
 });
 
+test('답을 읽고 보고까지 했는데 남아 있는 물음은 다시 보인다. 되물으신 물음이 영영 사라지지 않는다', async () => {
+  deps.ask = async () => verdict();
+  const q = '크롤러를 운영에 배포할까요?', hold = { at: T - 50, text: `1. 「문구를 바꿀까요?」 → 진행\n\n${HOLD}\n2. 「${q}」` }, before = [{ at: T - 60, text: `1. 문구를 바꿀까요?\n2. ${q}` }];
+  const g = (n: number, human: string, report = ''): Digest => ({ ...empty(), human: { at: T + n, text: human }, humans: [hold, { at: T + n, text: human }], before, reports: report ? [{ at: T + n + 1, text: report }] : [] });
+  const of = async (d: Digest) => { const c = await done(d); return [c.lane, c.items.map((i) => i.said), c.sent?.how]; };
+  const id = toCard(s('idle'), g(-10, '고마워', '네.')).items[0]?.id ?? (await done(g(-10, '고마워', '네.'))).items[0].id, mark = (o: object) => answered.set([`a|${id}`], { how: 'sent', why: '', t: T, ...o });
+  // 보내는 중이거나 아직 읽지 않았으면 다시 묻지 않는다
+  mark({});
+  assert.deepEqual(await of(g(-10, '고마워', '네.')), ['도는 중', [], 'sent']);
+  // 읽고 답했는데 정하신 말이 아니었으면 물음이 돌아온다
+  assert.deepEqual(await of(g(5, '이따 볼게요', '알겠습니다. 기다리겠습니다.')), ['답할 것', [q], undefined]);
+  mark({ how: 'unknown', why: '모름' });
+  assert.deepEqual(await of(g(-10, '고마워', '네.')), ['손이 필요한 것', [], 'unknown']);
+  assert.deepEqual(await of(g(6, '터미널에서 하신 다른 말', '그 일을 마쳤습니다.')), ['답할 것', [q], undefined], '받았는지 모르던 답도 거기서 끝난다');
+  // 똑똑히 정하셨으면 일이 끝난 뒤 「끝남」이다
+  mark({ final: true });
+  assert.deepEqual(await of(g(7, '네, 이제 진행해 주세요', '크롤러를 운영에 올렸습니다. 모두 끝났습니다.')), ['끝남', [], undefined]);
+});
+
+test('같은 물음을 뒤 보고에서 줄여 다시 물으면, 앞서 답하셨어도 다시 보인다', async () => {
+  const quote = '크롤러를 운영에 배포할까요?';
+  deps.ask = async () => verdict({ ...raw, quote });
+  const before = [{ at: T - 60, text: quote }], g: Digest = { ...empty(), human: { at: T + 5, text: '크롤러가 뭔가요?' }, humans: [{ at: T + 5, text: '크롤러가 뭔가요?' }], before, reports: [{ at: T + 6, text: '매장 정보를 모으는 프로그램입니다. 크롤러 운영 배포는 답을 기다리고 있습니다.' }] };
+  const c = await done(g), key = `a|${c.items[0].id}`;
+  assert.deepEqual([c.lane, c.items[0].at], ['답할 것', T - 60], '앞 보고의 물음이다');
+  answered.set([key], { how: 'sent', why: '', t: T + 1, final: true });
+  assert.deepEqual([toCard(s('idle'), g)].map((x) => [x.lane, x.items.length]), [['답할 것', 1]]);
+  answered.set([key], { how: 'sent', why: '', t: T + 8 });
+  assert.equal(toCard(s('idle'), g).items.length, 0, '방금 보내신 답은 아직 읽지 않았다');
+});
+
 test('기록을 아직 다 읽지 못한 세션은 「읽는 중」이고, 멈췄다거나 끝났다고 하지 않는다', async () => {
   deps.ask = () => { throw new Error('부르면 안 됨'); };
   const c = toCard({ ...s('idle'), since: T }, null, Date.now(), true);

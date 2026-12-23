@@ -70,5 +70,5 @@ class Marks<T extends { t: number }> {
 export type Reason = '이미 처리함' | '물음이 아님';
 /** 은석님이 치우신 카드와 물음 */
 export const put = new Marks<{ why: Reason; t: number }>('dismissed.json');
-/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
-export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number }>('answered.json');
+/** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. t 는 보내기 시작한 때라, 기록에 그 뒤의 말씀이 있으면 읽은 것이다. final 은 똑똑히 정하신 답이다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
+export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number; final?: boolean }>('answered.json');

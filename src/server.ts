@@ -192,7 +192,7 @@ export function app(port: number, hub: Hub, token: string): App {
         wires.set(m.id, w);
         return;
       }
-      if (m.do === 'type' && !NOT_TYPED.test(m.d)) hub.keyed.set(m.id, Date.now());
+      if (m.do === 'type' && !NOT_TYPED.test(m.d)) { hub.keyed.set(m.id, Date.now()); if (hub.hold(m.id, m.d)) return; }
       // 앞서 온 말이 먼저 가도록 줄이 이어지기를 기다린다
       (await wires.get(m.id))?.tell(m.do === 'type' ? { do: 'type', id: m.id, d: m.d } : m.do === 'size' ? { do: 'size', id: m.id, cols: m.cols, rows: m.rows } : { do: 'ack', id: m.id, size: m.size });
     });

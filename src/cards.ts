@@ -172,18 +172,22 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   const passing = idle && !!d?.stuck && now - d.stuck.at <= HANDOVER, halted = idle && !!d?.halted;
   const stuck = !idle || !d || halted || passing ? '' : d.stuck ? errorText(mask(d.stuck.text)) : !calm ? '' : d.human && !d.reports.length && !d.now ? SILENT : d.open ? CUT : '';
   // 물음 창이 떠 있던 채로 꺼진 세션. 창은 이제 없으므로 글로 답하실 수 있게 보통 물음으로 보인다
-  const lost = calm && d?.ask ? askItems(d.ask) : [], told = (i: Item) => answered.get(`${s.sid}|${i.id}`);
+  const lost = calm && d?.ask ? askItems(d.ask) : [];
+  /** 보내신 답 가운데 세션이 아직 읽고 보고하지 않은 것 */
+  const told = (i: Item) => { const a = answered.get(`${s.sid}|${i.id}`); return a && !(last && d!.human && d!.human.at >= a.t) ? a : null; };
+  /** 보고까지 하고도 남아 있는 물음은 다시 보인다. 되물으셨거나 아직 정하지 않으신 것이다. 미루셨던 물음만은 똑똑히 정하셨으면 거기서 끝난다 */
+  const done = (i: Item) => !!told(i) || (!!i.left && !!answered.get(`${s.sid}|${i.id}`)?.final);
   const base = {
     id: `${s.sid}:${s.pid}`, sid: s.sid, name, title: name, folder: s.folder, terminal: s.terminal, pid: s.pid, at: last?.at ?? d?.now?.at ?? d?.human?.at ?? 0,
-    items: lost.filter((i) => !told(i)), plans: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
+    items: lost.filter((i) => !done(i)), plans: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
     report: mask(last?.text ?? d?.now?.text ?? ''), order: mask(d?.human?.text ?? '').slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, halted, key: '', put: null as Reason | null, sent: null as Card['sent'],
   };
   /** 멈춘 때. 마지막 보고는 그보다 훨씬 앞일 수 있다 */
   const stopped = Math.max(base.at, d?.stuck?.at ?? s.since);
   if (s.state === 'window' && d?.ask) return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at: d.ask.at, items: askItems(d.ask) };
   // 무엇을 고르라는지 모르는 창은 한도 안내처럼 저절로 닫히는 것일 수 있다. 허락 창만은 바로 알린다
-  if (s.state === 'window' && s.waitingFor !== 'permission prompt' && now - s.since <= HANDOVER) return { ...base, lane: '도는 중', by: 'none' };
-  if (s.state === 'window') return { ...base, at: s.since, lane: '손이 필요한 것', by: 'none', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
+  if (s.state === 'window' && s.waitingFor !== 'permission prompt' && now - s.since <= HANDOVER) return { ...base, lane: '도는 중', by: 'window' };
+  if (s.state === 'window') return { ...base, at: s.since, lane: '손이 필요한 것', by: 'window', title: `${name}: ${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다` };
   // 막 띄워 아직 말을 나누지 않은 세션은 기록 파일이 없다
   if (!s.path && s.state === 'idle') return { ...base, lane: '끝남', by: 'none' };
   // 기록을 못 읽은 세션은 끝난 것이 아니라 모르는 것이다
@@ -193,7 +197,7 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   const left = leftovers(clean(d.humans), clean(d.before), clean(d.held)).filter((l) => !put.get(`${s.sid}|${l.id}`));
   const finish = (asked: Item[], reports: Report[], key: string, more: Pick<Card, 'by'> & Partial<Card>): Card => {
     const every = [...asked.map(raise), ...left.filter((l) => !asked.some((i) => sameAsk(l.said, i.quote))).map(raise), ...lost];
-    const items = every.filter((i) => !told(i)), sent = every.map(told).findLast(Boolean) ?? null;
+    const items = every.filter((i) => !done(i)), sent = every.map(told).findLast(Boolean) ?? null;
     // 물음이 담긴 보고 가운데 가장 최근 것을 원문으로 보여 준다
     const n = reports.findLastIndex((r) => items.some((i) => i.at === r.at)), src = reports[n];
     const at = stuck && !items.length ? stopped : Math.max(src?.at ?? base.at, base.items[0]?.at ?? 0), gone = items.length ? put.get(key)?.why ?? null : null;

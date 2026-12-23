@@ -30,11 +30,14 @@ test('떠 있는 것과 꺼져 있는 것을 오르카의 차례와 이름으로
   await busy.say('오래 걸리는 일');
   await wait(() => busy.status() === 'busy', '일함');
   // 그 칸에 다른 대화가 떠 있거나, 닫은 탭이거나, 다른 데 떠 있거나, Claude 가 아니다
-  for (const [key, sid, agent] of [['a1:11', '옛것'], ['zz:1', '닫은 탭'], ['c3:32', two.sid], ['c3:33', '남', 'codex']] as const) o.asleep(key, sid, other, agent);
+  for (const [key, sid, agent] of [['a1:11', '옛것'], ['zz:1', '닫은 탭'], ['c3:32', two.sid], ['c3:33', '남', 'codex'], ['a1:14', '기록이-지워진-대화']] as const) o.asleep(key, sid, other, agent);
   assert.deepEqual((await hub.theirs()).map((t) => [t.key, t.status, t.name, t.own, t.folder, t.term]), [
     ['a1:11', 'idle', '크롤러 작업', '크롤러 작업', '~/projects/가나', T(1)], ['a1:12', 'idle', '크롤러 작업', '크롤러 작업', '~/projects/가나', T(2)],
     ['b2:21', 'busy', '로그인 화면의 오류를 고쳐 주세요', '', '~/projects/다라', T(3)], ['c3:31', 'off', '옛 대화', '옛 대화', '~/projects/다라', ''],
+    // 고르시면 띄우지도 못하고 멈춘다. 왜 못 옮기는지 보이고 막는다
+    ['a1:14', 'gone', '크롤러 작업', '크롤러 작업', '~/projects/다라', ''],
   ]);
+  await assert.rejects(hub.bring('a1:14', '기록이-지워진-대화'), /대화 기록이 지워져/);
   assert.ok(!JSON.stringify(await hub.theirs()).includes('새면-안-됨'));
   await refused('b2:21', busy.sid, /일하는 중/);
   process.kill(busy.pid, 'SIGKILL');
@@ -42,7 +45,7 @@ test('떠 있는 것과 꺼져 있는 것을 오르카의 차례와 이름으로
 
 test('쓰다 만 글이 있거나 화면을 못 읽거나 그사이 움직였으면 끄지 않는다', async () => {
   o.draft(T(1), '아직 안 보낸 말');
-  await refused('a1:11', one.sid, /쓰다 만 글이 있습니다: 「아직 안 보낸 말」/);
+  await refused('a1:11', one.sid, /입력 칸에 글이 있습니다: 「아직 안 보낸 말」/);
   o.screens.set(T(1), { source: 'stream', tail: [] });
   await refused('a1:11', one.sid, /읽지 못해/);
   o.screens.set(T(1), { source: 'screen', tail: ['Showing detailed transcript'] });
@@ -71,13 +74,20 @@ test('옮기면 저쪽은 꺼지고, 대화·이름·번호·추론 강도·나�
   await wait(() => readFileSync(file(one.sid), 'utf8').includes('다 했습니다: 옮긴'), '답함');
   assert.equal(JSON.parse(readFileSync(file(one.sid), 'utf8').trim().split('\n').at(-1)!).effort, 'high');
   // 「닫은 세션」에 또 올라가지 않는다
-  assert.deepEqual([hub.view.closed, (await hub.theirs()).map((t) => t.key)], [[], ['c3:31']]);
+  assert.deepEqual([hub.view.closed, (await hub.theirs()).map((t) => t.key)], [[], ['c3:31', 'a1:14']]);
 });
 
-test('꺼져 있던 대화는 끄거나 닫을 것 없이 이어 띄운다', async () => {
-  const before = o.calls.length, { term, up } = await hub.bring('c3:31', off.sid);
-  assert.deepEqual([up, row(term)?.name, count(off.sid), o.calls.length - before], [true, '옛 대화', 1, 0]);
-  assert.deepEqual(await hub.theirs(), []);
+test('꺼져 있던 대화도 옮기면 오르카의 칸을 닫는다. 거기서 다시 여시면 두 곳에서 돈다', async () => {
+  const { term, up, note } = await hub.bring('c3:31', off.sid);
+  assert.deepEqual([up, note, row(term)?.name, count(off.sid), closed().at(-1)], [true, '', '옛 대화', 1, 'term_asleep-c3-31']);
+  assert.deepEqual((await hub.theirs()).map((t) => t.key), ['a1:14']);
+  // 그 칸의 셸에서 다른 일을 하고 계실 수 있다. 닫지 않고 알린다
+  const shut = await o.claude('9:8', '', other), was = closed().length;
+  process.kill(shut.pid, 'SIGKILL');
+  o.write('tabsByWorktree', 'repo::/z', [{ id: 'f6', customTitle: '셸이 산 칸' }]);
+  o.asleep('f6:61', shut.sid, other, 'claude', true);
+  assert.match((await hub.bring('f6:61', shut.sid)).note, /닫지 못했습니다.*그 칸을 닫아 주세요/);
+  assert.equal(closed().length, was);
 });
 
 test('여기서 뜨지 않으면 오르카의 칸을 닫지 않고, 못 띄웠으면 「닫은 세션」에 남긴다', async () => {

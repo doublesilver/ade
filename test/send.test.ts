@@ -67,8 +67,9 @@ test('입력 칸이 안 보이는 화면에는 아무것도 치지 않는다', a
 
 test('글머리와 글꼬리가 특별해도 글자 그대로 간다', async () => {
   const t = await r.claude();
-  for (const s of ['!2158 병합은 끝났습니다', '경로는 C:\\temp\\', '한 줄\n두 줄']) { assert.equal((await answer(t, s)).how, 'sent', s); await wait(() => row(t)?.state === 'idle', '답함'); }
-  assert.deepEqual(said(t).map((s) => s.trim()), ['!2158 병합은 끝났습니다', '경로는 C:\\temp\\', '한 줄\n두 줄']);
+  // 메신저에서 옮긴 글에는 글 방향을 바꾸는 안 보이는 글자가 섞인다. 남겨 두면 Claude 가 빼고 적어, 받은 것을 못 알아본다
+  for (const s of ['!2158 병합은 끝났습니다', '경로는 C:\\temp\\', '\u202a한 줄\u202c\u200e\u00ad만']) { assert.equal((await answer(t, s)).how, 'sent', s); await wait(() => row(t)?.state === 'idle', '답함'); }
+  assert.deepEqual(said(t).map((s) => s.trim()), ['!2158 병합은 끝났습니다', '경로는 C:\\temp\\', '한 줄만']);
   const old = row(t)!.sid;
   assert.equal((await answer(t, '/clear')).how, 'sent', '기록에 안 남아도 대화가 바뀐 것으로 안다');
   await wait(() => row(t)?.sid !== old, '새 대화');
@@ -132,7 +133,7 @@ test('넣은 글이 보이지 않거나 Enter 가 먹지 않으면 남았다고 
 
 test('긴 /goal 은 명령 낱말을 쳐서 넣고, 여느 긴 글에는 앞말을 붙인다', () => {
   const long = '가'.repeat(800);
-  assert.deepEqual([lead('짧은 말'), lead(long), lead(`/goal ${long}`), lead('/goal 짧은 일'), lead(`/Users/me/파일 ${long}`)], ['', LEAD, '/goal ', '', LEAD]);
+  assert.deepEqual([lead('짧은 말'), lead('두 줄도\n칸이 낮으면 꼬리표가 붙는다'), lead(long), lead(`/goal ${long}`), lead('/goal 짧은 일'), lead(`/Users/me/파일 ${long}`)], ['', LEAD, LEAD, '/goal ', '', LEAD]);
 });
 
 test('한 터미널에 둘을 함께 보내도 글이 섞이지 않는다', async () => {

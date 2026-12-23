@@ -25,9 +25,11 @@ const count = (sid: string) => regs().filter((e) => e.sessionId === sid).length;
 const pidOf = (sid: string) => regs().find((e) => e.sessionId === sid)!.pid as number;
 /** 말을 한 번 주고받고 쉬는 세션 */
 const talked = async (text: string) => { const t = await r.claude(); await say(t, text); await wait(() => row(t)?.state === 'idle', '쉼'); return { t, sid: row(t)!.sid }; };
+/** 진짜 ccr 처럼 뜨는 데 몇 초 걸리는 Claude */
+const slow = (s: number) => { const p = join(r.home, `slow-${s}`); writeFileSync(p, `#!/bin/sh\nsleep ${s}\nexec ${shell.claude} "$@"\n`, { mode: 0o755 }); return p; };
 /** Claude 를 직접 끄신다 */
 const quit = async (t: string, sid: string) => { hub.keyed.set(t, Date.now()); await terms.type(t, '/quit'); await sleep(80); await terms.type(t, '\r'); await wait(() => !count(sid), '나감'); };
-const host = async () => (await sys.run('/usr/sbin/lsof', ['-t', join(r.home, 'state', readdirSync(join(r.home, 'state')).find((f) => /^host-.*sock$/.test(f))!)])).split('\n').map(Number).find((p) => p && p !== process.pid)!;
+const host = r.hostPid;
 
 test('Claude 가 뜨기 전에 막아선 창은 결재함에 올라오고, 그 글이 화면에 남아도 끝나면 내려간다', async () => {
   // 앞의 글은 진짜 2.1.357 이 띄우는 창의 제목이다
@@ -139,6 +141,113 @@ test('Claude 를 끄신 뒤 ccr 이 잠깐 앞에 남아 있어도, 되살리기
   writeFileSync(go, '');
   shell.claude = bare;
   assert.deepEqual([row(t)!.sid, count(sid)], [sid, 1]);
+});
+
+test('같은 대화가 적힌 칸이 둘이면 되살려도 한 곳에만 뜬다', async () => {
+  const { t: a, sid } = await talked('두 칸의 일'), b = await hub.open({ folder: r.home, claude: false }), bare = shell.claude;
+  await quit(a, sid);
+  await terms.type(b, `${bare} --resume ${sid}\r`);
+  await wait(() => row(b)?.state === 'idle', '다른 칸에서 이으심');
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(a)?.state === 'lost' && row(b)?.state === 'lost' && !count(sid), '둘 다 끊김');
+  assert.equal(hub.count, -1, '끊긴 세션에 물음이 있는지는 모른다');
+  shell.claude = slow(2);
+  const both = await Promise.allSettled([hub.revive(a), hub.revive(b)]);
+  assert.deepEqual(both.map((x) => (x.status === 'rejected' ? (x.reason as Error).message : '')).sort(), ['', '이미 다른 칸에서 띄우는 중인 대화입니다']);
+  const [on, off] = both[0].status === 'fulfilled' ? [a, b] : [b, a];
+  await sleep(800);
+  await assert.rejects(hub.revive(off), /띄우는 중인 대화/);
+  await wait(() => row(on)?.state === 'idle', '되살아남');
+  await assert.rejects(hub.revive(off), /이미 다른 칸에 열려 있는/);
+  shell.claude = bare;
+  assert.deepEqual([count(sid), row(off)?.state], [1, 'lost']);
+  for (const t of [a, b]) await hub.close(t, true);
+});
+
+test('되살리는 동안은 띄우는 중으로 보이고, 끝내 뜨지 않으면 다시 되살리실 수 있다', async () => {
+  const { t, sid } = await talked('첫 일'), bare = shell.claude, boot = sys.bootFor;
+  await say(t, '오래 걸리는 일');
+  await wait(() => row(t)?.state === 'working', '일함');
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(t)?.state === 'lost' && !count(sid), '끊김');
+  await sleep(3200);
+  const from = told.length;
+  /** 누르신 뒤 다시 읽은 것부터, 뜰 때까지 보이는 상태들 */
+  const watch = async (until: () => unknown) => { const seen = new Set<string>(); await hub.latest(); await wait(() => { seen.add(row(t)!.state); return until(); }, '되살리기'); return [...seen]; };
+  shell.claude = slow(1.5);
+  await hub.revive(t);
+  assert.deepEqual(await watch(() => row(t)?.state === 'idle'), ['starting', 'idle']);
+  // 셸은 살아 있고 Claude 만 꺼진 것을 되살릴 때
+  await say(t, '오래 걸리는 일');
+  await wait(() => row(t)?.state === 'working', '일함');
+  process.kill(pidOf(sid), 'SIGKILL');
+  await wait(() => row(t)?.state === 'cut', '꺼진 것으로 보임', 12_000);
+  assert.equal(told.length - from, 1);
+  await hub.revive(t);
+  assert.deepEqual(await hub.revive(t), { note: '이미 띄우는 중입니다' });
+  assert.deepEqual(await watch(() => row(t)?.state === 'idle'), ['starting', 'idle']);
+  await quit(t, sid);
+  [shell.claude, sys.bootFor] = ['false', 700];
+  await wait(() => row(t)?.state === 'shell', '빈 셸');
+  await hub.revive(t);
+  assert.deepEqual(await watch(() => row(t)?.state === 'cut'), ['starting', 'cut']);
+  assert.match(card(t)!.title, /뜨지 않았습니다/);
+  [shell.claude, sys.bootFor] = [bare, boot];
+  await hub.revive(t);
+  await wait(() => row(t)?.state === 'idle', '되살아남');
+  await wait(() => card(t)?.stuck, '끝맺지 못한 일은 그대로 알림');
+  assert.equal(count(sid), 1);
+  await hub.close(t, true);
+});
+
+test('말을 나눈 적 없는 세션은 새로 띄우고, 꺼졌다고 하지 않는다', async () => {
+  const t = await r.claude(), from = told.length;
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(t)?.state === 'lost', '끊김');
+  await hub.revive(t);
+  await wait(() => row(t)?.state === 'idle', '새로 뜸');
+  await sleep(300);
+  assert.deepEqual([told.slice(from).filter((p) => p.path === `/s/${t}`), (await terms.text(t, 20)).includes('No conversation')], [[], false]);
+  await hub.close(t, true);
+});
+
+test('되살린 세션은 이미 보신 것이면 새로 끝난 것으로 보이지 않는다', async () => {
+  const one = await talked('보신 일'), two = await talked('못 보신 일'), me = {};
+  hub.looking.set(me, { terms: [one.t], front: true });
+  await wait(() => row(one.t)?.fresh === false && row(two.t)?.fresh, '하나만 보심');
+  hub.looking.delete(me);
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(one.t)?.state === 'lost' && row(two.t)?.state === 'lost', '끊김');
+  for (const x of [one, two]) { await hub.revive(x.t); await wait(() => row(x.t)?.state === 'idle' && card(x.t)?.by === 'model', '되살아남'); }
+  assert.deepEqual([row(one.t)!.fresh, row(two.t)!.fresh], [false, true]);
+  // 닫은 것 가운데 이미 다른 칸에 떠 있는 것은 ⇧⌘T 가 건너뛴다
+  await hub.close(one.t, true);
+  await hub.close(two.t, true);
+  await wait(() => !count(two.sid), '꺼짐');
+  const b = await hub.open({ folder: r.home, claude: false });
+  await terms.type(b, `${shell.claude} --resume ${two.sid}\r`);
+  await wait(() => row(b)?.state === 'idle', '다른 칸에서 이으심');
+  const back = (await hub.reopen())!.term;
+  await wait(() => row(back)?.state === 'idle', '되열림');
+  assert.equal(row(back)!.sid, one.sid);
+  for (const t of [b, back]) await hub.close(t, true);
+});
+
+test('Claude 를 여는 사이에 치신 글은 명령에 붙지 않고 뜬 뒤에 들어간다', async () => {
+  const port = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
+  const { on } = hub, web = app(port, hub, r.token);
+  await new Promise<void>((ok) => web.server.listen(port, '127.0.0.1', ok));
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie: `gyeoljae=${r.token}`, origin: `http://127.0.0.1:${port}` } });
+  await new Promise((ok) => ws.once('open', ok));
+  const t = await hub.open({ folder: r.home, claude: true });
+  ws.send(JSON.stringify({ do: 'watch', id: t }));
+  for (const d of '크롤러 로그를') { ws.send(JSON.stringify({ do: 'type', id: t, d })); await sleep(60); }
+  await wait(() => row(t)?.state === 'idle', '뜸');
+  ws.send(JSON.stringify({ do: 'type', id: t, d: ' 봐 주세요' }));
+  await wait(async () => (await terms.text(t, 4)).includes('❯ 크롤러 로그를 봐 주세요'), '친 차례 그대로');
+  ws.close(); web.close();
+  hub.on = on;
+  await hub.close(t, true);
 });
 
 test('일하던 Claude 가 죽으면 알리고, 그 셸에 이어 띄운다', async () => {

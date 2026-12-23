@@ -11,13 +11,15 @@ import { branchOf } from './git.ts';
 import { command, spec, typeWhenReady } from './launch.ts';
 import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
-import { closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
+import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
+import { inTurn } from './prompt.ts';
 import { send, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
 import type { Terms } from './terms.ts';
 import { digest, effortOf, within } from './transcript.ts';
+import { decides } from './words.ts';
 
 /** program: 셸에서 Claude 아닌 것이 돌고 있음 · cut: 일하던 Claude 가 꺼지고 빈 셸만 남음 · ended: 셸이 끝남 · lost: 맥이나 상주 프로세스가 꺼짐 */
 export type RowState = 'window' | 'working' | 'background' | 'idle' | 'shell' | 'program' | 'starting' | 'cut' | 'ended' | 'lost';
@@ -90,6 +92,10 @@ export class Hub {
   #since = new Map<string, { state: RowState; at: number }>();
   /** 이때까지는 Claude 가 뜨는 중으로 본다. 등록부에 적히기까지 잠깐을 「빈 셸」로 보이지 않기 위해서다 */
   #boot = new Map<string, number>();
+  /** 하던 대화를 이어 띄우는 터미널. 끝내 뜨지 않으면(failed) 다시 되살리실 수 있어야 한다 */
+  #tried = new Map<string, { sid: string; failed: boolean }>();
+  /** 띄우는 명령을 치기 전에 은석님이 치신 글. 먼저 들어가면 명령에 붙어 Claude 가 뜨지 않는다 */
+  #held = new Map<string, string[]>();
   /** Claude 가 없는 셸 앞에서 도는 프로그램 */
   #fronts = new Map<string, { at: number; cmd: string }>();
   /** 일하던 Claude 가 사라진 때. 계정을 바꾸느라 잠깐 꺼진 것인지 보고 나서 알린다 */
@@ -156,6 +162,8 @@ export class Hub {
 
   #shells = () => new Map([...this.#infos.values()].filter((i) => i.exit === null).map((i) => [i.pid, i.id]));
   #liveOf = (term: string) => this.#lives.find((l) => l.term === term);
+  /** Claude 가 뜨는 중인가. 맥이 바쁘면 오래 걸리므로, 앞에서 도는 것이 있으면 더 기다린다 */
+  #starting = (term: string, now = Date.now()) => { const till = this.#boot.get(term) ?? 0; return till > now || (!!this.#fronts.get(term)?.cmd && till > now - sys.bootFor); };
 
   async #refresh(): Promise<void> {
     const now = Date.now();
@@ -242,7 +250,7 @@ export class Hub {
       state = 'ended';
       line = info.exit < 0 ? `${m.cut ? '일하던 중에 ' : ''}셸이 꺼졌습니다(신호 ${-info.exit})` : `셸이 뜨자마자 끝났습니다(코드 ${info.exit})`;
     } else if (l) {
-      this.#boot.delete(term); this.#gone.delete(term);
+      this.#boot.delete(term); this.#gone.delete(term); this.#tried.delete(term);
       if (m.cut) cut(0);
       state = ({ waiting: 'window', busy: 'working', shell: 'background', idle: 'idle' } as const)[l.status];
       line = state === 'window' ? field(info.said[''] ?? '', 'msg') || card?.title || '고르는 창이 떠 있습니다'
@@ -252,22 +260,25 @@ export class Hub {
     } else {
       // 창의 글은 그 프로그램이 끝난 뒤에도 화면에 남는다. 앞에서 도는 것이 있을 때만 창으로 본다
       const front = this.#fronts.get(term)?.cmd ?? '', seen = front ? await this.terms.text(term, 40).catch(() => '') : '', gate = GATES.find(([re]) => re.test(seen));
-      const gone = this.#gone.get(term) ?? 0, touched = this.keyed.get(term) ?? 0, boot = this.#boot.get(term) ?? 0;
+      const gone = this.#gone.get(term) ?? 0, touched = this.keyed.get(term) ?? 0, starting = this.#starting(term, now), tried = this.#tried.get(term);
       if (gone && touched > gone) this.#gone.delete(term);
       else if (gone && now - gone > (front ? 20_000 : 3000)) cut(gone);
+      if (tried && !tried.failed && !starting && !front) { tried.failed = true; cut(now); }
       if (m.cut && touched > m.cut) cut(0);
-      state = gate ? 'window' : m.cut ? 'cut' : boot > now || (front && boot > now - 20_000) ? 'starting' : front ? 'program' : 'shell';
-      line = gate?.[1] ?? { cut: '일하던 Claude 가 꺼졌습니다. 되살리시면 하던 대화가 이어집니다', starting: 'Claude 를 띄우는 중입니다', program: front, window: '', shell: '' }[state as 'cut'];
+      state = gate ? 'window' : m.cut ? 'cut' : starting ? 'starting' : front ? 'program' : 'shell';
+      line = gate?.[1] ?? { cut: tried?.failed ? '되살렸지만 Claude 가 뜨지 않았습니다. 까닭은 터미널에 적혀 있고, 다시 되살리실 수 있습니다' : '일하던 Claude 가 꺼졌습니다. 되살리시면 하던 대화가 이어집니다', starting: 'Claude 를 띄우는 중입니다', program: front, window: '', shell: '' }[state as 'cut'];
     }
     const items = card && mine(card) ? card.items : [];
     if (items.length) line = items[0].ask;
     if (this.#since.get(term)?.state !== state) this.#since.set(term, { state, at: l?.since || now });
     const since = this.#since.get(term)!.at;
     if (since > m.seen && this.#watched(term)) this.tabs.set(term, { seen: now });
+    // 되살리면 상태가 바뀐 때는 새것이 된다. 새로 끝났는지는 마지막 보고가 언제 것인지로 본다
+    const told = card && (card.key || card.by !== 'pending') ? card.at : 0;
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, line, since, fresh: state === 'idle' && since > m.seen, sid: m.sid,
+      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid,
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
@@ -335,8 +346,8 @@ export class Hub {
     this.#keepAwake(rows.some((r) => r.state === 'working' || r.state === 'background'));
   }
 
-  /** 은석님 손을 기다리는 세션 수. 아직 읽지 못한 세션이 있어 0 이라고 할 수 없으면 -1 */
-  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) ? -1 : 0); }
+  /** 은석님 손을 기다리는 세션 수. 아직 읽지 못했거나 끊긴 세션이 있어 0 이라고 할 수 없으면 -1 */
+  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) || this.view.rows.some((r) => r.state === 'lost' && r.sid) ? -1 : 0); }
 
   /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 보고 계신 세션과, 켜기 전부터 있던 묵은 것은 알리지 않는다 */
   #tell(): void {
@@ -385,28 +396,51 @@ export class Hub {
     throw new Error(`없는 폴더입니다: ${folder}`);
   }
   async #start(id: string, tab: string, o: Open, then: () => void): Promise<string> {
-    if (o.sid) await this.#notTwice(o.sid);
-    const { cwd, note } = this.#folder(o.folder, o.sid);
+    if (o.sid) await this.#claim(id, o.sid);
     this.#opening.add(id);
-    // 여는 사이에 #infos 가 새것으로 바뀔 수 있으니, 받은 뒤에 적는다
-    try { const info = await this.terms.open(spec(id, tab, cwd, o.size ?? { cols: 120, rows: 40 })); this.#infos.set(id, info); then(); } finally { this.#opening.delete(id); }
-    if (o.claude) { this.#boot.set(id, Date.now() + 20_000); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l)).catch(() => {}); }
+    let note = '';
+    try {
+      const at = this.#folder(o.folder, o.sid), info = await this.terms.open(spec(id, tab, at.cwd, o.size ?? { cols: 120, rows: 40 }));
+      note = at.note;
+      // 여는 사이에 #infos 가 새것으로 바뀔 수 있으니, 받은 뒤에 적는다
+      this.#infos.set(id, info);
+      if (o.claude) { this.#launch(id, o.sid); this.#held.set(id, []); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l)).catch(() => {}).then(() => this.#let(id)); }
+      then();
+    } catch (e) { this.#boot.delete(id); this.#tried.delete(id); throw e; } finally { this.#opening.delete(id); }
     void this.refresh();
     return note;
+  }
+  /** 이 터미널에 Claude 를 띄운다고 적는다 */
+  #launch(term: string, sid = ''): void {
+    this.#boot.set(term, Date.now() + sys.bootFor);
+    this.#gone.delete(term);
+    if (sid) this.#tried.set(term, { sid, failed: false });
+    this.tabs.set(term, { cut: 0 });
+  }
+  /** 은석님이 치신 글을 쥐고 있어야 하면 받아 두고 true */
+  hold(term: string, d: string): boolean { return !!this.#held.get(term)?.push(d); }
+  /** 쥐고 있던 글을 넘긴다. 다 들어간 것을 보고 나서 놓아야, 뒤에 치신 글이 앞지르지 않는다 */
+  async #let(term: string): Promise<void> {
+    for (let h = this.#held.get(term); h?.length; h = this.#held.get(term)) { this.#held.set(term, []); await this.terms.type(term, h.join('')).catch(() => {}); }
+    this.#held.delete(term);
   }
   /** 셸에 칠 한 줄 */
   async #line(o: Pick<Open, 'sid' | 'auto' | 'folder'>): Promise<string> {
     const path = o.sid ? await transcriptOf(o.sid, untilde(o.folder)) : null;
-    return o.auto?.line ?? command(o.sid, path ? await effortOf(path).catch(() => '') : '');
+    // 말을 나눈 적 없는 세션은 기록이 없다. 이으려 하면 그런 대화가 없다며 꺼지므로 새로 띄운다
+    return o.auto?.line ?? (path ? command(o.sid, await effortOf(path).catch(() => '')) : command());
   }
-  /** 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
-  async #notTwice(sid: string): Promise<void> {
+  /** 이 대화를 이 터미널에서 띄우겠다고 잡는다. 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
+  async #claim(term: string, sid: string): Promise<void> {
     for (const end = Date.now() + 8000; ; await sleep(200)) {
       const l = (await live(this.#shells())).find((x) => x.sid === sid);
-      if (!l) return;
+      if (!l) break;
       if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
       if (Date.now() > end) throw new Error('방금 닫으신 대화가 아직 꺼지는 중입니다. 잠시 뒤 다시 눌러 주세요');
     }
+    // Claude 는 뜬 지 몇 초가 지나야 등록부에 적힌다. 확인하고 적는 사이에 기다리는 것이 없어야 한다
+    if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && this.#starting(t))) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
+    this.#launch(term, sid);
   }
   /** 닫는다. 도는 것이 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다. calm 은 여럿을 한꺼번에 정리하실 때다: 그사이 일을 시작했거나 끝났는지 모르면 닫지 않고 돌려준다 */
   async close(term: string, sure: boolean, calm = false): Promise<CloseAsk | null> {
@@ -419,6 +453,7 @@ export class Hub {
       running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], blind,
     };
     this.#closing.add(term);
+    this.#boot.delete(term); this.#tried.delete(term);
     if (l) this.#ending.add(l.pid);
     try {
       if (info) await this.terms.drop(term);
@@ -429,7 +464,7 @@ export class Hub {
   }
   /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것 */
   async reopen(term = ''): Promise<{ term: string; note: string } | null> {
-    const c: Closed | undefined = this.tabs.closed.find((x) => !this.#reopening.has(x.term) && (term ? x.term === term : !x.term.startsWith('other_')));
+    const c: Closed | undefined = this.tabs.closed.find((x) => !this.#reopening.has(x.term) && (term ? x.term === term : !x.term.startsWith('other_') && !this.#lives.some((l) => l.sid === x.sid)));
     if (!c) return null;
     this.#reopening.add(c.term);
     try {
@@ -458,6 +493,7 @@ export class Hub {
   async #bring(key: string, sid: string): Promise<{ term: string; note: string; up: boolean }> {
     const t = (await this.theirs()).find((x) => x.key === key && x.sid === sid);
     if (!t) throw new Error('그사이 바뀐 세션입니다. 목록을 다시 열어 주세요');
+    if (t.status === 'gone') throw new Error('대화 기록이 지워져 이을 수 없습니다');
     if (t.pid) {
       if (t.status === 'busy' || t.status === 'waiting') throw new Error(t.status === 'busy' ? '일하는 중이라 옮기지 않았습니다' : '고르는 창이 떠 있어 옮기지 않았습니다');
       const why = await unsaid(t.term), now = (await live(this.#shells())).find((l) => l.pid === t.pid);
@@ -487,7 +523,8 @@ export class Hub {
     // 계정을 묻는 창처럼 답하실 것이 떠도 여기로 온 것이다
     for (const end = Date.now() + sys.upFor; !this.#liveOf(term) && this.view.rows.find((r) => r.term === term)?.state !== 'window'; await sleep(200))
       if (Date.now() > end) return { term, up: false, note: '여기서 뜨지 않았습니다. 오르카의 칸은 그대로 두었습니다' };
-    if (t.term && !(await closeThere(t.term))) note ||= '옮겼지만 오르카의 칸을 닫지 못했습니다. 그 칸을 닫아 주세요';
+    const there = t.term || await asleepAt(key);
+    if (!there || !(await closeThere(there))) note = [note, '옮겼지만 오르카의 칸은 닫지 못했습니다. 거기서 다시 여시면 같은 대화가 두 곳에서 도니 그 칸을 닫아 주세요'].filter(Boolean).join('. ');
     return { term, note, up: true };
   }
   /** 끊긴 자리에 되살린다. 셸이었으면 빈 셸을 다시 열고, 셸은 살아 있고 Claude 만 꺼졌으면 그 셸에 이어 띄운다 */
@@ -501,20 +538,22 @@ export class Hub {
     const m = this.tabs.terms[term], info = this.#infos.get(term);
     if (!m || this.#liveOf(term)) return { note: '' };
     if (info?.exit !== null) {
-      if (m.sid) await this.#notTwice(m.sid);
+      // 띄울 수 없으면 왜 끝났는지 적힌 칸을 그대로 둔다
+      if (m.sid) await this.#claim(term, m.sid);
       if (info) await this.terms.drop(term);
       return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.folder, claude: !!m.sid, sid: m.sid }, () => {}) };
     }
-    if (!m.sid || (this.#boot.get(term) ?? 0) > Date.now()) return { note: '' };
+    if (!m.sid) return { note: '' };
+    if (this.#starting(term)) return { note: '이미 띄우는 중입니다' };
     await this.#front([info], true);
     if (this.#fronts.get(term)?.cmd) throw new Error(`이 셸에서 「${this.#fronts.get(term)!.cmd}」 이 돌고 있어 이어서 띄우지 않았습니다`);
-    await this.#notTwice(m.sid);
-    const { cwd, note } = this.#folder(m.folder, m.sid);
-    this.#boot.set(term, Date.now() + 20_000);
-    // 쓰다 만 명령이 있으면 지우고 친다
-    await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: m.folder })}\r`);
-    void this.refresh();
-    return { note };
+    await this.#claim(term, m.sid);
+    try {
+      const { cwd, note } = this.#folder(m.folder, m.sid);
+      // 쓰다 만 명령이 있으면 지우고 친다
+      await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: m.folder })}\r`);
+      return { note };
+    } catch (e) { this.#boot.delete(term); throw e; } finally { void this.refresh(); }
   }
   name(term: string, name: string): void { this.tabs.set(term, { name: name.trim().slice(0, 60) }); void this.refresh(); }
   resize(tab: string, path: number[], at: number): void { this.tabs.resize(tab, path, at); void this.refresh(); }
@@ -533,8 +572,8 @@ export class Hub {
     const n = o.n ?? '', going = this.#sends.get(n), before = n ? answered.get(`n|${n}`) : null;
     if (going) return going;
     if (before) return Promise.resolve({ how: before.how, why: before.why });
-    // 여기까지 온 뒤의 뜻밖의 오류는 글이 들어간 뒤일 수도 있다
-    const r = this.#answer(o).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
+    // 두 화면에서 거의 동시에 답하셔도 하나씩 한다. 뒤엣것은 앞 답이 적힌 것을 보고 거절된다. 여기까지 온 뒤의 뜻밖의 오류는 글이 들어간 뒤일 수도 있다
+    const r = inTurn(`답|${o.term}`, () => this.#answer(o)).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
     if (n) this.#sends.set(n, r);
     if (this.#sends.size > 200) this.#sends.delete(this.#sends.keys().next().value!);
     return r;
@@ -547,18 +586,18 @@ export class Hub {
     const no = (why: string): Sent => ({ how: 'refused', why }), l = this.#liveOf(o.term), card = this.board.cards.find((c) => c.terminal === o.term);
     if (l?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 보내 주세요');
     const keys = o.ids.map((i) => `${o.sid}|${i}`), marks = [...keys, ...(o.n ? [`n|${o.n}`] : [])];
-    // 두 화면에서 거의 동시에 답하시면 둘 다 여기까지 온다. 이 줄부터 표시를 적을 때까지 기다리는 것이 없어야 한 번만 나간다
-    if (!o.ids.every((i) => card?.items.some((x) => x.id === i)) || keys.some((k) => answered.get(k))) return no('그사이 물음이 바뀌었거나 이미 답하신 것입니다. 카드를 다시 보고 보내 주세요');
+    const at = Date.now();
+    if (!o.ids.every((i) => card?.items.some((x) => x.id === i))) return no(card?.by === 'pending' ? '새 보고를 읽는 중이라 보내지 않았습니다. 몇 초 뒤에 다시 보내 주세요' : '그사이 물음이 바뀌었거나 이미 답하신 것입니다. 카드를 다시 보고 보내 주세요');
     try {
       // 보내는 사이에 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
-      if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: Date.now() });
+      if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: at });
     } catch (e) { return no(`디스크에 적지 못해 보내지 않았습니다. 남은 공간을 봐 주세요 (${(e as Error).message})`); }
-    const at = Date.now();
     const r = await send(o.term, o.sid, o.text, {
       live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(o.term) ?? 0,
     });
     // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
-    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t: Date.now() }); } catch { /* 위에 적은 까닭 */ }
+    const final = card?.items.filter((i) => o.ids.includes(i.id) && r.how === 'sent' && decides(o.text, i.said)).map((i) => `${o.sid}|${i.id}`) ?? [];
+    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) { answered.set(marks, { how: r.how, why: r.why, t: at }); if (final.length) answered.set(final, { how: r.how, why: r.why, t: at, final: true }); } } catch { /* 위에 적은 까닭 */ }
     if (r.queued) this.#queued.push({ term: o.term, pid: l.pid, keys, at, text: o.text });
     log(`답:${r.how}`, o.sid);
     // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다

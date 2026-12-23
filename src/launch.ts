@@ -40,5 +40,6 @@ export async function typeWhenReady(terms: Terms, id: string, line: string): Pro
     if (now && now === last) break;
     last = now;
   }
-  await terms.type(id, `${line}\r`);
+  // 다른 세션이 그사이 넣은 글이 있으면 지우고 친다. 앞에 남아 있으면 없는 명령이 된다
+  await terms.type(id, `\x15${line}\r`);
 }

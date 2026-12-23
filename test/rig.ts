@@ -1,8 +1,14 @@
 // 서버를 통째로 세우는 시험 틀. 상태 폴더·집·Claude 를 모두 가짜로 바꿔, 진짜 세션과 계정을 건드리지 않는다.
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Verdict } from '../src/judge.ts';
+
+/** 판정 모델 대신, 마지막 보고(all 이면 모든 보고)에 적힌 「…까요?」 줄을 그대로 항목으로 만든다 */
+export const simple = (all = false) => async (text: string): Promise<Verdict> => {
+  const src = all ? text : text.split(/\[보고 \d+[^\]]*\]\n/).at(-1)!, items = [...new Set(src.split('\n').filter((l) => /까요\?$/.test(l)).map((l) => l.replace(/^\d+\. /, '')))];
+  return { title: '크롤러 손보기', items: items.map((l) => ({ ask: l, quote: l, kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' })), plans: [], done: '준비를 마쳤습니다', running: '' };
+};
 
 export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'gj-')));
@@ -12,11 +18,7 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) 
   const { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts'), { app } = await import('../src/server.ts');
   sys.home = home;
   Object.assign(shell, { file: '/bin/sh', args: [], claude: `${process.execPath} ${import.meta.dirname}/fake-claude.mjs ${home}` });
-  // 판정 모델 대신, 보고에 적힌 「…까요?」 줄을 그대로 항목으로 만든다
-  deps.ask = o.ask ?? (async (text) => {
-    const last = text.split(/\[보고 \d+[^\]]*\]\n/).at(-1)!, items = last.split('\n').filter((l) => /까요\?$/.test(l));
-    return { title: '크롤러 손보기', items: items.map((l) => ({ ask: l.replace(/^\d+\. /, ''), quote: l.replace(/^\d+\. /, ''), kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' })), plans: [], done: '준비를 마쳤습니다', running: '' };
-  });
+  deps.ask = o.ask ?? simple();
   const terms = new Terms(), hub = new Hub(terms);
   const wait = async <T>(f: () => T | Promise<T>, what: string, ms = 8000): Promise<NonNullable<Awaited<T>>> => {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) { const v = await f(); if (v) return v as NonNullable<Awaited<T>>; }
@@ -40,6 +42,8 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) 
   const card = (term: string) => hub.board.cards.find((c) => c.terminal === term);
   return {
     home, hub, terms, token, serve, at, post, wait, row, card,
+    /** 상주 프로세스의 번호. 이것만 끄면 맥이 꺼진 것과 같다 */
+    hostPid: async () => (await sys.run('/usr/sbin/lsof', ['-t', join(home, 'state', readdirSync(join(home, 'state')).find((f) => /^host-.*sock$/.test(f))!)])).split('\n').map(Number).find((p) => p && p !== process.pid)!,
     write: (name: string, v: unknown) => writeFileSync(join(home, name), typeof v === 'string' ? v : JSON.stringify(v)),
     /** 가짜 Claude 를 띄우고 쉬는 상태가 될 때까지 기다린다 */
     claude: async (folder = join(home, 'projects/가나'), extra: object = {}) => {

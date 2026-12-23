@@ -30,7 +30,7 @@ test('쉬는 것만 미리 골라져 있고, 고르신 것만 차례로 옮겨 �
   await press('3개 옮겨 오기', 'dialog');
   await c.until(`document.getElementById('theirs').textContent.startsWith('옮겨 오는 중')`);
   await c.until(`document.getElementById('toast').textContent.startsWith('2개를 옮겨 왔습니다')`, 30_000);
-  assert.match(await toast(), /「문서」 입력 칸에 쓰다 만 글이 있습니다: 「쓰는 중」/);
+  assert.match(await toast(), /「문서」 입력 칸에 글이 있습니다: 「쓰는 중」/);
   assert.deepEqual([row(T(1))?.name, row(T(2))?.tab === row(T(1))?.tab, [busy, back, left].map((x) => x.status())], ['크롤러 작업', true, ['busy', 'shell', 'idle']]);
   await c.until(`document.getElementById('theirs').textContent.startsWith('오르카에 세션 3개')`);
   assert.ok(await c.js(`document.querySelectorAll('.sess').length === 2`));
@@ -49,7 +49,7 @@ test('첫 세션이 여기서 뜨지 않으면 나머지는 오르카에 둔다'
   await c.until(`[...document.querySelectorAll('.sweep label input')].filter((x) => x.checked).length === 2`);
   [shell.claude, sys.upFor] = ['true', 800];
   await press('2개 옮겨 오기', 'dialog');
-  await c.until(`document.getElementById('toast').textContent.startsWith('1개를 옮겨 왔습니다')`, 20_000);
+  await c.until(`document.getElementById('toast').textContent.startsWith('0개를 옮겨 왔습니다')`, 20_000);
   [shell.claude, sys.upFor] = [bare, up];
   assert.match(await toast(), /나머지 1개는 오르카에 그대로 두었습니다.*오르카의 칸은 그대로 두었습니다/);
   assert.equal(six.status(), 'idle');

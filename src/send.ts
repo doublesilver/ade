@@ -23,8 +23,9 @@ export type Door = {
 };
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
-/** 터미널을 조종하는 글자는 버린다. 줄바꿈과 탭만 남긴다. 맥의 파일 이름은 한글이 자모로 풀려 있어, Claude 가 적는 대로 합쳐 둔다 */
-export const clean = (s: string) => s.normalize('NFC').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
+/** 터미널을 조종하는 글자와, Claude 가 받으며 버리는 보이지 않는 글자는 뺀다. 줄바꿈과 탭만 남긴다. 메신저에서 옮긴 글에는 글 방향 표시가 자주 섞여 있다.
+ *  맥의 파일 이름은 한글이 자모로 풀려 있어, Claude 가 적는 대로 합쳐 둔다 */
+export const clean = (s: string) => s.normalize('NFC').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200e\u200f\u202a-\u202e\u2061-\u206f\ufeff\ufff9-\ufffb\p{Co}]/gu, '').trim();
 /** 맨 앞의 ! 는 셸 명령으로 실행되고, 맨 끝의 \ 는 Enter 를 줄바꿈으로 바꾼다. 한 칸 띄우면 둘 다 글자로만 읽힌다 */
 export const plain = (s: string) => `${s.startsWith('!') ? ' ' : ''}${s}${s.endsWith('\\') ? ' ' : ''}`;
 const paste = (s: string) => `\x1b[200~${s}\x1b[201~`;

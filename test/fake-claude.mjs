@@ -1,13 +1,14 @@
 // 시험용 가짜 Claude. 진짜가 하는 것 가운데 우리가 기대는 것만 흉내 낸다: 등록부, 대화 기록, 입력 칸(붙여넣기·Ctrl+S·Enter), 상태 신호.
 // 입력 칸의 규칙은 진짜(2.1.357)에서 재어 옮겼다: 자리 표시는 흐리게, 빈 칸의 Ctrl+S 는 치워 둔 글을 꺼내고, 글이 있을 때는 먼저 치운 것을 버리고 치운다.
 // 쓰는 법: node fake-claude.mjs <가짜 집> [--effort <강도>] [--resume <대화 번호>] [첫 지시]
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
 let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [];
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
+if (again > 0 && !existsSync(`${dir}/${sid}.jsonl`)) { console.log(`No conversation found with session ID: ${sid}`); process.exit(1); }
 const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', procStart: String(process.pid) })); };
 // 진짜는 첫 말이 오가기 전까지 기록 파일을 만들지 않는다
 const line = (o) => appendFileSync(`${dir}/${sid}.jsonl`, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
@@ -40,7 +41,9 @@ function submit(t) {
     if (t.includes('뒤에서')) { osc(`id=bg:state=working:title=${Buffer.from('긴 시험').toString('base64')}`); say('뒤에서 시험을 돌립니다.'); return mark('shell'); }
     if (t.includes('오래')) return;
     if (t.includes('끊길')) return mark('idle'); // 답을 적지 못하고 쉬는 상태로 돌아간다
-    say(t.includes('물어봐') ? '준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?' : `다 했습니다: ${t.slice(0, 40)}`);
+    // 시험이 정해 둔 답이 있으면 그대로 말한다
+    const ready = `${home}/reply.txt`;
+    say(existsSync(ready) ? readFileSync(ready, 'utf8') : t.includes('물어봐') ? '준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?' : `다 했습니다: ${t.slice(0, 40)}`);
     mark('idle');
     if (queue.length) submit(queue.shift());
   }, t.includes('천천히') ? 1500 : 60);

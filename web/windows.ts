@@ -63,15 +63,17 @@ export async function reviveAll(rows: Row[]): Promise<void> {
   if (reviving) return;
   reviving = true;
   const bad: string[] = [];
+  let done = 0;
   for (const [n, r] of rows.entries()) {
     note(`되살리는 중입니다 ${n + 1}/${rows.length}: ${r.name}`);
     const x = await post<{ note: string }>('revive', { term: r.term });
+    if (!x.error) done++;
     if (x.error || x.note) bad.push(`「${r.name}」 ${x.error ?? x.note}`);
     // 한꺼번에 띄우면 맥이 밀려 셸이 뜨기 전에 명령을 치게 된다
     await new Promise((ok) => setTimeout(ok, 1500));
   }
   reviving = false;
-  note([`${rows.length}개를 되살렸습니다.`, ...bad].join(' '));
+  note([done && `${done}개를 되살렸습니다.`, done < rows.length && `${rows.length - done}개는 되살리지 못했습니다.`, ...bad].filter(Boolean).join(' '));
 }
 
 // ── 찾아가기: 열린 세션, 닫은 세션, 폴더를 한 칸에서
@@ -82,7 +84,7 @@ export async function palette(only: keyof typeof ASK): Promise<void> {
   const d = dialog(ASK[only][0], input, list), now = nav.folder();
   d.classList.add('palette');
   const sessions: Choice[] = only !== 'all' ? [] : S.view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}`, act: () => nav.term(r.term) }));
-  const closed: Choice[] = only !== 'all' && only !== 'closed' ? [] : S.view.closed.map((c) => ({ text: c.name, sub: `${before(c.at)}에 ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void reopen(c.term) }));
+  const closed: Choice[] = only !== 'all' && only !== 'closed' ? [] : S.view.closed.map((c) => ({ text: c.name, sub: `${before(c.at).replace(/전$/, '전에')} ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void reopen(c.term) }));
   const move: Choice[] = only !== 'all' ? [] : [{ text: '오르카에서 옮겨 오기', sub: '오르카에 두신 세션을 골라 여기서 잇습니다', key: '오르카에서 옮겨 오기 orca', act: () => nav.theirs() }];
   const place = (f: string): Choice => ({ text: f.split('/').at(-1) || f, sub: `${only === 'all' ? '새 터미널 · ' : ''}${f}${f === now ? ' · 지금 폴더' : ''}`, key: `${f} 폴더`, act: () => nav.open(run, f) });
   let folders: Choice[] = only === 'closed' ? [] : [place(now)], at = 0, shown: Choice[] = [];
@@ -140,7 +142,7 @@ export let moving = '';
 /** 오르카에 두신 세션을 골라 옮겨 온다. 일하는 중이거나 창이 떠 있는 것은 끊기므로 고를 수 없다 */
 export async function theirs(changed: () => void): Promise<void> {
   if (moving) return note('이미 옮기는 중입니다.');
-  const STATE: Record<Coming['status'], string> = { idle: '쉬는 중', shell: '뒤에서 도는 것이 끊김', busy: '일하는 중', waiting: '고르는 창이 떠 있음', off: '꺼져 있음' };
+  const STATE: Record<Coming['status'], string> = { idle: '쉬는 중', shell: '뒤에서 도는 것이 끊김', busy: '일하는 중', waiting: '고르는 창이 떠 있음', off: '꺼져 있음', gone: '기록이 지워져 이을 수 없음' };
   let rows: { t: Coming; box: HTMLInputElement }[] = [];
   const list = el('div', { class: 'sweep' }, el('p', { class: 'empty' }, '오르카를 살피는 중입니다…')), picked = () => rows.filter((x) => x.box.checked);
   const count = () => { const n = picked().length; go.disabled = !n; go.textContent = n ? `${n}개 옮겨 오기` : '고른 것 옮겨 오기'; };
@@ -152,7 +154,7 @@ export async function theirs(changed: () => void): Promise<void> {
   d.classList.add('wide');
   d.addEventListener('change', count);
   const r = await fetch('/api/theirs').then((x) => x.json() as Promise<{ theirs?: Coming[]; error?: string }>).catch(() => ({ theirs: undefined, error: '서버와 이어지지 않습니다' }));
-  rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: t.status === 'busy' || t.status === 'waiting', checked: t.status === 'idle' }) }));
+  rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: ['busy', 'waiting', 'gone'].includes(t.status), checked: t.status === 'idle' }) }));
   list.replaceChildren(...(rows.length ? rows.map(({ t, box }) => el('label', { class: box.disabled ? 'off' : '' }, box, el('b', {}, t.name), el('span', { class: t.status === 'shell' ? 'warn' : '' }, t.asks ? `물음 ${t.asks}` : STATE[t.status]), el('small', {}, t.line || t.folder), el('time', {}, before(t.since))))
     : [el('p', { class: 'empty' }, r.error ?? '오르카에 옮겨 올 세션이 없습니다.')]));
   count();
@@ -165,7 +167,7 @@ async function bringAll(all: Coming[], changed: () => void): Promise<void> {
     changed();
     note(`${moving}: ${t.name}`);
     const r = await post<{ term: string; note: string; up: boolean }>('bring', { key: t.key, sid: t.sid });
-    if (!r.error) done++;
+    if (!r.error && r.up) done++;
     if (r.error || r.note) bad.push(`「${t.name}」 ${r.error ?? r.note}`);
     // 하나가 뜨지 않으면 나머지도 뜨지 않을 때가 많다. 오르카에 두는 편이 낫다
     if (r.up === false) { stop = n + 1 < all.length ? `나머지 ${all.length - n - 1}개는 오르카에 그대로 두었습니다.` : ''; break; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HOLD, inSource, knownOption, leftovers, missed, settle, settleAll, spots } from '../src/check.ts';
+import { HOLD, inSource, knownOption, leftovers, missed, picked, settle, settleAll, spots } from '../src/check.ts';
 import { LEAD } from '../src/words.ts';
 import type { RawItem } from '../src/judge.ts';
 
@@ -99,6 +99,28 @@ test('일부에만 답하셨으면 남은 물음을 잃지 않는다', () => {
   assert.deepEqual(said(mine, '「크롤러를 운영에 배포할까요?」 → 진행'), [], '답하시면 사라진다');
   assert.deepEqual(said('2번은 바꿔'), ['크롤러를 운영에 배포할까요?']);
   for (const h of ['ㄱㄱ', '2번만 해', '1번은 하고 나머지는 됐어', '1번 2번 다 해']) assert.deepEqual(said(h), [], h);
+});
+
+test('「1, 2번」처럼 묶어 답하신 번호를 낱낱이 센다', () => {
+  const of = (s: string) => [...picked(s)].join();
+  assert.deepEqual(['1, 2번 진행해 주세요', '1,2,3번 진행', '1·2·3번', '1~3번', '1번부터 3번까지', '1번에서 3번까지', '3번까지', '1번과 3번', '2번은 바꿔', '1번이랑 2번이랑 4번'].map(of), ['1,2', '1,2,3', '1,2,3', '1,2,3', '1,2,3', '1,2,3', '3,1,2', '1,3', '2', '1,2,4']);
+  assert.deepEqual(['참고로 2번 매장은 휴무입니다', '3번째 줄', '오늘 2시에 합시다', '2026-12-23 에'].map(of), ['', '', '', '']);
+  const asked = at('1. 크롤러를 운영에 배포할까요?\n2. 문구를 바꿀까요?\n3. 알림을 켤까요?');
+  for (const h of ['1, 2, 3번 진행해 주세요', '1~3번 진행', '3번까지 진행해 주세요', '참고로 2번 매장은 휴무입니다']) assert.deepEqual(leftovers(at(h), asked).map((i) => i.said), [], h);
+  assert.deepEqual(leftovers(at('1, 3번 진행'), asked).map((i) => i.said), ['문구를 바꿀까요?']);
+});
+
+test('물음의 번호는 세션이 마지막 보고에서 붙인 것이다', () => {
+  const nos = (src: string[], ...qs: string[]) => settleAll(qs.map((quote) => raw({ quote })), at(...src), []).map((i) => i.no);
+  const two = ['수집기를 운영에 배포할까요?', '오래된 기록을 지울까요?'];
+  assert.deepEqual(nos([`1. 로그 정리는 끝났습니다\n2. **${two[0]}**\n   새벽이 좋습니다\n3. ${two[1]}`], ...two), ['2', '3']);
+  assert.deepEqual(nos([`### 1) 수집기\n${two[0]}\n\n### 2) 기록\n${two[1]}`], ...two), ['1', '2'], '번호가 제목에 붙은 보고');
+  assert.deepEqual(nos([`| 1 | 수집기 | ${two[0]} |\n| 2 | 기록 | ${two[1]} |`], ...two), ['1', '2'], '표');
+  assert.deepEqual(nos([`${two[0]}\n\n${two[1]}`], ...two), ['', '']);
+  // 앞 보고의 번호와, 두 목록에 겹친 번호로는 가리킬 수 없다
+  assert.deepEqual(nos([`1. ${two[0]}`, `다 했습니다.\n1. ${two[1]}`], ...two), ['', '1']);
+  assert.deepEqual(nos([`1. ${two[0]}\n\n## 기록\n1. ${two[1]}`], ...two), ['', '']);
+  assert.deepEqual(nos(['가 매장: 진행할까요?\n나 매장도 봤습니다.\n진행할까요?'], '진행할까요?', '진행할까요?').length, 2);
 });
 
 test('짧은 물음은 원문의 한 문장과 통째로 같을 때만 찾은 것으로 본다', () => {

@@ -1,15 +1,22 @@
 // 답 칸: 쓰시던 글을 잃지 않고, 두 번 나가지 않고, 다른 세션으로 가지 않는다.
 import assert from 'node:assert/strict';
-import { copyFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { HOLD, LEAD } from '../src/words.ts';
 import { answer, page, sleep, TEXT } from './page.ts';
+import { simple } from './rig.ts';
 
-const p = await page(), { c, hub, wait, row, card, go, key, type, got, asks, write } = p;
+let judge = simple();
+const p = await page({ ask: (text) => judge(text) }), { c, hub, wait, row, card, go, key, type, got, asks, write } = p;
 after(p.end);
 const note = `document.querySelector('.card .out .bar [role=status]')?.textContent`, banner = `(document.querySelector('.card .fresh')?.checkVisibility() ? document.querySelector('.card .fresh').textContent : '')`;
 const send = () => key('Enter', 'meta');
 const keys = () => c.js(`[...document.querySelectorAll('#asks .entry')].map((x) => x.dataset.key)`) as Promise<string[]>;
+/** 알림에 깨어나 은석님 말씀 없이 보고를 하나 더 한 세션 */
+const report = (term: string, text: string) => appendFileSync(join(p.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } })}\n`);
+/** 세션이 다음부터 할 대답. '' 이면 하던 대로 */
+const reply = (text: string) => { if (text) writeFileSync(join(p.home, 'reply.txt'), text); else rmSync(join(p.home, 'reply.txt'), { force: true }); };
 /** 서버의 보내기를 잠깐 바꿔 끼운다 */
 async function slow(f: (real: typeof hub.answer, o: Parameters<typeof hub.answer>[0]) => ReturnType<typeof hub.answer>, body: () => Promise<void>): Promise<void> {
   const real = hub.answer.bind(hub);
@@ -163,6 +170,147 @@ test('고친 줄 위에서 다른 단추를 누르셔도 서로 어긋나는 답
   await p.press('새로 보기');
   await c.until(`${banner}.includes('사라진 물음에 쓰신 답은 뺐습니다')`);
   assert.ok(!(await c.js(answer) as string).includes('→ 진행'));
+  await p.wipe();
+});
+
+test('쓰시는 사이 보고가 하나 더 와도 물음이 그대로면 막지 않는다', async () => {
+  const x = await asks(), ids = () => card(x)!.items.map((i) => i.id).join(), was = ids();
+  await go();
+  await write(x, '둘 다 진행해 주세요');
+  try {
+    judge = async (text) => { await sleep(1200); return simple(true)(text); };
+    report(x, '워커가 끝나 결과를 정리했습니다.');
+    await wait(() => card(x)?.by === 'pending', '판정 중');
+    await sleep(200);
+    assert.equal(await c.js(banner), '', '판정하는 동안 물음이 잠깐 비어도 바뀌었다고 하지 않는다');
+    await send();
+    await c.until(`${note}.includes('새 보고를 읽는 중')`);
+    await wait(() => card(x)?.by === 'model' && card(x)!.items.length === 2, '판정 끝');
+    // 물음이 바뀌었다가 돌아오면 띠도 거둔다
+    judge = simple();
+    report(x, '하나 더 정리했습니다.');
+    await c.until(`${banner}.includes('물음이 바뀌었습니다')`);
+    judge = simple(true);
+    report(x, '마지막으로 정리했습니다.');
+    await wait(() => card(x)?.by === 'model' && card(x)!.items.length === 2, '물음이 돌아옴');
+    await c.until(`${banner} === ''`);
+    assert.equal(ids(), was);
+    await send();
+    await wait(() => got(x).length === 2, '도착');
+    assert.equal(got(x)[1], '둘 다 진행해 주세요');
+  } finally { judge = simple(); }
+});
+
+test('요약이 실패했거나 창이 잠깐 뜬 사이에 열어 보셔도, 쓰다 두신 답이 지워지지 않는다', async () => {
+  const saved = (t: string) => c.js(`JSON.parse(localStorage.getItem('draft:${t}') ?? 'null')?.text ?? ''`), want = '1. 「크롤러를 운영에 배포할까요?」 → 진행, 단 밤 11시 이후에만';
+  const start = async () => {
+    const [x, y] = [await asks(), await asks()];
+    await go();
+    await write(x);
+    await c.js(`document.querySelector('.card .picks button').click()`);
+    await c.js(`(() => { const t = ${TEXT}, at = t.value.indexOf('→ 진행') + 4; t.focus(); t.setSelectionRange(at, at); })()`);
+    await type(', 단 밤 11시 이후에만');
+    await p.click(p.entry(y));
+    return x;
+  };
+  const state = (x: string, status: string, waitingFor?: string) => { const f = join(p.home, '.claude/sessions', `${card(x)!.pid}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), status, waitingFor, statusUpdatedAt: Date.now() })); };
+  const a = await start();
+  try {
+    judge = async () => { throw new Error('판정 못 함'); };
+    report(a, '워커 하나가 끝났습니다.');
+    await wait(() => card(a)?.by === 'failed', '판정 실패');
+    await p.click(p.entry(a));
+    await c.until(`document.querySelector('.card .warn')?.textContent.includes('요약하지 못했습니다')`);
+    assert.ok((await saved(a) as string).startsWith(want));
+    assert.equal(await c.js(banner), '');
+    // 요약이 되면 물음이 그 자리에 돌아온다
+    judge = simple(true);
+    report(a, '워커 둘이 끝났습니다.');
+    await c.until(`document.querySelectorAll('.card .picks').length === 2 && ${answer}.startsWith(${JSON.stringify(want)})`);
+    assert.equal(await c.js(banner), '');
+  } finally { judge = simple(); }
+  for (const waiting of ['permission prompt', 'input needed']) {
+    const b = await start();
+    state(b, 'waiting', waiting);
+    await wait(() => row(b)?.state === 'window', `창: ${waiting}`);
+    await p.click(p.entry(b));
+    await c.until(`document.querySelector('.card')?.textContent.includes('터미널에서 직접 골라')`);
+    state(b, 'idle');
+    await wait(() => card(b)?.items.length === 2, '물음이 돌아옴');
+    await c.until(`${answer}?.startsWith(${JSON.stringify(want)})`);
+    assert.equal(await c.js(banner), '');
+  }
+});
+
+test('되물으시면 물음을 아직이라고 함께 적어 보내고, 설명을 들으신 뒤에도 그 물음이 남는다', async () => {
+  const x = await asks(), rows = '1. 「크롤러를 운영에 배포할까요?」\n2. 「알림을 켤까요?」', tail = `[...document.querySelectorAll('.card .lead')].some((l) => l.checkVisibility() && l.textContent.includes('되물으신 글로 보여'))`;
+  await go();
+  await write(x, '크롤러가 무엇인가요');
+  assert.equal(await c.js(tail), false);
+  await type('?');
+  await c.until(tail);
+  try {
+    reply('매장 정보를 모으는 프로그램입니다. 아직 배포하지 않았습니다.');
+    await send();
+    await wait(() => got(x).length === 2, '도착');
+    assert.equal(got(x)[1], `${LEAD}크롤러가 무엇인가요?\n\n${HOLD}\n${rows}`);
+    await wait(() => row(x)?.state === 'idle' && card(x)?.report.includes('매장 정보') && card(x)!.by === 'model', '설명을 마침');
+    assert.deepEqual([card(x)!.lane, card(x)!.items.map((i) => i.said)], ['답할 것', ['크롤러를 운영에 배포할까요?', '알림을 켤까요?']]);
+    // 이제 정하시면 일이 끝난 뒤에 다시 묻지 않는다
+    reply('둘 다 마쳤습니다.');
+    await write(x, '네, 둘 다 진행해 주세요');
+    await send();
+    await wait(() => card(x)?.report === '둘 다 마쳤습니다.' && card(x)!.by === 'model' && row(x)?.state === 'idle', '일을 마침');
+    assert.deepEqual([card(x)!.lane, card(x)!.items.length, row(x)!.asks], ['끝남', 0, 0]);
+  } finally { reply(''); }
+});
+
+test('카드의 번호는 세션이 보고에 붙인 번호다', async () => {
+  reply('1. 로그 정리는 끝났습니다\n2. 새 수집기를 운영에 배포할까요?\n3. 오래된 기록을 모두 지울까요?');
+  const x = await asks().finally(() => reply('')), heads = `[...document.querySelectorAll('.card .q')].map((q) => q.lastChild.previousSibling.textContent + q.lastChild.textContent)`;
+  await go();
+  await write(x);
+  assert.deepEqual(await c.js(heads), ['2. 새 수집기를 운영에 배포할까요?', '3. 오래된 기록을 모두 지울까요?']);
+  await p.press('진행');
+  assert.equal(await c.js(answer), `2. 「새 수집기를 운영에 배포할까요?」 → 진행\n\n${HOLD}\n3. 「오래된 기록을 모두 지울까요?」`);
+  await p.wipe();
+});
+
+test('답 칸에 그림을 붙이면 저장한 자리가 적히고, 저장하지 못하면 그렇다고 알린다', async () => {
+  const x = await asks(), paste = (type: string, text = '') => c.js(`(() => { const d = new DataTransfer(); d.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'a', { type: '${type}' })); ${text ? `d.setData('text/plain', ${JSON.stringify(text)});` : ''}
+    const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); ${TEXT}.dispatchEvent(e); return e.defaultPrevented; })()`);
+  await go();
+  await write(x, '이 그림처럼 해 주세요: ');
+  await c.js(`${TEXT}.setSelectionRange(99, 99)`);
+  assert.equal(await paste('image/png'), true);
+  await c.until(`/해 주세요: \\S+\\.png $/.test(${answer})`);
+  const path = /(\/\S+\.png)/.exec(await c.js(answer) as string)![1];
+  assert.ok(existsSync(path), path);
+  await go();
+  await c.until(`${answer}?.includes('.png')`);
+  // 엑셀처럼 글과 그림이 함께 오면 글을 붙이게 둔다
+  await write(x);
+  assert.equal(await paste('image/png', '가\t나'), false);
+  await paste('image/bmp');
+  await c.until(`document.getElementById('toast').textContent.includes('그림을 저장하지 못해')`);
+  await p.wipe();
+});
+
+test('답 칸에서 Esc 로 나와 화살표로 다른 카드에 간다. 글을 맺는 중의 Esc 는 입력기 것이다', async () => {
+  const two = [await asks(), await asks()];
+  await go();
+  const [first, next] = (await keys()).filter((k) => two.includes(k)), at = () => c.js(`document.activeElement.className + document.activeElement.tagName`);
+  await write(first, '쓰다 만 글');
+  await c.cmd('Input.imeSetComposition', { text: '이', selectionStart: 1, selectionEnd: 1 });
+  await c.cmd('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'Escape', key: 'Escape', windowsVirtualKeyCode: 229 });
+  assert.equal(await at(), 'TEXTAREA');
+  await type('이');
+  await key('Escape');
+  assert.equal(await at(), 'cardARTICLE');
+  await key('ArrowDown');
+  await wait(async () => (await p.picked()) === next, '다음 카드');
+  await write(first);
+  assert.equal(await c.js(answer), '쓰다 만 글이');
   await p.wipe();
 });
 
