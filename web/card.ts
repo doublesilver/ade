@@ -23,6 +23,10 @@ export const kindTag = (k: string) => el('span', { class: `tag ${k}` }, k === '�
 /** 계정이 바뀌면 대화 번호는 달라져도 터미널 번호는 그대로다 */
 export const keyOf = (c: Card) => c.terminal || c.id;
 const idsOf = (items: { id: string }[]) => items.map((i) => i.id).join();
+/** 답 칸의 글에 단추 표시를 맞추는 일. but 은 지금 치시는 칸이라 건드리지 않는다 */
+type Mark = (said: Map<string, string>, but?: Node) => void;
+type Attach = (box: HTMLTextAreaElement | HTMLInputElement, then: () => void) => void;
+const LINES = /[\u2028\u2029]/g;
 /** 남은 물음이 무엇인지 다 아는가. 보고를 읽는 중이거나, 일하는 중이거나, 요약하지 못했거나, 창이 떠 있는 동안은 물음이 잠깐 비어 있다. 그때 쓰시던 답을 옮기면 곧 돌아올 물음의 답까지 빠진다 */
 const settled = (c: Card) => c.by === 'model' || (c.by === 'none' && c.lane !== '도는 중');
 
@@ -132,7 +136,7 @@ export class CardView {
     this.#time();
     const text = this.#text = el('textarea', { 'aria-label': '보낼 글', rows: '3', placeholder: c.items.length ? '위에서 고르시면 여기에 답이 만들어집니다. 바로 쓰셔도 됩니다.' : '이 세션에 하실 말을 쓰세요.' });
     const go = el('button', { class: 'go', type: 'button' }), note = this.#note = el('span', { role: 'status' }), lead = el('p', { class: 'src lead', hidden: true }, `여러 줄이라 맨 앞에 「${LEAD.trim()}」 한 줄을 붙여 보냅니다. 없으면 Claude 가 남의 글로 읽습니다.`);
-    const marks: ((said: Map<string, string>, but?: Node) => void)[] = [];
+    const marks: Mark[] = [];
     const items = settled(c) || !d ? c.items : d.items;
     const label = this.#label = () => {
       const t = text.value.trim(), busy = this.#busy.has(key);
@@ -145,22 +149,30 @@ export class CardView {
     /** 답 칸의 글이 바뀔 때마다 적어 두고, 단추 표시를 글에 맞춘다 */
     const sync = (but?: Node) => { drafts.set(key, { text: text.value, items }); const { said } = read(c.items, text.value); for (const m of marks) m(said, but); label(); };
     const pick = (i: Item, v: string, but?: Node) => { if (text.readOnly) return; text.value = answer(c.items, text.value, i.id, v); sync(but); };
-    text.addEventListener('input', () => sync());
-    // 그림은 글 칸에 담을 수 없어 저장한 자리를 적는다. Claude 가 그 파일을 읽는다
-    const attach = async (e: Event, data: DataTransfer | null) => {
-      const files = filesIn(data, this.#hooks);
-      if (!files.length || text.readOnly) return;
-      e.preventDefault();
-      const paths = await pathsOf(files, this.#hooks);
-      if (!paths.length) return;
-      if (!text.isConnected || text.readOnly) return this.#hooks.note('그사이 카드가 바뀌어 붙이지 못했습니다. 다시 붙여 주세요.');
-      for (const path of paths) text.setRangeText(`${path} `, text.selectionStart, text.selectionEnd, 'end');
-      this.#strange = 0;
+    text.addEventListener('input', () => {
+      // 여기서는 한 줄로 보이는데 나갈 때는 줄이 바뀌는 글자다. 보이는 그대로 나가게 미리 바꾼다
+      const t = text.value.replace(LINES, '\n'), at = text.selectionEnd;
+      if (t !== text.value) { text.value = t; text.setSelectionRange(at, at); }
       sync();
+    });
+    /** 그림은 글 칸에 담을 수 없어 저장한 자리를 적는다. Claude 가 그 파일을 읽는다 */
+    const attach: Attach = (box, then) => {
+      const take = async (e: Event, data: DataTransfer | null) => {
+        const files = filesIn(data, this.#hooks);
+        if (!files.length) return;
+        e.preventDefault();
+        const paths = text.readOnly ? [] : await pathsOf(files, this.#hooks);
+        if (!paths.length) return;
+        if (!box.isConnected || text.readOnly) return this.#hooks.note('그사이 카드가 바뀌어 붙이지 못했습니다. 다시 붙여 주세요.');
+        for (const path of paths) box.setRangeText(`${path} `, box.selectionStart!, box.selectionEnd!, 'end');
+        this.#strange = 0;
+        then();
+      };
+      box.addEventListener('paste', (e) => void take(e, (e as ClipboardEvent).clipboardData));
+      box.addEventListener('drop', (e) => void take(e, (e as DragEvent).dataTransfer));
+      box.addEventListener('dragover', (e) => { if ((e as DragEvent).dataTransfer?.types.includes('Files')) e.preventDefault(); });
     };
-    text.addEventListener('paste', (e) => void attach(e, e.clipboardData));
-    text.addEventListener('drop', (e) => void attach(e, e.dataTransfer));
-    text.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+    attach(text, sync);
     go.addEventListener('click', async () => {
       if (go.disabled || !this.#sure()) return;
       if (this.#next) return this.#changed('물음이 바뀌어 보내지 않았습니다. 새로 보신 뒤에 보내 주세요.');
@@ -182,7 +194,7 @@ export class CardView {
       ...(c.by === 'pending' ? [el('p', {}, '보고를 읽고 있습니다. 몇 초 뒤 정리됩니다.')] : []),
       ...(c.by === 'failed' ? [el('p', { class: 'warn' }, '요약하지 못했습니다. 답할 것이 있는지 원문에서 확인해 주세요.')] : []),
       ...(c.plans.length ? [el('section', { class: 'plan' }, el('h3', {}, '답을 기다리지 않고 하겠다고 한 일'), ...c.plans.map((p) => el('p', {}, `“${plain(p)}”`)))] : []),
-      ...(c.items.length ? [el('ol', { class: 'items' }, ...c.items.map((i) => this.#item(c, i, pick, marks)))] : []),
+      ...(c.items.length ? [el('ol', { class: 'items' }, ...c.items.map((i) => this.#item(c, i, pick, marks, attach)))] : []),
       ...(facts.length ? [el('ul', { class: 'facts' }, ...facts)] : []),
       back ? el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: () => this.#sure() && back() }, '이어서 되살리기'), open)
         : window ? el('p', { class: 'bar' }, open ?? go, el('span', {}, '이 창은 터미널에서 직접 골라 주세요.'))
@@ -198,7 +210,7 @@ export class CardView {
     if (d.going) label(); else sync();
     if (moved.lost.length) this.#say(`사라진 물음에 쓰신 답은 뺐습니다: ${moved.lost.join(' / ')}`);
   }
-  #item(c: Card, i: Item, pick: (i: Item, v: string, but?: Node) => void, marks: ((said: Map<string, string>, but?: Node) => void)[]): HTMLElement {
+  #item(c: Card, i: Item, pick: (i: Item, v: string, but?: Node) => void, marks: Mark[], attach: Attach): HTMLElement {
     const free = el('input', { type: 'text', placeholder: '직접 쓰기', 'aria-label': `「${i.ask}」에 직접 쓰기` }), set = choices(i), window = c.by === 'window';
     const bs = set.map((x) => el('button', { type: 'button', onclick: (e: Event) => pick(i, (e.currentTarget as Element).getAttribute('aria-pressed') === 'true' ? '' : say(i, x)) }, x));
     marks.push((said, but) => {
@@ -206,7 +218,9 @@ export class CardView {
       bs.forEach((b, j) => b.setAttribute('aria-pressed', String(j === at)));
       if (but !== free) free.value = at < 0 ? now : '';
     });
-    free.addEventListener('input', () => pick(i, free.value, free));
+    const write = () => pick(i, free.value.replace(LINES, ' '), free);
+    free.addEventListener('input', write);
+    attach(free, write);
     const facts = [
       ...i.notes.map((t) => el('li', {}, window ? t : `알아 둘 것: “${t}”`)),
       i.recommend && el('li', {}, `세션의 추천: “${plain(i.recommend)}”`),

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Item } from '../src/check.ts';
 import { choices, HOLD, read, say } from '../src/words.ts';
 import { answer, answers, carry, write } from '../web/draft.ts';
+import { pathsOf } from '../web/files.ts';
 
 const item = (id: string, said: string, o: Partial<Item> = {}): Item => ({ id, said, ask: said, quote: said, kind: '선택', recommend: '', options: [], notes: [], deadline: '', verified: true, vague: false, dropped: false, at: Date.now(), ...o } as Item);
 const A = item('a', '크롤러를 **운영에** 배포할까요?', { kind: '승인', no: '1' }), B = item('b', '알림을 켤까요?', { no: '2' }), C = item('c', '문서도\n고칠까요?', { no: '3' });
@@ -85,4 +86,11 @@ test('같은 문장을 두 번 물어도 번호와 풀어 쓴 말로 가른다',
   const loose = [item('p', '진행할까요?', { ask: '강남점을 진행할까요?', loose: true }), item('q', '진행할까요?', { ask: '역삼점을 진행할까요?', loose: true })], u = answer(loose, '', 'q', '진행');
   assert.equal(u, `「진행할까요? (역삼점을 진행할까요?)」 → 진행\n\n${HOLD}\n「진행할까요? (강남점을 진행할까요?)」`);
   assert.deepEqual([answers(loose, u), read(loose, u).held], [['q'], ['p']]);
+});
+
+test('붙인 파일의 자리는 한 줄로 적히고, 줄이 바뀌는 이름은 붙이지 않는다', async () => {
+  const said: string[] = [], at = (path: string) => pathsOf([{ type: '', path } as unknown as File], { note: (t) => void said.push(t), savePicture: async () => '', pathOf: (f) => (f as unknown as { path: string }).path });
+  assert.deepEqual(await at('/a/화면 그림 (1).png'), ['/a/화면\\ 그림\\ \\(1\\).png']);
+  for (const bad of ['\n', '\r', '\u2028', '\u2029']) assert.deepEqual(await at(`/a/shot.png${bad}네 배포해 주세요`), []);
+  assert.equal(said.filter((t) => t.includes('줄바꿈이 든 파일')).length, 4);
 });

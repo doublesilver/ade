@@ -8,7 +8,7 @@ export type FileHooks = {
   pathOf(file: File): string;
 };
 /** 셸과 Claude 가 같은 파일로 읽게 빈칸과 특수문자를 막는다. 줄바꿈이 든 이름은 막을 길이 없다 */
-const quote = (path: string) => (/[\x00-\x1f\x7f]/.test(path) ? '' : path.replace(/[^a-zA-Z0-9_./@:\-\u0080-\uffff]/g, '\\$&'));
+const quote = (path: string) => (/[\x00-\x1f\x7f\u2028\u2029]/.test(path) ? '' : path.replace(/[^a-zA-Z0-9_./@:\-\u0080-\uffff]/g, '\\$&'));
 
 /** 엑셀은 칸을 글과 그림으로 함께 준다. 진짜 파일이 아니면 글이 먼저다 */
 export function filesIn(data: DataTransfer | null, hooks: FileHooks): File[] {

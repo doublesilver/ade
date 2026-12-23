@@ -98,7 +98,9 @@ let coming = '';
 const come = (term: string | null | undefined) => { if (!term) return; if (rowOf(term)) goTerm(term); else coming = term; };
 const folder = () => (tab ? here()?.folder : board().find((c) => keyOf(c) === picked)?.folder) ?? S.view.rows.at(-1)?.folder ?? '~';
 async function open(run: 'shell' | 'claude', at = folder(), extra: object = {}): Promise<void> { come((await ask<{ term: string }>('new', { folder: at, run, ...extra }))?.term); }
-Object.assign(nav, { term: goTerm, come, open: (run: 'shell' | 'claude', at?: string) => void open(run, at), theirs: () => void theirs(side), back: () => { if (tab) panes.view()?.focus(); renew(); }, folder });
+Object.assign(nav, { term: goTerm, come, open: (run: 'shell' | 'claude', at?: string) => void open(run, at), theirs: () => void theirs(side), folder,
+  // 카드에 쓰시다 여신 창이면 브라우저가 이미 쓰시던 칸으로 돌려놓았다
+  back: () => { if (tab && !card.el.contains(document.activeElement)) panes.view()?.focus(); renew(); } });
 
 // ── 왼쪽 목록
 /** 줄(탭)이나 폴더를 끌어 놓은 뒤의 순서를 적는다. 화면에 보이는 차례 그대로 적어야 폴더 순서까지 뜻대로 된다 */
@@ -171,7 +173,9 @@ function drawDrawer(): void {
   card.show(null, { lost: S.ready && !S.error });
 }
 function openDrawer(on: boolean): void {
-  const c = tab ? cardOf(panes.focus) : undefined, held = $('drawer').contains(document.activeElement);
+  endFind();
+  // 답을 보내시면 쓰시던 칸이 먼저 없어져 초점이 아무 데도 없다
+  const c = tab ? cardOf(panes.focus) : undefined, at = document.activeElement, held = at === document.body || $('drawer').contains(at);
   drawer = on && !!c;
   $('drawer').hidden = !drawer;
   if (drawer) { dock('drawer'); card.show(c!); card.el.focus({ preventScroll: true }); }
@@ -193,7 +197,7 @@ function item(c: Card): HTMLElement {
 }
 const choose = (key: string) => { picked = key; store.set('picked', key); };
 function drawInbox(o: { next?: boolean } = {}): void {
-  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), unread = of(['읽는 중']).length, blind = lost().filter((r) => r.sid).length, shut = !box.querySelector('details')?.open;
+  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), unread = of(['읽는 중']).length, blind = lost().filter((r) => r.sid).length, rising = S.view.rows.filter((r) => r.state === 'starting' && r.sid).length, shut = !box.querySelector('details')?.open;
   let auto = o.next;
   // 쓰시던 글이 있으면 그 세션이 목록에서 빠져도 다른 카드로 바꾸지 않는다
   if (!all.some((c) => keyOf(c) === picked) && !(card.begun && card.card && keyOf(card.card) === picked)) { const c = all.find(mine); if (c || S.ready) choose(c ? keyOf(c) : ''); auto = true; }
@@ -201,29 +205,33 @@ function drawInbox(o: { next?: boolean } = {}): void {
   if (i >= 0) queue = [...asks.slice(i + 1), ...asks.slice(0, i)];
   fill(box,
     ...SHOWN.flatMap((l) => { const cs = of([l]); return cs.length ? [el('h2', {}, `${l} ${cs.length}`), ...cs.map(item)] : []; }),
-    ...(of(SHOWN).length ? [] : [el('p', { class: 'empty' }, !S.ready ? '세션을 읽는 중입니다.' : blind ? `끊긴 세션 ${blind}개에 물음이 있었는지 모릅니다. 되살리시면 보입니다. ` : unread ? `세션 ${unread}개의 보고를 읽는 중입니다. 답하실 것이 있으면 여기에 올라옵니다.` : '답하실 것이 없습니다.', S.ready && blind ? raise() : null)]),
+    ...(of(SHOWN).length ? [] : [el('p', { class: 'empty' }, !S.ready ? '세션을 읽는 중입니다.' : blind ? `끊긴 세션 ${blind}개에 물음이 있었는지 모릅니다. 되살리시면 보입니다. ` : rising ? `세션 ${rising}개를 띄우는 중입니다. 물음이 있었으면 곧 보입니다.` : unread ? `세션 ${unread}개의 보고를 읽는 중입니다. 답하실 것이 있으면 여기에 올라옵니다.` : '답하실 것이 없습니다.', S.ready && blind ? raise() : null)]),
     ...(rest.length ? [el('details', { open: !shut }, el('summary', { 'data-key': 'rest' }, REST.map((l) => [l, of([l]).length] as const).filter(([, n]) => n).map(([l, n]) => `${l} ${n}`).join(' · ')), ...rest.map(item))] : []));
   card.show(all.find((c) => keyOf(c) === picked) ?? null, { lost: S.ready && !S.error, next: auto });
 }
-function pick(key: string, o: { next?: boolean } = {}): void { choose(key); drawInbox(o); card.el.scrollTop = 0; card.el.focus({ preventScroll: true }); }
+function pick(key: string, o: { next?: boolean } = {}): void { endFind(); choose(key); drawInbox(o); card.el.scrollTop = 0; card.el.focus({ preventScroll: true }); }
 /** 답한 뒤에는 다음 물음으로 */
 function next(): void { const c = queue.map((k) => board().find((x) => keyOf(x) === k)).find((x) => x && mine(x)); if (c) pick(keyOf(c), { next: true }); }
 
 // ── 화면에서 찾기
-/** 터미널이 아니라 결재함이나 카드를 보고 계신가 */
-const reading = () => !tab || $('drawer').contains(document.activeElement);
-let finding: { input: HTMLInputElement; end(): void } | null = null;
+let finding: { input: HTMLInputElement; card: boolean; end(): void } | null = null;
+/** 터미널이 아니라 결재함이나 카드를 보고 계신가. 찾기 칸에 계시면 찾고 계신 쪽이다 */
+const reading = () => !tab || (finding?.input === document.activeElement ? finding!.card : $('drawer').contains(document.activeElement));
 function endFind(): void { finding?.end(); }
 function find(): void {
-  if (finding) return finding.input.select();
-  const v = reading() ? finder(card.el) : panes.view();
+  const on = reading();
+  if (finding?.card === on) return finding.input.select();
+  endFind();
+  const v = on ? finder(card.el) : panes.view();
   if (!v) return;
-  const input = el('input', { type: 'text', placeholder: '화면에서 찾기', 'aria-label': '화면에서 찾기' }), box = el('div', { class: 'find' }, input);
-  finding = { input, end: () => { finding = null; box.remove(); v.endFind(); } };
+  const input = el('input', { type: 'text', placeholder: '화면에서 찾기', 'aria-label': '화면에서 찾기' }), none = el('span', { role: 'status', hidden: true }, '없습니다'), box = el('div', { class: 'find' }, input, none);
+  const miss = (on: boolean) => { input.classList.toggle('none', on); none.hidden = !on; };
+  finding = { input, card: on, end: () => { finding = null; box.remove(); v.endFind(); } };
+  input.addEventListener('input', () => miss(false));
   input.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     if (e.key === 'Escape') { e.stopPropagation(); endFind(); v.focus(); }
-    if (e.key === 'Enter') input.classList.toggle('none', !v.find(input.value, e.shiftKey));
+    if (e.key === 'Enter') miss(!v.find(input.value, e.shiftKey));
   });
   $(tab ? 'work' : 'inbox').append(box);
   input.focus();
@@ -259,7 +267,8 @@ const KEYS: [(e: KeyboardEvent) => boolean, () => void][] = [
 ];
 addEventListener('keydown', (e) => {
   const box = document.querySelector<HTMLDialogElement>('dialog[open]'), pop = document.querySelector('.menu');
-  if (e.key === 'Escape' && pop) return pop.remove();
+  // 그대로 두면 터미널에도 들어가, 일하던 Claude 가 멈춘다
+  if (e.key === 'Escape' && pop) { pop.remove(); e.preventDefault(); return e.stopImmediatePropagation(); }
   if (box) { if (cmd(e, 'KeyW')) box.close(); if (cmd(e, 'KeyW') || cmd(e, 'KeyR')) e.preventDefault(); return; }
   const hit = KEYS.find(([on]) => on(e));
   const digit = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? /^Digit([1-9])$/.exec(e.code)?.[1] : undefined;
@@ -335,7 +344,7 @@ wire.on = (e) => {
     for (const c of e.cards) S.cards.set(c.id, c);
     S.cards = new Map(e.order.map((id) => [id, S.cards.get(id)!]));
     [S.order, S.error, S.ready] = [e.order, e.error, true];
-  } else S.view = e.view;
+  } else { S.view = e.view; if (e.more) return; }
   if (first && e.ev === 'board') return; // 목록이 와야 어디를 보일지 안다
   if (pressed) late = true; else draw();
 };

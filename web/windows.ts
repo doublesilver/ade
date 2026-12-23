@@ -74,7 +74,7 @@ export async function reviveAll(rows: Row[]): Promise<void> {
     await new Promise((ok) => setTimeout(ok, 1500));
   }
   reviving = false;
-  note([done && `${done}개를 되살렸습니다.`, done < rows.length && `${rows.length - done}개는 되살리지 못했습니다.`, ...bad].filter(Boolean).join(' '));
+  note([done && `${done}개를 되살리기 시작했습니다. 뜨지 않는 것은 결재함에 올라옵니다.`, done < rows.length && `${rows.length - done}개는 되살리지 못했습니다.`, ...bad].filter(Boolean).join(' '));
 }
 
 // ── 찾아가기: 열린 세션, 닫은 세션, 폴더를 한 칸에서

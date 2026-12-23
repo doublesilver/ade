@@ -280,8 +280,8 @@ test('카드의 번호는 세션이 보고에 붙인 번호다', async () => {
 });
 
 test('답 칸에 그림을 붙이면 저장한 자리가 적히고, 저장하지 못하면 그렇다고 알린다', async () => {
-  const x = await asks(), paste = (type: string, text = '') => c.js(`(() => { const d = new DataTransfer(); d.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'a', { type: '${type}' })); ${text ? `d.setData('text/plain', ${JSON.stringify(text)});` : ''}
-    const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); ${TEXT}.dispatchEvent(e); return e.defaultPrevented; })()`);
+  const x = await asks(), free = `document.querySelector('.card .picks input')`, paste = (type: string, text = '', at = TEXT) => c.js(`(() => { const d = new DataTransfer(); d.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'a', { type: '${type}' })); ${text ? `d.setData('text/plain', ${JSON.stringify(text)});` : ''}
+    const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); ${at}.dispatchEvent(e); return e.defaultPrevented; })()`);
   await go();
   await write(x, '이 그림처럼 해 주세요: ');
   await c.js(`${TEXT}.setSelectionRange(99, 99)`);
@@ -296,7 +296,51 @@ test('답 칸에 그림을 붙이면 저장한 자리가 적히고, 저장하지
   assert.equal(await paste('image/png', '가\t나'), false);
   await paste('image/bmp');
   await c.until(`document.getElementById('toast').textContent.includes('그림을 저장하지 못해')`);
+  // 물음마다 있는 「직접 쓰기」 칸도 같다
   await p.wipe();
+  await c.js(`${free}.focus()`);
+  await type('이 그림처럼 ');
+  assert.equal(await paste('image/png', '', free), true);
+  await c.until(`/^1\\. 「크롤러를 운영에 배포할까요\\?」 → 이 그림처럼 \\/\\S+\\.png/.test(${answer})`);
+  await p.wipe();
+});
+
+test('메신저에서 옮긴 글의 줄 나눔 글자도 보이는 그대로 나간다', async () => {
+  const x = await asks();
+  await go();
+  await write(x, '시험부터 돌려 주세요\u2028배포는 하지 마세요');
+  assert.deepEqual([await c.js(answer), await c.js(`document.querySelector('.card .lead').hidden`)], ['시험부터 돌려 주세요\n배포는 하지 마세요', false]);
+  await c.js(`${TEXT}.setSelectionRange(2, 2)`);
+  await type(' 1\u20282 ');
+  await type('!');
+  assert.equal(await c.js(answer), '시험 1\n2 !부터 돌려 주세요\n배포는 하지 마세요', '치시던 자리가 그대로다');
+  await p.wipe();
+  await c.js(`document.querySelector('.card .picks input').focus()`);
+  await type('네\u2028그러세요');
+  assert.match(await c.js(answer) as string, /→ 네 그러세요\n/);
+  await p.wipe();
+});
+
+test('남은 물음에 답을 쓰다 두시고, 그 세션이 일하는 동안 열어 보셔도 글이 남는다', async () => {
+  const [x, y] = [await asks(), await asks()], want = '「알림을 켤까요?」 → 진행, 단 밤 11시 이후에만';
+  await go();
+  await write(x);
+  await p.press('진행');
+  reply('배포를 마쳤습니다.');
+  await send();
+  await wait(() => row(x)?.state === 'idle' && card(x)?.by === 'model' && card(x)!.items[0]?.left, '하나가 남음').finally(() => reply(''));
+  await write(x);
+  await c.js(`document.querySelector('.card .picks input').focus()`);
+  await type('진행, 단 밤 11시 이후에만');
+  assert.equal(await c.js(answer), want);
+  await p.click(p.entry(y));
+  await p.say(x, '오래 걸리는 일');
+  await wait(() => card(x)?.lane === '도는 중' && !card(x)!.items.length, '일하는 중');
+  await write(x);
+  assert.deepEqual([await c.js(answer), await c.js(banner)], [want, '']);
+  await p.click(p.entry(y));
+  assert.equal(await c.js(`JSON.parse(localStorage.getItem('draft:${x}')).text`), want);
+  await p.terms.type(x, '\x1b');
 });
 
 test('답 칸에서 Esc 로 나와 화살표로 다른 카드에 간다. 글을 맺는 중의 Esc 는 입력기 것이다', async () => {
