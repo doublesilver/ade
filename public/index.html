@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ADE</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="inbox">
+<nav id="side" aria-label="세션">
+  <button id="to-inbox" type="button" class="top">결재함 <em id="inbox-count"></em><kbd>⌘I</kbd></button>
+  <p id="lost" class="lost" hidden></p>
+  <div id="sessions"></div>
+  <footer>
+    <button id="new" type="button">새 터미널 <kbd>⌘N</kbd></button>
+    <button id="closed" type="button">닫은 세션</button>
+    <button id="sweep" type="button">정리</button>
+  </footer>
+</nav>
+<main>
+  <p id="alert" role="alert" hidden></p>
+  <section id="inbox" aria-label="결재함"><div id="asks"></div><div id="ask-card"></div></section>
+  <section id="work" aria-label="터미널"><header id="head"></header><div id="stage"></div><aside id="drawer" aria-label="카드" hidden></aside></section>
+</main>
+<p id="toast" role="status" hidden></p>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

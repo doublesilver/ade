@@ -1,0 +1,53 @@
+// 화면 없는 크롬을 띄워 페이지를 눌러 본다. 은석님이 쓰는 크롬과는 다른 임시 프로필이다.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+function binary(): string {
+  const cache = join(homedir(), 'Library/Caches/ms-playwright');
+  const shells = existsSync(cache) ? readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell')).sort().reverse() : [];
+  for (const d of shells) for (const sub of readdirSync(join(cache, d)).filter((x) => x.startsWith('chrome'))) for (const f of ['chrome-headless-shell', 'headless_shell']) {
+    const p = join(cache, d, sub, f);
+    if (existsSync(p)) return p;
+  }
+  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (existsSync(chrome)) return chrome;
+  throw new Error('화면 시험에 쓸 크롬을 찾지 못했습니다');
+}
+
+export async function chrome() {
+  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'gj-cr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const ws = await new Promise<string>((ok, no) => {
+    let s = '';
+    p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });
+    p.on('exit', () => no(new Error('크롬이 바로 꺼졌습니다')));
+  });
+  const tabs = await (await fetch(`http://127.0.0.1:${new URL(ws).port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
+  const sock = new WebSocket(tabs.find((t) => t.type === 'page')!.webSocketDebuggerUrl);
+  await new Promise((r) => sock.addEventListener('open', r));
+  let id = 0;
+  const wait = new Map<number, (v: any) => void>(), errors: string[] = [];
+  sock.addEventListener('message', (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.id) { wait.get(m.id)?.(m.result ?? m.error); wait.delete(m.id); }
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(m.params.entry.text);
+  });
+  const cmd = (method: string, params = {}) => new Promise<any>((ok) => { wait.set(++id, ok); sock.send(JSON.stringify({ id, method, params })); });
+  await Promise.all([cmd('Runtime.enable'), cmd('Log.enable'), cmd('Page.enable')]);
+  const js = async (expression: string) => {
+    const r = await cmd('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? '화면 스크립트 오류');
+    return r.result?.value;
+  };
+  return {
+    cmd, js, errors,
+    /** 조건이 참이 될 때까지 기다린다 */
+    until: async (expression: string, ms = 8000) => {
+      for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 40))) if (await js(expression)) return;
+      throw new Error(`기다리던 화면이 되지 않았습니다: ${expression}`);
+    },
+    close: () => { sock.close(); p.kill(); },
+  };
+}

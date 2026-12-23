@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mask, MASKED } from '../src/mask.ts';
+
+// 값은 전부 지어낸 것이다. 열쇠 꼴은 저장소 검사에 걸리지 않게 이어 붙여 만든다
+const j = (...x: string[]) => x.join('');
+const PEM = j('-----BEGIN ', 'PRIVATE KEY-----\nMIIEabcd1234\nWXYZ5678\n-----END ', 'PRIVATE KEY-----');
+const LEAK: [string, string, string][] = [
+  ['이름=값', 'password=Zebra7788!', 'Zebra7788!'],
+  ['조사 뒤', '새 비밀번호는 Zebra7788입니다', 'Zebra7788'],
+  ['다음 줄', '비밀번호\nZebra7788!', 'Zebra7788!'],
+  ['빈 줄 건너', '비밀번호\n\nZebra7788!', 'Zebra7788!'],
+  ['제목 아래 표', '## 비밀번호\n\n| 기기 | 값 |\n|---|---|\n| 1호 | Zebra7788! |', 'Zebra7788!'],
+  ['표의 열', '| 계정 | 비밀번호 |\n|---|---|\n| admin | zebra |', 'zebra'],
+  ['표의 줄', '| 항목 | 값 |\n|---|---|\n| 비밀번호 | 4821 |', '4821'],
+  ['빗금 뒤', 'id/pw: admin/Zebra7788', 'Zebra7788'],
+  ['DB 주소', '접속은 mysql://shop:Zebra7788@db.example/main 입니다', 'Zebra7788'],
+  ['짧은 숫자', '기기 비번 482', '482'],
+  ['PIN', 'PIN 4821 로 엽니다', '4821'],
+  ['PASS=', 'PASS=zebrafish', 'zebrafish'],
+  ['영문만', '비밀번호는 zebrafish 입니다', 'zebrafish'],
+  ['짧은 섞임', '비번은 a1b2 예요', 'a1b2'],
+  ['굵은 글씨', '비밀번호: **Zebra7788**', 'Zebra7788'],
+  ['키 꼴', j('값은 sk', '-abcdefghijkl1234 입니다'), 'abcdefghijkl1234'],
+  ['결제 키 꼴', j('sk', '_live_abcdefghijkl1234'), 'abcdefghijkl1234'],
+  ['깃허브 꼴', j('github', '_pat_abcdefghijklmnop1234'), 'abcdefghijklmnop1234'],
+  ['AWS 비밀키 꼴', j('aB3/dEf', 'GhIjKlMnOpQrStUvWxYz0123456789+/xY').slice(0, 40), 'GhIjKlMnOp'],
+  ['Bearer', 'Authorization: Bearer abc.def-123456', 'def-123456'],
+  ['PEM 본문', PEM, 'MIIEabcd1234'],
+  ['주소의 토큰', 'https://example.com/a?token=zebra99&x=1', 'zebra99'],
+  ['팀뷰어 번호', '추가로 998 877 665\n7k22pq 팀뷰어 접속이 왜 안 되죠', '998 877 665'],
+  ['팀뷰어 비밀번호', '추가로 998 877 665\n7k22pq 팀뷰어 접속이 왜 안 되죠', '7k22pq'],
+  ['주민번호 꼴', '확인 900101-1234567', '1234567'],
+  ['카드 꼴', '카드 1234-5678-9012-3456', '9012'],
+  ['계좌 꼴', '계좌번호는 110-234-567890 입니다', '567890'],
+  ['붙여 쓴 이름', 'clientSecret: Zebra7788', 'Zebra7788'],
+  ['붙여 쓴 이름 2', '{"dbPassword": "zebrafish"}', 'zebrafish'],
+  ['API 키', 'API 키: zebra7788abc', 'zebra7788abc'],
+  ['인증키', '인증키는 Zebra7788 입니다', 'Zebra7788'],
+  ['16진수 비밀번호', '비밀번호는 a1b2c3d4 입니다', 'a1b2c3d4'],
+  ['16진수 토큰', '토큰은 0123456789abcdef0123456789abcdef01234567', '89abcdef'],
+  ['한글로 시작', '비밀번호: 고양이7788!', '고양이7788'],
+  ['다음 줄 영문만', '비밀번호\nzebrafish', 'zebrafish'],
+  ['nsec 키', j('nsec', '1abcdefghijklmnopqrstuvwxyz0123456789'), 'abcdefghij'],
+  ['웹훅 주소', j('https://hooks.slack', '.com/services/T000/B000/zebra7788'), 'zebra7788'],
+  ['mysql -p', 'mysql -u shop -pZebra7788 main', 'Zebra7788'],
+  ['curl -u', "curl -u shop:Zebra7788 https://example.com", 'Zebra7788'],
+  ['서명 주소', 'https://b.example/x?X-Amz-Signature=0123abcd4567', '0123abcd'],
+  ['붙여 쓴 카드', '카드 4111111111111111', '4111111111'],
+  ['붙여 쓴 주민번호', '확인 9001011234567', '9001011234567'],
+];
+for (const [name, text, secret] of LEAK) test(`가린다: ${name}`, () => { const m = mask(text); assert.ok(!m.includes(secret), m); assert.ok(m.includes(MASKED), m); });
+for (const p of ['010-1234-5678', '010.1234.5678', '+82 10-1234-5678', '01012345678']) test(`전화번호 가운데를 가린다: ${p}`, () => assert.equal(mask(`점주 ${p}`), '점주 010-****-5678'));
+
+const KEEP = [
+  '!2127 병합 뒤 운영에 배포할까요?', '비용은 월 4달러 안팎입니다', '비밀번호 변경 화면을 고쳤습니다. 2026-12-23 에 반영합니다', '매장 1711 의 입장 기록 23건',
+  '비밀번호 규칙은 https://example.com/docs/12345 에 있습니다', '토큰 1234개를 썼습니다. 1711번 매장에 배포할까요?', '암호화 모듈 AES256 을 운영에 v1.2.3 로 배포할까요?',
+  '비번 정책은 5000원 할인과 관계없습니다', 'secret 관리: AWS ap-northeast-2', '**dev 서버**에 남은 옛 로그 106개(비밀번호가 찍힌 것)를 지울까요?', '비밀번호 화면 커밋 8974dcc 를 !2158 로 올렸습니다',
+  'pass: 523/523 통과', '토큰: 1,540,000 사용', '시각 1766455200000 에 끝남', 'const accessToken = process.env.TOKEN', 'API 키는 그대로 두었습니다', '비밀번호: 변경 화면 12건을 봤습니다',
+  '토큰 약 154만, haiku-5.5 로 돌렸습니다', '이머니 639,200원은 이미 송금하셨는지 알려 주십시오', '로그인 정보 화면은 PICK-1234 에서 고쳤습니다',
+];
+for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.equal(mask(k), k));

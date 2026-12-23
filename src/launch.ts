@@ -1,0 +1,44 @@
+// 새 터미널을 띄우는 법. 환경은 물려받지 않고 처음부터 짠다. 부모 세션의 번호나 비밀값이 섞이면 새 세션이 남의 세션 행세를 한다.
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import type { Spec } from './host.ts';
+import { stateDir } from './state.ts';
+import type { Terms } from './terms.ts';
+
+const ROOT = new URL('..', import.meta.url).pathname;
+export const ORCA = join(ROOT, 'bin', 'orca');
+export const COLORS = { fg: '#ffffff', bg: '#282c34' };
+/** 시험에서 바꿔 끼운다. 권한을 묻지 않는 것은 은석님이 지금 쓰시는 방식 그대로이고, 계정 전환은 ccr 이 한다 */
+export const shell = { file: '/bin/zsh', args: ['-l'], claude: 'ccr --dangerously-skip-permissions' };
+
+export function spec(id: string, tab: string, cwd: string, size: { cols: number; rows: number }): Spec {
+  const me = userInfo(), home = homedir();
+  return {
+    // ccr 이 쓰는 설정이 ~/.zshrc 에만 있어 로그인 셸을 거쳐야 한다
+    id, cwd, ...size, file: shell.file, args: shell.args, tag: {}, ...COLORS,
+    env: {
+      HOME: home, USER: me.username, LOGNAME: me.username, SHELL: shell.file, TMPDIR: tmpdir(), LANG: 'en_US.UTF-8',
+      PATH: [join(ROOT, 'bin'), join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+      TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'ADE', FORCE_HYPERLINK: '1',
+      ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+      // 정품 orca 를 불러도 이 값을 보고 우리 명령으로 넘어온다
+      ORCA_CLI_COMMAND: ORCA, ORCA_TERMINAL_HANDLE: id, ORCA_PANE_KEY: `${tab}:${id.replace('term_', '')}`, ADE_SOCK: join(stateDir(), 'cli.sock'),
+    },
+  };
+}
+
+/** 여러 대화를 한꺼번에 되살릴 때 ccr 이 크롬 창을 줄줄이 열지 않게 끈다 */
+export const command = (sid = '') => (sid ? `CCR_CHROME=0 ${shell.claude} --resume ${sid}` : shell.claude);
+
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+/** 셸이 첫 줄을 그린 뒤에 친다. 먼저 치면 글자가 두 번 보인다. 늦게 떠도 글자는 잃지 않으므로 오래 기다리지 않는다 */
+export async function typeWhenReady(terms: Terms, id: string, line: string): Promise<void> {
+  let last = '';
+  for (let i = 0; i < 40; i++) {
+    await sleep(100);
+    const now = await terms.text(id, 5);
+    if (now && now === last) break;
+    last = now;
+  }
+  await terms.type(id, `${line}\r`);
+}

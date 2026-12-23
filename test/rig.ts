@@ -1,0 +1,52 @@
+// 서버를 통째로 세우는 시험 틀. 상태 폴더·집·Claude 를 모두 가짜로 바꿔, 진짜 세션과 계정을 건드리지 않는다.
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Verdict } from '../src/judge.ts';
+
+export async function rig(o: { ask?: (text: string) => Promise<Verdict> } = {}) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'gj-')));
+  process.env.GYEOLJAE_STATE = join(home, 'state');
+  for (const d of ['.claude/sessions', '.claude/projects/x', 'projects/가나', 'projects/다라']) mkdirSync(join(home, d), { recursive: true });
+  const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { deps } = await import('../src/cards.ts');
+  const { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts'), { app } = await import('../src/server.ts');
+  sys.home = home;
+  Object.assign(shell, { file: '/bin/sh', args: [], claude: `${process.execPath} ${import.meta.dirname}/fake-claude.mjs ${home}` });
+  // 판정 모델 대신, 보고에 적힌 「…까요?」 줄을 그대로 항목으로 만든다
+  deps.ask = o.ask ?? (async (text) => {
+    const last = text.split(/\[보고 \d+[^\]]*\]\n/).at(-1)!, items = last.split('\n').filter((l) => /까요\?$/.test(l));
+    return { title: '크롤러 손보기', items: items.map((l) => ({ ask: l.replace(/^\d+\. /, ''), quote: l.replace(/^\d+\. /, ''), kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' })), plans: [], done: '준비를 마쳤습니다', running: '' };
+  });
+  const terms = new Terms(), hub = new Hub(terms);
+  const wait = async <T>(f: () => T | Promise<T>, what: string, ms = 8000): Promise<NonNullable<Awaited<T>>> => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) { const v = await f(); if (v) return v as NonNullable<Awaited<T>>; }
+    throw new Error(`기다리다 그만둠: ${what}`);
+  };
+  const token = 'ab'.repeat(24);
+  let port = 0, web: ReturnType<typeof app> | null = null;
+  const serve = async () => {
+    const { createServer } = await import('node:http');
+    port = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
+    web = app(port, hub, token);
+    await new Promise<void>((ok) => web!.server.listen(port, '127.0.0.1', ok));
+    return web;
+  };
+  const at = () => `http://127.0.0.1:${port}`;
+  const post = async (what: string, body: object, headers: Record<string, string> = {}) => {
+    const r = await fetch(`${at()}/api/${what}`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at(), 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() as any };
+  };
+  const row = (term: string) => hub.view.rows.find((r) => r.term === term);
+  const card = (term: string) => hub.board.cards.find((c) => c.terminal === term);
+  return {
+    home, hub, terms, token, serve, at, post, wait, row, card,
+    write: (name: string, v: unknown) => writeFileSync(join(home, name), typeof v === 'string' ? v : JSON.stringify(v)),
+    /** 가짜 Claude 를 띄우고 쉬는 상태가 될 때까지 기다린다 */
+    claude: async (folder = join(home, 'projects/가나'), extra: object = {}) => {
+      const term = await hub.open({ folder, claude: true, ...extra });
+      await wait(() => row(term)?.state === 'idle', '가짜 Claude 가 뜸');
+      return term;
+    },
+    close: async () => { hub.stop(); web?.close(); for (const i of await terms.list()) await terms.drop(i.id); terms.close(true); },
+  };
+}

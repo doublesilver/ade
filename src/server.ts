@@ -1,0 +1,210 @@
+// 이 맥에서만 열리는 서버. 화면·맥 앱·대역 명령이 모두 여기에 붙는다. 다시 켜도 세션은 산다(host.ts 가 붙들고 있다).
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { Card } from './cards.ts';
+import { serveCli } from './cli.ts';
+import { Hub, type Open, type Push } from './hub.ts';
+import { folders, openInOrca } from './sources.ts';
+import { log, secret, stateDir, writeState, type Reason } from './state.ts';
+import { Terms, type Link } from './terms.ts';
+
+const file = (n: string) => readFileSync(new URL(`../public/${n}`, import.meta.url));
+const STATIC: Record<string, [string, string]> = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/app.css': ['app.css', 'text/css; charset=utf-8'],
+};
+/** 화면 묶음이 바뀌면 열려 있던 화면이 스스로 다시 읽는다 */
+const build = () => createHash('sha256').update(file('app.js')).update(file('app.css')).digest('hex').slice(0, 12);
+const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+class Refuse extends Error {
+  code: number;
+  constructor(code: number, message: string) { super(message); this.code = code; }
+}
+async function body(req: IncomingMessage, max: number): Promise<Buffer> {
+  const all: Buffer[] = [];
+  let n = 0;
+  for await (const c of req as AsyncIterable<Buffer>) { if ((n += c.length) > max) throw new Refuse(413, '너무 큽니다'); all.push(c); }
+  return Buffer.concat(all);
+}
+
+const PICTURE: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+/** 붙여 넣은 그림. Claude 가 파일 자리로 읽어 가며, 이레 지나면 지운다 */
+function savePicture(type: string, d: Buffer): string {
+  const dir = stateDir('pictures'), week = Date.now() - 7 * 86400_000;
+  for (const f of readdirSync(dir)) if (statSync(join(dir, f)).mtimeMs < week) rmSync(join(dir, f));
+  const path = join(dir, `${Date.now()}-${randomBytes(3).toString('hex')}.${PICTURE[type]}`);
+  writeFileSync(path, d, { mode: 0o600 });
+  return path;
+}
+
+/** 자판이 아닌 것: 초점이 오갔다는 알림과 마우스 */
+const NOT_TYPED = /^(?:\x1b\[(?:[IO]|<[\d;]+[Mm]|M[\s\S]{3}))+$/;
+
+export type App = { server: Server; url(): string; close(): void };
+export function app(port: number, hub: Hub, token: string): App {
+  // 주소에 실리는 열쇠는 한 번 쓰면 버린다 — 방문 기록에 남아도 다시 쓸 수 없다
+  let ticket = randomBytes(24).toString('hex');
+  const url = () => `http://127.0.0.1:${port}/?k=${ticket}`;
+  const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+  const shells = new Set<ServerResponse>(), views = new Set<WebSocket>();
+
+  // 화면에는 바뀐 카드만 보낸다. 보고 원문까지 들어 있어 통째로 보내면 크다
+  let known = new Map<string, string>();
+  const boardMsg = (cards: Card[]) => JSON.stringify({ ev: 'board', order: hub.board.cards.map((c) => c.id), cards, error: hub.board.error });
+  const all = (s: string) => { for (const v of views) v.send(s); };
+  const shell = (m: object) => { for (const r of shells) r.write(`data: ${JSON.stringify(m)}\n\n`); };
+  hub.on = (p: Push) => {
+    if (p.ev === 'view') return all(JSON.stringify(p));
+    if (p.ev === 'board') {
+      const now = new Map(p.board.cards.map((c) => [c.id, JSON.stringify(c)])), was = known;
+      known = now;
+      return all(boardMsg(p.board.cards.filter((c) => was.get(c.id) !== now.get(c.id))));
+    }
+    const { ev, ...rest } = p;
+    shell({ type: ev, ...rest });
+  };
+  const badge = () => ({ type: 'badge', count: hub.board.cards.filter((c) => c.lane === '답할 것' || c.lane === '손이 필요한 것').length });
+
+  const DO: Record<string, (b: any) => unknown> = {
+    new: async (b: { run: string } & Open) => ({ term: await hub.open({ ...b, claude: b.run === 'claude' }) }),
+    close: async (b: { term: string; sure?: boolean }) => ({ ask: await hub.close(b.term, b.sure === true) }),
+    reopen: async (b: { term?: string }) => ({ term: await hub.reopen(b.term) }),
+    revive: (b: { term: string }) => hub.revive(b.term),
+    name: (b: { term: string; name: string }) => hub.name(b.term, b.name),
+    resize: (b: { tab: string; path: number[]; at: number }) => hub.resize(b.tab, b.path, b.at),
+    order: (b: { tabs: string[] }) => hub.order(b.tabs),
+    send: (b: { term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
+    put: (b: { id: string; key: string; why: Reason | null }) => hub.clear(b.id, b.key, b.why),
+    orca: async (b: { pid: number }) => {
+      const c = hub.board.cards.find((x) => x.pid === b.pid && !x.terminal);
+      if (!c) throw new Refuse(404, '목록에 없는 세션입니다');
+      log('오르카에서 열기', c.sid);
+      return { open: await openInOrca(c.pid) };
+    },
+    ticket: () => { ticket = randomBytes(24).toString('hex'); return { url: url() }; },
+  };
+
+  const reply = (res: ServerResponse, code: number, type: string, data: string | Buffer, extra: Record<string, string> = {}) => {
+    res.writeHead(code, {
+      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+      // 터미널 부품이 색과 자리를 style 로 넣는다. 스크립트는 우리 파일만 돈다
+      'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${hosts.map((h) => `ws://${h}`).join(' ')}; img-src 'self' data: blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      ...extra,
+    });
+    res.end(data);
+  };
+  const json = (res: ServerResponse, code: number, v: unknown) => reply(res, code, 'application/json; charset=utf-8', JSON.stringify(v ?? {}));
+  const plain = (res: ServerResponse, code: number, s: string) => reply(res, code, 'text/plain; charset=utf-8', s);
+  const allowed = (req: IncomingMessage) => {
+    const cookie = /(?:^|;\s*)gyeoljae=([0-9a-f]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '', bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    return same(cookie, token) || same(bearer, token);
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      const host = req.headers.host ?? '';
+      // 다른 사이트가 이 주소로 이름을 돌려 읽어 가는 것(DNS rebinding)을 막는다
+      if (!hosts.includes(host)) return json(res, 403, { error: '허용되지 않은 주소' });
+      const { pathname, searchParams } = new URL(req.url ?? '/', `http://${host}`), k = searchParams.get('k');
+      if (req.method === 'GET' && pathname === '/' && k) {
+        if (!ticket || !same(k, ticket)) return plain(res, 403, '이미 쓴 주소입니다. 터미널에서 다시 열어 주세요.');
+        ticket = '';
+        return reply(res, 303, 'text/plain', '', { location: '/', 'set-cookie': `gyeoljae=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` });
+      }
+      if (!allowed(req)) return plain(res, 401, '열쇠가 없습니다. 터미널에서 다시 열어 주세요.');
+      if (req.method === 'GET') {
+        if (pathname === '/shell/events') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+          res.write(`data: ${JSON.stringify(badge())}\n\n`);
+          shells.add(res);
+          req.on('close', () => shells.delete(res));
+          return;
+        }
+        if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
+        const s = STATIC[pathname.startsWith('/s/') ? '/' : pathname];
+        return s ? reply(res, 200, s[1], file(s[0])) : plain(res, 404, '');
+      }
+      if (req.method !== 'POST') return json(res, 405, { error: '없는 기능' });
+      // 다른 사이트의 화면이 은석님 이름으로 누르지 못하게 한다
+      if (req.headers.origin !== `http://${host}`) return json(res, 403, { error: '허용되지 않은 요청' });
+      const type = req.headers['content-type'] ?? '';
+      if (pathname === '/api/picture') {
+        if (!PICTURE[type]) return json(res, 415, { error: '이 그림 형식은 붙일 수 없습니다' });
+        return json(res, 200, { path: savePicture(type, await body(req, 30 * 1024 * 1024)) });
+      }
+      const act = pathname.startsWith('/api/') && Object.hasOwn(DO, pathname.slice(5)) ? DO[pathname.slice(5)] : null;
+      if (!act) return json(res, 404, { error: '없는 기능' });
+      if (type !== 'application/json') return json(res, 415, { error: '허용되지 않은 요청' });
+      return json(res, 200, await act(JSON.parse((await body(req, 1024 * 1024)).toString('utf8'))));
+    } catch (e) {
+      if (!res.headersSent) json(res, e instanceof Refuse ? e.code : 500, { error: (e as Error).message });
+      else res.end();
+    }
+  });
+
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 32 * 1024 * 1024 });
+  server.on('upgrade', (req, sock, head) => {
+    const host = req.headers.host ?? '';
+    if (req.url !== '/ws' || !hosts.includes(host) || req.headers.origin !== `http://${host}` || !allowed(req)) return void sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    wss.handleUpgrade(req, sock, head, attach);
+  });
+  function attach(ws: WebSocket): void {
+    /** 화면마다 터미널마다 줄을 따로 둔다. 한 화면이 느려도 다른 화면이 밀리지 않는다 */
+    const wires = new Map<string, Promise<Link | null>>();
+    const say = (m: object) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
+    const drop = (id: string) => { void wires.get(id)?.then((l) => l?.close()); wires.delete(id); };
+    ws.on('error', () => {});
+    ws.on('close', () => { views.delete(ws); hub.looking.delete(ws); for (const id of [...wires.keys()]) drop(id); });
+    ws.on('message', async (raw) => {
+      const m = JSON.parse(String(raw)) as { do: string; id: string; d: string; cols: number; rows: number; size: number; terms: string[]; front: boolean };
+      if (m.do === 'look') { hub.looking.set(ws, { terms: m.terms, front: m.front }); void hub.refresh(); return; }
+      if (m.do === 'unwatch') return drop(m.id);
+      if (m.do === 'watch') {
+        drop(m.id);
+        const w: Promise<Link | null> = hub.terms.wire(m.id).then((l) => {
+          l.on = say;
+          l.closed = () => { if (wires.get(m.id) === w) { wires.delete(m.id); say({ ev: 'gone', id: m.id }); } };
+          l.tell({ do: 'watch', id: m.id });
+          return l;
+        }, () => { say({ ev: 'gone', id: m.id }); return null; });
+        wires.set(m.id, w);
+        return;
+      }
+      if (m.do === 'type' && !NOT_TYPED.test(m.d)) hub.keyed.set(m.id, Date.now());
+      // 앞서 온 말이 먼저 가도록 줄이 이어지기를 기다린다
+      (await wires.get(m.id))?.tell(m.do === 'type' ? { do: 'type', id: m.id, d: m.d } : m.do === 'size' ? { do: 'size', id: m.id, cols: m.cols, rows: m.rows } : { do: 'ack', id: m.id, size: m.size });
+    });
+    say({ ev: 'hello', build: build() });
+    say({ ev: 'view', view: hub.view });
+    ws.send(boardMsg(hub.board.cards));
+    views.add(ws);
+  }
+  return { server, url, close: () => { for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const port = Number(process.env.PORT ?? 4417), token = secret(), at = `http://127.0.0.1:${port}`;
+  const hub = new Hub(new Terms()), { server, url } = app(port, hub, token);
+  const show = (u: string) => (process.argv.includes('--open') ? void execFile('open', [u]) : process.stdout.isTTY && console.log(`여는 주소(한 번만 쓸 수 있음): ${u}`));
+  // 여기서 죽어도 세션은 살지만 화면이 끊긴다. 적어 두고 계속 돈다
+  process.on('unhandledRejection', (e) => console.error(`${new Date().toISOString()} ${(e as Error)?.stack ?? e}`));
+  server.once('error', async (e: NodeJS.ErrnoException) => {
+    if (e.code !== 'EADDRINUSE') throw e;
+    const r = await fetch(`${at}/api/ticket`, { method: 'POST', headers: { cookie: `gyeoljae=${token}`, origin: at, 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json() as Promise<{ url?: string }>).catch(() => null);
+    if (!r?.url) { console.error(`${port}번을 다른 프로그램이 쓰고 있습니다. PORT=4500 npm start 처럼 다른 번호로 띄워 주세요.`); process.exit(1); }
+    console.log('이미 켜져 있어 화면만 엽니다.');
+    show(r.url);
+  });
+  server.listen(port, '127.0.0.1', async () => {
+    writeState('conn.json', { url: at, token });
+    hub.start();
+    await serveCli(join(stateDir(), 'cli.sock'), hub.desk);
+    console.log(`ADE: ${at}/`);
+    show(url());
+  });
+}
