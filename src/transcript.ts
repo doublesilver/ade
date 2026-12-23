@@ -109,7 +109,8 @@ export function apply(d: Digest, o: Line): void {
     d.open = !d.stuck && (o.message?.stop_reason === 'tool_use' || !o.message?.stop_reason);
     if (d.stuck) return;
     for (const b of c) {
-      if (b.type === 'text' && b.text?.trim()) {
+      // 답할 것이 없을 때 Claude 가 남기는 빈말이다. 보고로 치면 진짜 보고를 가린다
+      if (b.type === 'text' && b.text?.trim() && !/^\s*No response requested\.?\s*$/i.test(b.text)) {
         const said = { at, text: b.text };
         if (o.message?.stop_reason !== 'end_turn') d.now = said;
         else { d.reports = [...d.reports, said].slice(-KEEP); d.now = null; }

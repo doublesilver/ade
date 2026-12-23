@@ -42,6 +42,12 @@ test('진행 글이 아무리 많아도 끝맺은 보고를 밀어내지 않는�
   assert.deepEqual([d.reports.map((r) => r.text), d.now?.text], [['배포할까요?'], '진행 499']);
 });
 
+test('답할 것이 없다는 빈말은 보고를 가리지 않는다', () => {
+  const d = empty();
+  [typed('해줘'), say('배포할까요?'), queued('알림', 'task-notification'), say('No response requested.')].forEach((l) => apply(d, l));
+  assert.deepEqual([d.reports.map((r) => r.text), d.open], [['배포할까요?'], false]);
+});
+
 test('한도·오류로 멈춘 것을 알고, 다시 움직이면 잊는다', () => {
   const d = empty();
   [typed('해줘'), say('첫 보고'), { ...say('사용량 한도에 걸렸습니다', false), isApiErrorMessage: true }].forEach((l) => apply(d, l));
