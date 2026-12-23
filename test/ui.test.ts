@@ -163,7 +163,7 @@ test('Claude 세션은 무엇이 끊기는지 보이고 한 번 묻는다. ⌘�
   assert.ok(row(b));
   await key('KeyW', 'meta');
   await c.until(`!!document.querySelector('dialog[open]')`);
-  await press('닫기', 'dialog');
+  await press('세션 닫기', 'dialog');
   await wait(() => !row(b), '닫힘');
   await key('KeyT', 'meta', 'shift');
   const again = await wait(() => hub.view.rows.find((x) => x.folder.endsWith('다라') && x.state === 'idle')?.term, '되살아남', 15000);

@@ -145,11 +145,12 @@ function openDrawer(on: boolean): void {
 const SHOWN = ['답할 것', '손이 필요한 것', '묵은 물음'], REST = ['읽는 중', '도는 중', '끝남'];
 function item(c: Card): HTMLElement {
   const first = c.items.find((i) => i.kind !== '손') ?? c.items[0], hot = c.items.map((i) => i.deadline).filter(Boolean).sort()[0], r = rowOf(c.terminal);
-  const line = first ? first.ask : c.by === 'failed' ? `${c.name} — 요약하지 못했습니다. 원문을 봐 주세요` : c.title;
+  // 물음이 없는 줄은 이름을 앞에 두고, 아래 줄에 지금 어떤지를 적는다
+  const name = r?.name ?? c.title, now = c.by === 'failed' ? '요약하지 못했습니다. 원문을 봐 주세요' : r?.line || c.now || c.running || c.done, line = first ? first.ask : mine(c) && now ? now : name;
   return el('button', { type: 'button', class: `entry${mine(c) ? '' : ' calm'}`, 'data-id': c.id, 'aria-current': String(c.id === picked), onclick: () => pick(c.id) },
     el('strong', {}, first ? kindTag(first.kind) : null, line),
     el('small', {}, hot ? el('span', { class: hot <= today() ? 'warn' : '' }, `${due(hot)} · `) : null,
-      [before(c.at), c.items.length > 1 && `모두 ${c.items.length}건`, c.plans.length && '스스로 할 일을 예고함', c.stuck && '멈춰 있음', c.sent && '답 보냄', r?.name ?? (first ? c.title : ''), !c.terminal && '오르카'].filter(Boolean).join(' · ')));
+      [before(c.at), c.items.length > 1 && `모두 ${c.items.length}건`, c.plans.length && '스스로 할 일을 예고함', c.stuck && '멈춰 있음', c.sent && '답 보냄', line === name ? now : name, !c.terminal && '오르카'].filter(Boolean).join(' · ')));
 }
 function drawInbox(): void {
   const box = $('asks'), top = box.scrollTop, all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), open = box.querySelector('details')?.open ?? false;
@@ -174,13 +175,13 @@ async function close(term = panes.focus, sure = false): Promise<void> {
   if (!term) return;
   const r = await ask<{ ask: CloseAsk | null }>('close', { term, sure });
   if (!r?.ask) return;
-  const a = r.ask, busy = a.working || a.running.length > 0, yes = el('button', { type: 'button', class: 'go', onclick: () => { d.close(); void close(term, true); } }, '닫기'), no = el('button', { type: 'button', onclick: () => d.close() }, '그대로 두기');
-  const d = dialog(`「${a.name}」을(를) 닫을까요?`,
+  const a = r.ask, busy = a.working || a.running.length > 0, yes = el('button', { type: 'button', class: busy ? '' : 'go', onclick: () => { d.close(); void close(term, true); } }, '세션 닫기'), no = el('button', { type: 'button', class: busy ? 'go' : '', onclick: () => d.close() }, '그대로 두기');
+  const d = dialog(`「${a.name}」 세션을 닫을까요?`,
     a.line ? el('p', {}, `마지막 보고: ${a.line}`) : null,
     el('ul', { class: 'facts' }, a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
       a.running.length ? el('li', { class: 'warn' }, `뒤에서 도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
       ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), !busy && !a.asks.length ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
-    el('p', { class: 'bar' }, yes, no, el('span', {}, '대화는 남아 ⌘⇧T 로 되살릴 수 있습니다.')));
+    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, '대화는 남아 ⌘⇧T 로 되살릴 수 있습니다.')));
   (busy ? no : yes).focus();
 }
 function dialog(title: string, ...kids: (Node | null)[]): HTMLDialogElement {

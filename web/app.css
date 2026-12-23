@@ -46,7 +46,7 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .sess.wants i { background: var(--seal); }
 .sess.work i { background: var(--green); }
 .sess.back i { border: 2px solid var(--green); }
-.sess.fresh i { background: var(--ink); }
+.sess.fresh:not(.wants) i { background: var(--ink); }
 .sess.dead i { height: 2px; border-radius: 0; background: var(--dim); }
 .sess.dead b { color: var(--dim); }
 /* 한 탭에 나눈 칸들은 왼쪽 줄로 이어 보인다 */
