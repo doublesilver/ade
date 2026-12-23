@@ -252,3 +252,25 @@ test('목록에서 줄과 폴더를 끌어 순서를 바꾸고, 놓을 때 그 �
   for (const t of ts) await hub.close(t, true);
   assert.deepEqual(c.errors, []);
 });
+
+test('누르고 계신 사이에 목록이 바뀌어도 누르신 것이 먹는다', async () => {
+  const a = await hub.open({ folder, claude: false }), b = await hub.open({ folder, claude: false });
+  await wait(() => row(a) && row(b), '둘 다 목록에 오름');
+  await go('/');
+  await c.until(`document.querySelectorAll('.sess[data-term="${b}"]').length === 1`);
+  const at = await c.js(`(() => { const q = document.querySelector('.sess[data-term="${b}"]').getBoundingClientRect(); return [q.left + 60, q.top + 12]; })()`) as number[];
+  const mouse = (type: string, clickCount = 1) => c.cmd('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', buttons: 1, clickCount });
+  await mouse('mousePressed');
+  hub.name(a, '그사이 바뀐 이름');
+  await wait(() => row(a)?.name === '그사이 바뀐 이름', '이름이 바뀜');
+  await new Promise((ok) => setTimeout(ok, 150));
+  await mouse('mouseReleased');
+  await c.until(`location.pathname === '/s/${b}'`, 1500);
+  await c.until(`document.querySelector('.sess[data-term="${a}"] b').textContent === '그사이 바뀐 이름'`, 1500);
+  // 두 번 누르면 이름 바꾸기. 첫 번에 목록이 다시 그려져도 두 번째가 먹는다
+  await mouse('mousePressed'); await mouse('mouseReleased'); await mouse('mousePressed', 2); await mouse('mouseReleased', 2);
+  await c.until(`document.querySelector('dialog h2')?.textContent === '세션 이름'`, 1500);
+  await key('Escape');
+  for (const t of [a, b]) await hub.close(t, true);
+  assert.deepEqual(c.errors, []);
+});

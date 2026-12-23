@@ -1,16 +1,13 @@
 // 목록에서 줄이나 폴더 이름을 끌어 순서를 바꾼다.
 
-/** 끄는 중에는 목록을 다시 그리지 않아야 한다. 잡고 있던 줄이 사라진다 */
-export let dragging = false;
-
 /**
  * 누른 채 6px 넘게 움직이면 끌기로 본다. rows 는 놓을 수 있는 자리들이고, 놓은 자리의 앞(after=false)이나 뒤로 옮긴다.
- * done 은 끝나면 반드시 불린다. 제자리에 놓았거나 Esc 를 누르셨으면 to 가 null 이다
+ * done 은 끌기가 끝나면 불린다. Esc 를 누르셨으면 to 가 null 이다. 누르고 있는 동안 목록을 다시 그리지 않는 것은 부르는 쪽 몫이다
  */
 export function drag(e: PointerEvent, rows: HTMLElement[], done: (to: HTMLElement | null, after: boolean) => void): void {
   if (e.button || rows.length < 2) return;
   const me = e.currentTarget as HTMLElement, box = me.closest<HTMLElement>('#sessions')!, y0 = e.clientY, quit = new AbortController(), on = { signal: quit.signal };
-  let to: HTMLElement | null = null, after = false;
+  let to: HTMLElement | null = null, after = false, dragging = false;
   const mark = () => { for (const r of rows) { r.classList.toggle('drop-above', r === to && !after); r.classList.toggle('drop-below', r === to && after); } };
   const end = (keep: boolean) => {
     quit.abort();

@@ -3,7 +3,7 @@ import type { Card } from '../src/cards.ts';
 import type { CloseAsk, Row, View } from '../src/hub.ts';
 import { CardView, kindTag, mine } from './card.ts';
 import { $, ago, before, due, el, post, today } from './dom.ts';
-import { drag, dragging, moved } from './drag.ts';
+import { drag, moved } from './drag.ts';
 import { Panes, termsIn } from './panes.ts';
 import { Wire } from './wire.ts';
 import './app.css';
@@ -120,7 +120,6 @@ function grabFolder(e: PointerEvent, at: number): void {
   drag(e, all, (to, after) => { if (to && to !== all[at]) arrange((gs) => moved(gs, gs[at], gs[all.indexOf(to)], after)); side(); });
 }
 function side(): void {
-  if (dragging) return;
   const box = $('sessions'), top = box.scrollTop, now = tab ? panes.focus : '';
   const all = [...groups()], short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
   box.replaceChildren(...all.map(([folder, rows], at) => el('section', {},
@@ -344,23 +343,32 @@ function goPath(path: string, card = true): void {
   goTerm(term);
   if (card && rowOf(term)!.asks) openDrawer(true);
 }
+function draw(): void {
+  if (first) { first = false; if (location.pathname.startsWith('/s/')) goPath(location.pathname, false); else go(tab); shell?.onGoto((path) => goPath(path)); }
+  else if (coming && rowOf(coming)) { const t = coming; coming = ''; goTerm(t); }
+  else if (tab) { const t = view.tabs.find((x) => x.id === tab); if (t) panes.show(t); else go(recent.slice(1).find((x) => view.tabs.some((y) => y.id === x)) ?? ''); }
+  panes.label(view.rows);
+  alert();
+  side();
+  head();
+  if (tab) { if (drawer) drawDrawer(); } else drawInbox();
+}
+// 누르고 계신 동안 온 소식은 떼신 뒤에 그린다. 그 사이에 새로 그리면 누르신 단추가 사라져 클릭이 오지 않는다
+let pressed = false, late = false;
+const letGo = () => setTimeout(() => { pressed = false; if (late) { late = false; draw(); } });
+addEventListener('pointerdown', () => { pressed = true; }, true);
+addEventListener('pointerup', letGo, true);
+addEventListener('pointercancel', letGo, true);
+addEventListener('blur', letGo);
 wire.on = (e) => {
   if (e.ev === 'hello') { if (build && build !== e.build) return location.reload(); build = e.build; return; }
   if (e.ev === 'board') {
     for (const c of e.cards) cards.set(c.id, c);
     cards = new Map(e.order.map((id) => [id, cards.get(id)!]));
     [order, boardError, ready] = [e.order, e.error, true];
-  } else {
-    view = e.view;
-    if (first) { first = false; if (location.pathname.startsWith('/s/')) goPath(location.pathname, false); else go(tab); shell?.onGoto((path) => goPath(path)); }
-    else if (coming && rowOf(coming)) { const t = coming; coming = ''; goTerm(t); }
-    else if (tab) { const t = view.tabs.find((x) => x.id === tab); if (t) panes.show(t); else go(recent.slice(1).find((x) => view.tabs.some((y) => y.id === x)) ?? ''); }
-    panes.label(view.rows);
-  }
-  alert();
-  side();
-  head();
-  if (tab) { if (drawer) drawDrawer(); } else drawInbox();
+  } else view = e.view;
+  if (first && e.ev === 'board') return; // 목록이 와야 어디를 보일지 안다
+  if (pressed) late = true; else draw();
 };
 wire.state = alert;
 document.body.classList.toggle('narrow', store.get('narrow', false));
