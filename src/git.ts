@@ -4,6 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 
 /** 저장소가 아니거나 읽지 못하면 ''. 브랜치에서 떨어져 있으면 커밋 앞 일곱 자리 */
 export function branchOf(folder: string): string {
+  // 끊긴 공유 폴더를 읽으면 1분 넘게 멈추고, 그동안 서버가 통째로 선다
+  if (folder.startsWith('/Volumes/')) return '';
   for (let d = folder; ; d = dirname(d)) {
     const git = join(d, '.git');
     try {

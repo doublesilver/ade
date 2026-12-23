@@ -47,7 +47,7 @@ export async function folders(): Promise<string[]> {
     const p = /"project":("(?:[^"\\]|\\.)*")/.exec(l)?.[1];
     if (p) last.set(JSON.parse(p) as string, Number(/"timestamp":(\d+)/.exec(l)?.[1] ?? 0));
   }
-  const used = [...last].sort((a, b) => b[1] - a[1]).map(([p]) => p).filter((p) => !/^(?:\/private)?\/tmp\//.test(p) && existsSync(p));
+  const used = [...last].sort((a, b) => b[1] - a[1]).map(([p]) => p).filter((p) => !/^(?:\/private)?\/tmp\//.test(p) && (p.startsWith('/Volumes/') || existsSync(p)));
   const rest = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => join(root, d.name));
   return [...new Set([...used, ...rest.sort()])].map(tilde);
 }
