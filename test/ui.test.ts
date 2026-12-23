@@ -224,8 +224,8 @@ test('일하던 중에 멈춘 세션은 창을 고르라고 하지 않고, 이�
 
 test('목록에서 줄과 폴더를 끌어 순서를 바꾸고, 놓을 때 그 세션으로 건너가지 않는다', async () => {
   const other = join(r.home, 'projects/다라'), ts = [await hub.open({ folder: other, claude: false }), await hub.open({ folder: other, claude: false }), await hub.open({ folder: other, claude: false })];
+  await wait(() => ts.every(row), '셋 다 목록에 오름');
   await go('/');
-  await wait(() => c.js(`document.querySelectorAll('.sess[data-term="${ts[2]}"]').length`), '셋 다 보임');
   const list = () => c.js(`[...document.querySelectorAll('.sess')].map((x) => x.dataset.term)`) as Promise<string[]>, mine = async () => (await list()).filter((t) => ts.includes(t));
   const mid = (sel: string) => c.js(`(() => { const q = document.querySelector('${sel}').getBoundingClientRect(); return [q.left + 60, q.top, q.bottom]; })()`) as Promise<number[]>;
   const mouse = (type: string, x: number, y: number) => c.cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 });
