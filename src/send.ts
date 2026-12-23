@@ -29,8 +29,12 @@ export const clean = (s: string) => s.normalize('NFC').replace(/\r\n?|[\u2028\u2
 /** 맨 앞의 ! 는 셸 명령으로 실행되고, 맨 끝의 \ 는 Enter 를 줄바꿈으로 바꾼다. 한 칸 띄우면 둘 다 글자로만 읽힌다 */
 export const plain = (s: string) => `${s.startsWith('!') ? ' ' : ''}${s}${s.endsWith('\\') ? ' ' : ''}`;
 const paste = (s: string) => `\x1b[200~${s}\x1b[201~`;
-/** Claude 는 보이지 않는 글자를 빼고, 붙여 넣은 여러 줄은 꼬리표로 감싸 적는다. 앞에 친 한 줄까지 걷어 내야 보낸 글만 남는다 */
-const bare = (s: string) => squeeze(s.replace(/<\/?pasted_content[^>]*>/g, '')).replace(/[\u200b-\u200d\u2060]/g, '').replace(squeeze(LEAD), '');
+/** 그림 경로만 있는 줄. Claude 가 그림으로 바꿔 「[Image #1]」로 적는다 */
+const PICTURES = /^[^\S\n]*(?:(?:\\.|[^\s\\])+\.(?:png|jpe?g|gif|webp)(?=\s|$)[^\S\n]*)+$/gim, MARK = /\[Image #\d+\]/g;
+/** Claude 는 보이지 않는 글자를 빼고, 붙여 넣은 여러 줄은 꼬리표로 감싸 적는다. 그림 자리와 앞에 친 한 줄까지 걷어 내야 보낸 글만 남는다 */
+const bare = (s: string) => squeeze(s.replace(/<\/?pasted_content[^>]*>/g, '').replace(PICTURES, '').replace(MARK, '')).replace(/[\u200b-\u200d\u2060]/g, '').replace(squeeze(LEAD), '');
+/** 화면에서 읽은 글은 테두리나 기호가 섞이므로 글자만 견준다 */
+const core = (s: string) => bare(s).replace(/[^\p{L}\p{N}]/gu, '');
 
 /** 기록에 새로 붙은 줄 가운데 보낸 글이 사람 글로 들어 있는지. 일하는 중이면 줄 선 글(queue-operation)로만 남는다 */
 async function arrived(path: string, from: number, text: string): Promise<'read' | 'queued' | null> {
@@ -46,9 +50,9 @@ async function arrived(path: string, from: number, text: string): Promise<'read'
       if (!read && !l.includes('"enqueue"')) continue;
       try {
         const o = JSON.parse(l) as { content?: unknown; message?: { content?: unknown } }, c = o.message?.content ?? o.content;
-        const body = bare(Array.isArray(c) ? c.map((b: { text?: string }) => b.text ?? '').join('') : String(c ?? ''));
-        // 「네」 같은 짧은 답은 마침 온 작업 알림 속에도 같은 글자가 있을 수 있다
-        if (want.length < 20 ? body !== want : !body.includes(head) || !body.includes(tail)) continue;
+        const all = Array.isArray(c) ? c.map((b: { text?: string }) => b.text ?? '').join('') : String(c ?? ''), body = bare(all);
+        // 「네」 같은 짧은 답은 마침 온 작업 알림 속에도 같은 글자가 있을 수 있다. 그림만 보내셨으면 견줄 글이 없으므로, 글이 없는 도구 결과와 헷갈리지 않게 한다
+        if (!all.trim() || (want.length < 20 ? body !== want : !body.includes(head) || !body.includes(tail))) continue;
         if (read) return 'read';
         got = 'queued';
       } catch { /* 깨진 줄 */ }
@@ -75,7 +79,7 @@ async function put(sid: string, text: string, door: Door): Promise<Sent> {
   // 허락 창에서는 Enter 가 곧 승인이다. 은석님이 보지 않으신 명령이 실행된다
   if (l.status === 'waiting') return no('고르는 창이 떠 있어 글을 넣지 않았습니다. 터미널에서 직접 골라 주세요');
   if (l.odd) return no(`이 앱이 모르는 상태(${l.odd})라 글을 넣지 않았습니다. 터미널에서 직접 쳐 주세요`);
-  const look = async () => prompt(await door.screen()), until = async (f: () => Promise<boolean>) => { for (let i = 0; i < 40; i++) { if (await f()) return true; await sleep(40); } return false; };
+  const look = async () => prompt(await door.screen()), until = async (f: () => Promise<boolean>, n = 40) => { for (let i = 0; i < n; i++) { if (await f()) return true; await sleep(40); } return false; };
   const now = await look();
   if (now.draft === null || now.shell) return no('입력 칸이 보이지 않아 넣지 않았습니다. 기록 보기, 하위 일꾼 화면, 셸 명령 칸(!)이 열려 있는지 터미널에서 봐 주세요');
   if (now.draft) {
@@ -86,6 +90,9 @@ async function put(sid: string, text: string, door: Door): Promise<Sent> {
   }
   const path = await door.path(sid), from = path ? (await stat(path)).size : 0, first = lead(text), at = Date.now();
   await door.type(first ? first + paste(first === LEAD ? text : text.slice(first.length)) : paste(plain(text)));
+  // 그림은 읽는 데 시간이 걸리고, 그동안 누른 Enter 는 버려진다. 그림 뒤에 들어가는 글의 끝이 보일 때까지 기다린다
+  const pictures = text.search(PICTURES) >= 0, tail = core(text).slice(-12), whole = (d: string) => (tail ? core(d).includes(tail) || d.includes('[Pasted text') : d.search(MARK) >= 0);
+  if (pictures) await until(async () => whole((await look()).draft ?? ''), 250);
   const shown = await until(async () => !!(await look()).draft), again = await door.live();
   if (!again) return left('글을 넣는 사이 Claude 가 꺼져 보내지 못했습니다');
   if (again.sid !== sid) return left('글을 넣는 사이 대화가 바뀌어 보내지 않았습니다. 글은 입력 칸에 남아 있습니다');
@@ -106,8 +113,8 @@ async function put(sid: string, text: string, door: Door): Promise<Sent> {
     const got = p && await arrived(p, from, text).catch(() => null);
     if (got) return sent(got === 'queued');
   }
-  const word = (s: string) => s.replace(/[^\p{L}\p{N}]/gu, ''), rest = word((await look().catch(() => null))?.draft ?? '');
-  if (rest && word(text).endsWith(rest.slice(-20))) return left('글이 입력 칸에 남아 있습니다. 터미널에서 Enter 를 눌러 주세요');
+  const rest = (await look().catch(() => null))?.draft ?? '';
+  if (core(rest) ? core(text).endsWith(core(rest).slice(-20)) : !core(text) && rest.search(MARK) >= 0) return left('글이 입력 칸에 남아 있습니다. 터미널에서 Enter 를 눌러 주세요');
   // /status 처럼 창만 여는 명령은 기록에 남지 않는다. 입력 칸을 떠났으면 실행된 것이다
   if (text.startsWith('/')) return sent();
   // 다시 치면 같은 답이 두 번 들어갈 수 있다. 모른다고만 말한다

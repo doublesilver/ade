@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { prompt } from '../src/prompt.ts';
@@ -78,6 +78,20 @@ test('글머리와 글꼬리가 특별해도 글자 그대로 간다', async () 
   assert.equal(clean('가\u0007나\x1b[201~\r\n다\t라 '), '가나[201~\n다\t라', '붙여넣기를 끊는 글자는 버린다');
 });
 
+test('그림을 붙인 답은 그림이 다 들어간 뒤에 보내고, 받은 것도 알아본다', async () => {
+  const t = await r.claude(), pic = join(r.home, 'shot.png'), hold = '아래는 아직 답하지 않았습니다. 진행하지 말고 기다려 주세요.\n2. 「켤까요?」';
+  writeFileSync(pic, 'x');
+  for (const [text, got] of [
+    [`1. 「배포할까요?」 → 진행\n${pic}\n\n${hold}`, `${LEAD}[Image #1] 1. 「배포할까요?」 → 진행\n\n${hold}`], [`이 화면처럼 해 주세요\n${pic}`, `${LEAD}[Image #2] 이 화면처럼 해 주세요`], [pic, '[Image #3]'],
+    [`이 파일은 없습니다\n${pic}.png`, `${LEAD}이 파일은 없습니다\n${pic}.png`], [`같은 줄이면 글로 간다 ${pic}`, `같은 줄이면 글로 간다 ${pic}`],
+  ]) {
+    await wait(() => row(t)?.state === 'idle', '쉼');
+    const t0 = Date.now(), { how } = await answer(t, text);
+    assert.deepEqual([how, said(t).at(-1)!.replace(/\n*<\/?pasted_content[^>]*>\n*/g, '')], ['sent', got]);
+    assert.ok(Date.now() - t0 < 5000, '글이 다 들어간 것을 보면 바로 보낸다');
+  }
+});
+
 /** 입력 칸 하나만 있는 가짜 문. 뜻밖의 순간을 만들 때 쓴다 */
 function door(o: { typed?: (d: string) => void; status?: () => string; show?: () => string; sid?: () => string; keyed?: () => number; odd?: string } = {}) {
   let text = '';
@@ -129,6 +143,11 @@ test('넣은 글이 보이지 않거나 Enter 가 먹지 않으면 남았다고 
   const stuck = await send('t3', 's', '그대로 진행해 주세요', door().d);
   assert.equal(stuck.how, 'left');
   assert.match(stuck.why, /Enter/);
+  // 그림이 붙은 채 남아 있어도 안다
+  for (const [text, show] of [['이 화면처럼 해 주세요\n/a/b.png', `${LEAD}[Image #1] 이 화면처럼 해 주세요`], ['/a/b.png', '[Image #1]']]) {
+    let box = '';
+    assert.equal((await send(`t4${show.length}`, 's', text, door({ show: () => box, typed: () => { box = show; } }).d)).how, 'left', show);
+  }
 });
 
 test('긴 /goal 은 명령 낱말을 쳐서 넣고, 여느 긴 글에는 앞말을 붙인다', () => {

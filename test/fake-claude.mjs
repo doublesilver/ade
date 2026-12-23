@@ -1,11 +1,12 @@
 // 시험용 가짜 Claude. 진짜가 하는 것 가운데 우리가 기대는 것만 흉내 낸다: 등록부, 대화 기록, 입력 칸(붙여넣기·Ctrl+S·Enter), 상태 신호.
 // 입력 칸의 규칙은 진짜(2.1.357)에서 재어 옮겼다: 자리 표시는 흐리게, 빈 칸의 Ctrl+S 는 치워 둔 글을 꺼내고, 글이 있을 때는 먼저 치운 것을 버리고 치운다.
+// 붙여 넣은 글에 그림 경로만 있는 줄이 있으면 그림을 읽는 동안 Enter 를 버리고, 다 읽으면 「[Image #1]」을 글 앞에 넣는다.
 // 쓰는 법: node fake-claude.mjs <가짜 집> [--effort <강도>] [--resume <대화 번호>] [첫 지시]
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
-let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [];
+let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [], loading = false, images = 0;
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 if (again > 0 && !existsSync(`${dir}/${sid}.jsonl`)) { console.log(`No conversation found with session ID: ${sid}`); process.exit(1); }
@@ -14,7 +15,8 @@ const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: proce
 const line = (o) => appendFileSync(`${dir}/${sid}.jsonl`, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
 const say = (s) => line({ type: 'assistant', effort, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: s }] } });
 const osc = (s) => out.write(`\x1b]7501;${s}\x1b\\`);
-const wide = (c) => (c.codePointAt(0) > 0x10ff ? 2 : 1), cut = (s) => { let n = 0; return [...s.replaceAll('\n', '⏎')].filter((c) => (n += wide(c)) < (out.columns || 80) - 4).join(''); };
+const wide = (c) => (c.codePointAt(0) > 0x10ff ? 2 : 1), /** 넘치면 진짜처럼 끝이 보인다 */
+  cut = (s) => { let n = 0; return [...s.replaceAll('\n', '⏎')].reverse().filter((c) => (n += wide(c)) < (out.columns || 80) - 4).reverse().join(''); };
 /** 아래 네 줄: 치워 둔 표시, 줄금, 글, 줄금. 커서는 글 끝에 둔다 */
 const box = () => { const rule = '─'.repeat((out.columns || 80) - 1), t = cut(text); out.write(`${stash ? '◐ draft stashed' : ''}\r\n${rule}\r\n❯ ${t || '\x1b[2mTry "fix lint errors"\x1b[22m'}\r\n${rule}\x1b[1A\r\x1b[${2 + [...t].reduce((n, c) => n + wide(c), 0)}C`); };
 const wipe = () => out.write('\x1b[2A\r\x1b[J');
@@ -48,6 +50,19 @@ function submit(t) {
     if (queue.length) submit(queue.shift());
   }, t.includes('천천히') ? 1500 : 60);
 }
+/** 방금 붙여 넣은 글에서 그림 줄을 뗀다 */
+function attach() {
+  const rows = pasted.split('\n'), isPic = (l) => /^\s*\/\S+\.png\s*$/i.test(l) && existsSync(l.trim()), pics = rows.filter(isPic);
+  if (!pics.length) return;
+  text = text.slice(0, -pasted.length);
+  loading = true;
+  setTimeout(() => {
+    loading = false;
+    pasted = rows.filter((l) => !isPic(l)).join('\n');
+    text += `${pics.map(() => `[Image #${++images}]`).join(' ')}${pasted ? ` ${pasted}` : ''}`;
+    wipe(); box();
+  }, 400);
+}
 process.stdin.setRawMode(true);
 out.write('\x1b[?2004h');
 shown.push('가짜 Claude');
@@ -57,7 +72,8 @@ process.stdin.on('data', (b) => {
     if (p === '\x0f') { history = !history; whole(); }
     else if (history) continue;
     else if (p === '\x1b[200~') pasting = true;
-    else if (p === '\x1b[201~') pasting = false;
+    else if (p === '\x1b[201~') { pasting = false; attach(); }
+    else if (p === '\r' && loading) continue;
     else if (p === '\x13') { if (text) [text, stash] = ['', text]; else [text, stash] = [stash, '']; }
     else if (p === '\x7f') text = [...text].slice(0, -1).join('');
     else if (p === '\r' && !pasting && text.endsWith('\\')) text = `${text.slice(0, -1)}\n`;
