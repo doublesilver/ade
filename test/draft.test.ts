@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Item } from '../src/check.ts';
 import { choices, HOLD, read, say } from '../src/words.ts';
-import { answer, answers, carry, write } from '../web/draft.ts';
+import { answer, answers, carry, drafts, write } from '../web/draft.ts';
 import { pathsOf } from '../web/files.ts';
 
 const item = (id: string, said: string, o: Partial<Item> = {}): Item => ({ id, said, ask: said, quote: said, kind: '선택', recommend: '', options: [], notes: [], deadline: '', verified: true, vague: false, dropped: false, at: Date.now(), ...o } as Item);
@@ -81,12 +81,27 @@ test('쓰신 말씀에는 아무것도 덧붙이지 않는다. 고르지 않은 
   for (const s of ['그거 왜 그래? 일단 해봐', '크롤러가 뭐야']) assert.deepEqual(answers(all, s), ['a', 'b', 'c'], s);
 });
 
-test('같은 문장을 두 번 물어도 번호와 풀어 쓴 말로 가른다', () => {
+test('같은 문장을 두 번 물어도 번호와 단서로 가른다', () => {
   const two = [item('p', '진행할까요?', { no: '1' }), item('q', '진행할까요?', { no: '2' })], t = answer(two, '', 'q', '하지 않음');
   assert.deepEqual([answers(two, t), read(two, t).held], [['q'], ['p']]);
-  const loose = [item('p', '진행할까요?', { ask: '강남점을 진행할까요?', loose: true }), item('q', '진행할까요?', { ask: '역삼점을 진행할까요?', loose: true })], u = answer(loose, '', 'q', '진행');
-  assert.equal(u, `「진행할까요? (역삼점을 진행할까요?)」 → 진행\n\n${HOLD}\n「진행할까요? (강남점을 진행할까요?)」`);
+  const loose = [item('p', '진행할까요?', { ask: '강남점을 진행할까요?', loose: true, hint: '강남점 준비를 마쳤습니다.' }), item('q', '진행할까요?', { ask: '역삼점을 진행할까요?', loose: true })], u = answer(loose, '', 'q', '보류');
+  assert.equal(u, `「진행할까요? (역삼점을 진행할까요?)」 → 보류\n\n${HOLD}\n「진행할까요? (강남점 준비를 마쳤습니다.)」`);
   assert.deepEqual([answers(loose, u), read(loose, u).held], [['q'], ['p']]);
+  // 무엇으로도 가르지 못하면 적힌 차례대로 읽는다
+  const same = [item('p', '진행할까요?'), item('q', '진행할까요?')], v = answer(same, answer(same, '', 'p', '진행'), 'q', '보류');
+  assert.deepEqual([...read(same, v).said], [['p', '진행'], ['q', '보류']]);
+});
+
+test('쓰다 두신 답은 다시 여셔도 어느 물음의 것인지 안다', () => {
+  const kept = new Map<string, string>(), two = [item('p', '진행할까요?', { loose: true, hint: '강남점 준비를 마쳤습니다.' }), item('q', '진행할까요?', { loose: true, hint: '역삼점 준비를 마쳤습니다.' })], text = answer(two, '', 'p', '진행');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) } });
+  drafts.set('세션', { text, items: two });
+  assert.deepEqual(answers(drafts.get('세션')!.items, text), ['p']);
+});
+
+test('Claude 안에서 처리되는 명령은 물음의 답이 아니다', () => {
+  for (const t of ['/compact', '/model opus', '/effort high', '/clear', '/exit']) assert.deepEqual(answers(all, t), [], t);
+  for (const t of ['/goal 배포까지 해 줘', '/tmp/a.png 이것 좀 봐 줘', '/compacted 가 뭐야']) assert.deepEqual(answers(all, t), ['a', 'b', 'c'], t);
 });
 
 test('붙인 파일의 자리는 한 줄로 적히고, 줄이 바뀌는 이름은 붙이지 않는다', async () => {

@@ -11,6 +11,7 @@ export function dialog(title: string, ...kids: (Node | null)[]): HTMLDialogEleme
   // 창 안쪽 여백도 dialog 자신이라, 누르신 자리로 가른다
   d.addEventListener('mousedown', (e) => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close(); });
   document.body.append(d);
+  nav.hold();
   d.showModal();
   return d;
 }

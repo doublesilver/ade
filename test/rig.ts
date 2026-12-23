@@ -50,7 +50,16 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?:
   return {
     home, hub, terms, token, serve, at, post, wait, row, card,
     /** 상주 프로세스의 번호. 이것만 끄면 맥이 꺼진 것과 같다 */
-    hostPid: async () => (await sys.run('/usr/sbin/lsof', ['-t', join(home, 'state', readdirSync(join(home, 'state')).find((f) => /^host-.*sock$/.test(f))!)])).split('\n').map(Number).find((p) => p && p !== process.pid)!,
+    hostPid: async (): Promise<number> => {
+      const sock = join(home, 'state', readdirSync(join(home, 'state')).find((f) => /^host-.*sock$/.test(f))!);
+      let pid = 0;
+      // -b 가 없으면 응답 없는 공유 폴더 하나에 십몇 초씩 묶인다
+      for (const l of (await sys.run('/usr/sbin/lsof', ['-b', '-w', '-a', '-U', '-c', 'node', '-Fpn'])).split('\n')) {
+        if (l[0] === 'p') pid = Number(l.slice(1));
+        else if (l === `n${sock}` && pid !== process.pid) return pid;
+      }
+      throw new Error('상주 프로세스를 찾지 못했습니다');
+    },
     write: (name: string, v: unknown) => writeFileSync(join(home, name), typeof v === 'string' ? v : JSON.stringify(v)),
     /** 가짜 Claude 를 띄우고 쉬는 상태가 될 때까지 기다린다 */
     claude: async (folder = join(home, 'projects/가나'), extra: object = {}) => {

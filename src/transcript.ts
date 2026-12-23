@@ -4,7 +4,7 @@ import { open, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { mask } from './mask.ts';
 import { transcriptOf } from './sources.ts';
-import { RELAYED } from './words.ts';
+import { COMMANDS, RELAYED } from './words.ts';
 
 export type Report = { at: number; text: string };
 export type Question = { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] };
@@ -16,7 +16,7 @@ export type Digest = {
   reports: Report[];
   /** 마지막으로 끝맺은 보고 뒤에 흘린 진행 글 하나 */
   now: Report | null;
-  /** 마지막 사람 글 앞의 보고들. 뒤 보고가 「그대로 확인을 기다립니다」처럼 줄여 말할 때 온전한 문장을 찾는 데만 쓴다 */
+  /** 마지막 사람 글 앞의 보고들. 뒤 보고가 「그대로 확인을 기다립니다」처럼 줄여 말할 때 온전한 문장을 찾고, 읽기 전에 다른 말씀을 하신 보고를 뒤늦게 읽는다 */
   before: Report[];
   ask: { id: string; at: number; questions: Question[] } | null;
   /** 사용량 한도나 API 오류로 멈춘 글. 세션이 다시 움직이면 지운다 */
@@ -41,7 +41,7 @@ type Entry = {
 };
 
 export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '' });
-const KEEP = 200, KEEP_BEFORE = 6, KEEP_HUMANS = 12;
+const KEEP = 200, KEEP_BEFORE = 40, KEEP_HUMANS = 12;
 
 type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
 type Line = {
@@ -63,7 +63,7 @@ const ORCA = new RegExp(`^\\s*(?:<pasted_content[^>]*>\\s*)?(?:(?:@ )?[\\w-]+❯
 ].join('|')})`);
 /** 붙여 넣은 것 뒤에 덧붙이신 말이 있으면 은석님 글이다 */
 const relayed = (t: string) => RELAYED.test(t) || (ORCA.test(t) && !/<\/pasted_content[^>]*>\s*\S/.test(t));
-const BUILTIN = /<command-name>\/(rate-limit-options|compact|model|login|logout|effort|status|usage|cost|config|fast|resume|context|mcp|hooks|permissions|doctor|export|help|memory|theme|agents|plugin|reload-plugins)<\/command-name>|^\s*<local-command/;
+const BUILTIN = new RegExp(`<command-name>/(?:${COMMANDS})</command-name>|^\\s*<local-command`);
 /** 앱 안에서 처리되고 세션이 답하지 않는 줄 */
 const LOCAL = /^\s*<(?:command-name>\/(?:clear|exit|goal)<|local-command|bash-)/;
 /** /goal 에 붙이신 지시는 물음에 대한 답이기도 하다. 사람 글이라는 표시가 없이 적힌다 */

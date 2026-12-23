@@ -115,16 +115,32 @@ test('물음 속의 「」와 → 가 있어도 어느 물음에 답하셨는지
   assert.equal(fate(two, `1. 「${q}」 → 진행\n2. 「${arrow}」 → 진행`), 'shut,shut');
 });
 
+test('답에 덧붙이는 단서는 모델의 말이 아니라 세션이 쓴 문장이다', () => {
+  const go = '이대로 진행할까요?', of = (ask: string, src: string) => settleAll([raw({ ask, quote: go })], at(src), [])[0].hint, ready = '강남점 키오스크 교체 준비를 마쳤습니다.', q = '강남점 키오스크를 교체할까요?';
+  assert.equal(of(q, `${ready}\n두 대입니다.\n${go}`), ready);
+  assert.equal(of(q, `## 한 일\n${ready}\n\n## 여쭙니다\n${go}`), ready, '앞말에 없으면 그 보고에서 찾는다');
+  assert.equal(of(q, `## 한 일\n강남점 문을 고쳤습니다.\n\n## 여쭙니다\n${go}`), '', '낱말 하나만 같은 먼 문장은 딴 이야기다');
+  assert.equal(of('운영 배포를 진행할까요?', `스테이징 반영을 마쳤습니다.\n${go}`), '');
+  assert.equal(of(q, `강남점 키오스크 교체를 승인해 주세요.\n강남점 키오스크를 바꿀까요?\n${go}`), '', '묻는 문장을 옮기면 그것까지 허락하신 글이 된다');
+  assert.equal(of(q, `**강남점** 키오스크 [교체 준비](https://a.b/c)를 마쳤습니다.\n${go}`), '강남점 키오스크 교체 준비를 마쳤습니다.');
+  assert.equal(of(q, `강남점 키오스크 교체는 ${'아주 '.repeat(40)}쉽습니다.\n${go}`)!.length, 91);
+});
+
+test('모델이 「운영」을 보탠 물음은 한 번에 허락하지 못한다', () => {
+  const of = (src: string, order = '') => settleAll([raw({ ask: '크롤러를 운영에 배포할까요?', quote: '배포할까요?' })], at(src), [], order)[0].vague;
+  assert.deepEqual([of('개발 서버에서 시험했습니다.\n배포할까요?'), of('운영에 낼 준비를 마쳤습니다.\n배포할까요?'), of('준비를 마쳤습니다.\n배포할까요?', '크롤러 운영 배포 준비해 줘')], [true, false, false]);
+});
+
 /** 답 줄에 적히는 번호와 문장, 단추를 줄 수 있는지 */
 const shown = (src: string[], ...asks: [string, string][]) => settleAll(asks.map(([ask, quote]) => raw({ ask, quote })), at(...src), []).map((i) => [i.no, asked(i), i.vague]);
 test('여러 항목이 같은 문장으로 물어도 저마다의 번호를 붙인다', () => {
-  const go = '이대로 진행할까요?', a: [string, string] = ['강남점을 이대로 진행할까요?', go], b: [string, string] = ['역삼점을 이대로 진행할까요?', go];
+  const go = '이대로 진행할까요?', a: [string, string] = ['강남점을 이대로 진행할까요?', go], b: [string, string] = ['역삼점을 이대로 진행할까요?', go], [A, B] = ['강남점', '역삼점'].map((n) => `${go} (${n} 준비를 마쳤습니다.)`);
   const long = (n: string) => `${n} 준비를 마쳤습니다.\n기기 두 대를 바꿉니다.\n걸리는 시간은 10분입니다.\n${go}`;
-  assert.deepEqual(shown([`### 1. ${long('강남점')}\n\n### 2. ${long('역삼점')}`], b, a), [['2', `${go} (${b[0]})`, false], ['1', `${go} (${a[0]})`, false]]);
+  assert.deepEqual(shown([`### 1. ${long('강남점')}\n\n### 2. ${long('역삼점')}`], b, a), [['2', B, false], ['1', A, false]]);
   assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], a, b).map((x) => x[0]), ['1', '2']);
-  // 번호 없이 이어 물었거나, 앞 보고에서 물은 것이면 풀어 쓴 말로만 가른다
-  assert.deepEqual(shown([`${long('강남점')}\n\n${long('역삼점')}`], a, b), [['', `${go} (${a[0]})`, false], ['', `${go} (${b[0]})`, false]]);
-  assert.deepEqual(shown([`1. ${long('강남점')}`, `1. ${long('역삼점')}`], a, b), [['', `${go} (${a[0]})`, false], ['1', `${go} (${b[0]})`, false]]);
+  // 번호 없이 이어 물었거나, 앞 보고에서 물은 것이면 그 앞말로만 가른다
+  assert.deepEqual(shown([`${long('강남점')}\n\n${long('역삼점')}`], a, b), [['', A, false], ['', B, false]]);
+  assert.deepEqual(shown([`1. ${long('강남점')}`, `1. ${long('역삼점')}`], a, b), [['', A, false], ['1', B, false]]);
   // 모델이 하나만 골랐어도 남의 번호를 붙이지 않는다
   assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], a), [['1', go, false]]);
   assert.deepEqual(shown([`1. ${long('강남점')}\n2. ${long('역삼점')}`], ['그대로 갈까요?', go]), [['', go, true]]);
@@ -154,7 +170,11 @@ test('뒤 보고에서 다시 물은 것은 한 번만 보이되, 문장만 같�
   const [q, long] = ['크롤러를 운영에 배포할까요?', '크롤러를 운영에 배포할까요? 23시 이후에 하겠습니다.'];
   assert.ok(sameAsk(of('크롤러를 배포할까요?', q, long), of('크롤러를 배포할까요?', q)), '뒤에 덧붙인 말이 빠져도 같은 물음이다');
   assert.ok(sameAsk(of('크롤러를 배포할까요?', '크롤러를 운영에 배포할까요?'), of('새 크롤러를 올릴까요?', '크롤러를 운영에 배포할까요?', '2. 크롤러를 운영에 배포할까요? 답을 기다립니다.')));
-  assert.deepEqual(apart([was, of('서초점을 이대로 진행할까요?', go)]).map(asked), [`${go} (역삼점을 이대로 진행할까요?)`, `${go} (서초점을 이대로 진행할까요?)`]);
+  assert.deepEqual(apart([was, of('서초점을 이대로 진행할까요?', go)]).map((i) => [asked(i), i.vague]), [[`${go} (역삼점을 이대로 진행할까요?)`, true], [`${go} (서초점을 이대로 진행할까요?)`, true]], '보고의 말로 가르지 못하면 단추로 허락하지 못한다');
+  const live = '운영에 배포할까요?', admin = of('어드민을 운영에 배포할까요?', `어드민을 ${live}`);
+  assert.ok(!sameAsk(admin, of('크롤러를 운영에 배포할까요?', live)), '짧게 물은 것은 딴 것의 이야기일 수 있다');
+  assert.ok(sameAsk(admin, of('어드민을 운영에 배포할까요?', live)));
+  assert.ok(sameAsk(of('크롤러를 운영에 배포해도 될까요?', `크롤러를 ${live}`), of('크롤러를 운영에 배포할까요?', `크롤러를 ${live}`)), '말끝만 다르면 같은 물음이다');
 });
 
 test('물음의 번호는 세션이 마지막 보고에서 붙인 것이다', () => {
@@ -164,6 +184,7 @@ test('물음의 번호는 세션이 마지막 보고에서 붙인 것이다', ()
   assert.deepEqual(nos([`### 1) 수집기\n${two[0]}\n\n### 2) 기록\n${two[1]}`], ...two), ['1', '2'], '번호가 제목에 붙은 보고');
   assert.deepEqual(nos([`| 1 | 수집기 | ${two[0]} |\n| 2 | 기록 | ${two[1]} |`], ...two), ['1', '2'], '표');
   assert.deepEqual(nos([`${two[0]}\n\n${two[1]}`], ...two), ['', '']);
+  assert.deepEqual(nos([`1. 로그를 정리했습니다\n2. 기록을 옮겼습니다\n\n**${two[0]}**`], two[0]), [''], '목록이 끝난 뒤에 굵게 적은 물음');
   // 앞 보고의 번호와, 두 목록에 겹친 번호로는 가리킬 수 없다
   assert.deepEqual(nos([`1. ${two[0]}`, `다 했습니다.\n1. ${two[1]}`], ...two), ['', '1']);
   assert.deepEqual(nos([`1. ${two[0]}\n\n## 기록\n1. ${two[1]}`], ...two), ['', '']);

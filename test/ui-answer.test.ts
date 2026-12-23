@@ -201,6 +201,127 @@ test('쓰시는 사이 보고가 하나 더 와도 물음이 그대로면 막지
   } finally { judge = simple(); }
 });
 
+test('쓰시는 사이 보고가 더 오고, 찾아가기나 찾기를 여셨다 닫으셔도 쓰시던 칸에 이어 쓰신다', async () => {
+  const x = await asks();
+  let n = 0;
+  const more = async () => { const want = `정리 ${++n}`; report(x, `하나 더 정리했습니다(${n}).`); await wait(() => card(x)?.done === want, want); await sleep(150); };
+  try {
+    judge = async (text) => ({ ...await simple(true)(text), done: `정리 ${n}` });
+    for (const [where, open] of [['/', () => write(x)], [`/s/${x}`, async () => { await key('KeyJ', 'meta'); await p.click('.card .out textarea'); }]] as const) {
+      await go(where);
+      await open();
+      await p.wipe();
+      await p.click('.card .out textarea');
+      let want = '배포는';
+      await type(want);
+      await more();
+      for (const [code, shown] of [['KeyK', `!!document.querySelector('dialog[open] .choices button')`], ['KeyF', `!!document.querySelector('.find input')`]] as const) {
+        await key(code, 'meta');
+        await c.until(shown);
+        await more();
+        await key('Escape');
+        await c.until(`!document.querySelector('dialog, .find')`);
+        await sleep(100);
+        await type(` ${code}`);
+        want += ` ${code}`;
+        assert.equal(await c.js(answer), want, `${where} ${code}`);
+      }
+      assert.equal(await c.js(banner), '');
+    }
+    await p.wipe();
+  } finally { judge = simple(); }
+});
+
+test('쓰시던 카드의 세션이 다른 말씀으로 일하기 시작하면, 왜 보내지 않았는지와 보내실 길을 알린다', async () => {
+  const x = await asks(), want = '나 방식으로 해 주세요';
+  await go();
+  await write(x, want);
+  await p.say(x, '오래 걸리는 일');
+  await wait(() => card(x)?.lane === '도는 중' && !card(x)!.items.length, '일하는 중');
+  await sleep(200);
+  assert.equal(await c.js(banner), '');
+  await send();
+  await c.until(`${banner}.includes('다른 말씀으로 세션이 일하는 중')`);
+  assert.ok(!got(x).includes(want));
+  await p.press('새로 보기');
+  await c.until(`${banner} === ''`);
+  assert.equal(await c.js(answer), want);
+  await send();
+  await wait(() => got(x).at(-1) === want, '줄을 섬');
+  await p.terms.type(x, '\x1b');
+});
+
+test('쓰시는 사이 Claude 가 꺼졌다 되살아나도 쓰시던 답이 남는다', async () => {
+  const want = '1. 「크롤러를 운영에 배포할까요?」 → 진행, 단 밤 11시 이후에만';
+  for (const look of [true, false]) {
+    const x = await asks();
+    await go();
+    await write(x, want);
+    process.kill(card(x)!.pid, 'SIGKILL');
+    await wait(() => row(x)?.state === 'cut' && card(x)?.pid === 0, '꺼짐', 12_000);
+    await c.until(`${banner}.includes('되살리시면 하던 대화가 이어집니다. 쓰시던 글은 그대로입니다.')`);
+    await send();
+    await c.until(`${banner}.startsWith('보내지 않았습니다.')`);
+    // 꺼진 카드를 열어 보시면 되살리는 동안 다음 카드로 넘어가고, 그대로 두시면 그 자리에 있다
+    if (look) { await p.press('새로 보기'); await p.press('이어서 되살리기'); } else await hub.revive(x);
+    await wait(() => card(x)?.items.length === 2 && row(x)?.state === 'idle', '되살아남', 12_000);
+    if (look) { await c.until(`document.querySelector('${p.entry(x)}')?.textContent.includes('쓰던 글 있음')`); await p.click(p.entry(x)); }
+    await c.until(`${banner} === '' && (${answer} ?? '').startsWith(${JSON.stringify(want)})`);
+    await p.wipe();
+  }
+  // 일하다 꺼졌으면 되살린 뒤에도 몇 초는 물음을 모른다. 그동안에도 꺼져 있다고 하지 않는다
+  const y = await asks();
+  await go();
+  await p.say(y, '오래 걸리는 일');
+  await wait(() => row(y)?.state === 'working', '일하는 중');
+  await write(y, '끝나면 알려 주세요');
+  process.kill(card(y)!.pid, 'SIGKILL');
+  await c.until(`${banner}.includes('쓰시던 글은 그대로입니다.')`);
+  await hub.revive(y);
+  await wait(() => card(y)?.pid, '되살아남', 12_000);
+  await c.until(`${banner} === ''`);
+  assert.deepEqual([card(y)!.by, await c.js(answer)], ['pending', '끝나면 알려 주세요']);
+  await p.wipe();
+});
+
+test('새 보고를 읽는 사이에 카드를 새로 열어 보내셔도, 옛 물음의 허락이 나가지 않는다', async () => {
+  const x = await asks(), y = await asks();
+  await go();
+  await write(x, '둘 다 진행해 주세요');
+  await p.click(p.entry(y));
+  try {
+    judge = async (text) => { await sleep(2500); return simple()(text); };
+    report(x, '조건이 바뀌어 다시 여쭙니다.\n1. 크롤러를 모든 매장에 한꺼번에 배포할까요?');
+    await wait(() => card(x)?.by === 'pending', '판정 중');
+    await write(x);
+    await c.until(`${answer} === '둘 다 진행해 주세요'`);
+    await send();
+    await c.until(`${note}.includes('새 보고를 읽는 중')`);
+    assert.equal(got(x).length, 1);
+    await wait(() => card(x)?.by === 'model', '판정 끝');
+  } finally { judge = simple(); await p.wipe(); }
+});
+
+test('되물으신 뒤에 남은 물음은, 그것을 한 보고까지 보인다', async () => {
+  const x = await p.rested(), text = `document.querySelector('.card').textContent`;
+  try {
+    judge = async (t) => { const v = await simple()(t); return { ...v, items: v.items.map((i) => ({ ...i, options: ['가 방식', '세션이 하지 않은 말'] })) }; };
+    reply('가 방식은 매장마다, 나 방식은 본사가 한 번에 정산합니다.\n\n어느 방식으로 할까요?');
+    await p.say(x, '정산 방식을 정리해 줘');
+    await wait(() => card(x)?.items.length === 1, '물음');
+    await go();
+    await write(x);
+    assert.match(await c.js(text), /단추로 만들지 않았습니다\. 아래 보고를 보고 골라 주세요/);
+    reply('비용은 같습니다.');
+    await type('비용 차이는?');
+    await send();
+    await wait(() => card(x)?.items[0]?.left && row(x)?.state === 'idle', '남음');
+    await write(x);
+    await c.until(`${text}.includes('비용은 같습니다.')`);
+    assert.match(await c.js(text), /아래 「남은 물음을 한 보고」를 보고 골라 주세요.*보고 원문비용은 같습니다\..*남은 물음을 한 보고 · .*나 방식은 본사가 한 번에 정산합니다/);
+  } finally { judge = simple(); reply(''); }
+});
+
 test('요약이 실패했거나 창이 잠깐 뜬 사이에 열어 보셔도, 쓰다 두신 답이 지워지지 않는다', async () => {
   const saved = (t: string) => c.js(`JSON.parse(localStorage.getItem('draft:${t}') ?? 'null')?.text ?? ''`), want = '1. 「크롤러를 운영에 배포할까요?」 → 진행, 단 밤 11시 이후에만';
   const start = async () => {

@@ -8,6 +8,7 @@ import type { Push } from '../src/hub.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, terms, wait, row, card } = r;
+const { put } = await import('../src/state.ts');
 const heard: Push[] = [];
 hub.on = (p) => { heard.push(p); };
 hub.start();
@@ -42,9 +43,9 @@ test('답은 물음마다 한 번만 나가고, 답하지 않은 물음은 남�
   // 남은 물음을 치우면 새 보고가 와도 다시 올라오지 않고, 되돌리면 돌아온다
   await wait(() => card(term)?.key, '판정');
   await hub.clear(card(term)!.id, card(term)!.key, '이미 처리함');
-  assert.deepEqual([card(term)!.lane, row(term)!.asks], ['끝남', 0]);
+  assert.deepEqual([card(term)!.lane, row(term)!.asks, put.get(`물음|${b.id}`)?.why], ['끝남', 0, '이미 처리함']);
   await hub.clear(card(term)!.id, card(term)!.key, null);
-  assert.deepEqual([card(term)!.lane, row(term)!.asks], ['답할 것', 1]);
+  assert.deepEqual([card(term)!.lane, row(term)!.asks, put.get(`물음|${b.id}`)], ['답할 것', 1, null]);
 });
 
 test('고르는 창이 떠 있으면 글을 넣지 않고, 무엇을 묻는지 보인다', async () => {

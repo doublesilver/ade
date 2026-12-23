@@ -1,6 +1,6 @@
 // 결재함과 보고를 읽으실 때: 모르는 것을 「없다」고 하지 않고, 찾고 키우고 옮겨도 보시던 자리를 잃지 않는다.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { answer, page, sleep, TEXT } from './page.ts';
@@ -156,6 +156,9 @@ test('창이나 카드를 닫으시면 쓰시던 자리로 돌아온다', async 
   await c.until(`!(${shown})`);
   assert.equal(await p.focused(), t);
   assert.equal(p.got(t).at(-1), '배포하지 말고 기다려 주세요');
+  // 위쪽 단추를 누르셔도 같다
+  for (const on of [true, false]) { await click('#head .more'); await c.until(on ? shown : `!(${shown})`); }
+  assert.equal(await p.focused(), t);
   assert.deepEqual(c.errors, []);
 });
 
@@ -265,22 +268,37 @@ test('세션이 모두 끊기면 「답하실 것이 없습니다」라고 하�
 
 test('되살리는 동안에도 물음이 없다고 하지 않는다', async () => {
   writeFileSync(join(p.home, 'reply.txt'), '1. 크롤러를 운영에 배포할까요?');
-  const t = await p.asks(), bare = shell.claude, late = join(p.home, 'late.sh'), counts = new Set<number>();
+  const t = await p.asks(), bare = shell.claude, late = join(p.home, 'late.sh');
   for (const r of hub.view.rows) if (r.term !== t) await hub.close(r.term, true);
   await wait(() => hub.view.rows.length === 1, '하나만 남음');
   writeFileSync(late, `#!/bin/sh\nsleep 2\nexec ${bare} "$@"\n`, { mode: 0o755 });
   await go();
-  process.kill(await p.hostPid(), 'SIGKILL');
-  await wait(() => row(t)?.state === 'lost', '끊김');
-  await c.until(`(document.querySelector('#asks .empty')?.textContent ?? '').startsWith('끊긴 세션 1개')`);
-  await c.js(`(() => { window.seen = []; new MutationObserver(() => { const x = document.querySelector('#asks .empty')?.textContent; if (x && seen.at(-1) !== x) seen.push(x); }).observe(document.getElementById('asks'), { childList: true, subtree: true, characterData: true }); })()`);
-  shell.claude = late;
-  try {
-    await p.press('모두 되살리기', '#asks');
-    await wait(() => { counts.add(hub.count); return card(t)?.items.length === 1; }, '물음이 돌아옴', 20_000);
-  } finally { shell.claude = bare; }
-  await c.until(`document.querySelectorAll('#asks .entry:not(.calm)').length === 1`);
-  const seen = await c.js('seen') as string[];
-  assert.ok(seen.includes('세션 1개를 띄우는 중입니다. 물음이 있었으면 곧 보입니다.') && !seen.includes('답하실 것이 없습니다.'), seen.join(' / '));
-  assert.ok(!counts.has(0), 'Dock 숫자도 0 이라고 하지 않는다');
+  for (const when of ['물음이 떠 있던 때', '되물으신 말씀에 답하던 때']) {
+    if (when.startsWith('되')) { await p.say(t, '오래 걸리는 일은 뭐야?'); await wait(() => row(t)?.state === 'working', '일함'); await sleep(300); }
+    process.kill(await p.hostPid(), 'SIGKILL');
+    await wait(() => row(t)?.state === 'lost', '끊김');
+    await c.until(`(document.querySelector('#asks .empty')?.textContent ?? '').startsWith('끊긴 세션 1개')`);
+    await c.js(`(() => { window.watch?.disconnect(); window.seen = []; window.watch = new MutationObserver(() => { const x = document.querySelector('#asks .empty')?.textContent; if (x && seen.at(-1) !== x) seen.push(x); }); watch.observe(document.getElementById('asks'), { childList: true, subtree: true, characterData: true }); })()`);
+    const counts = new Set<number>();
+    shell.claude = late;
+    try {
+      await p.press('모두 되살리기', '#asks');
+      await wait(() => { counts.add(hub.count); return card(t)?.items.length === 1; }, '물음이 돌아옴', 20_000);
+    } finally { shell.claude = bare; }
+    await c.until(`document.querySelectorAll('#asks .entry:not(.calm)').length === 1`);
+    const seen = await c.js('seen') as string[];
+    assert.ok(seen.includes('세션 1개를 띄우는 중입니다. 물음이 있었으면 곧 보입니다.') && !seen.includes('답하실 것이 없습니다.'), `${when}: ${seen.join(' / ')}`);
+    assert.ok(!counts.has(0), `${when}: Dock 숫자도 0 이라고 하지 않는다`);
+  }
+  rmSync(join(p.home, 'reply.txt'));
+});
+
+test('받는 칸 밖에 놓으신 파일이 이 화면 대신 열리지 않는다', async () => {
+  const t = await p.rested();
+  await go();
+  await p.write(t);
+  /** 브라우저가 하려던 일을 막았는가 */
+  const kept = (at: string, kind: string, file: boolean) => c.js(`(() => { const d = new DataTransfer(); ${file ? `d.items.add(new File(['x'], 'a.txt'))` : `d.setData('text/plain', '글')`}; const e = new DragEvent('${kind}', { bubbles: true, cancelable: true, dataTransfer: d }); document.querySelector('${at}').dispatchEvent(e); return e.defaultPrevented; })()`);
+  for (const at of ['#sessions', '.card h2']) for (const kind of ['dragover', 'drop']) assert.equal(await kept(at, kind, true), true, `${at} ${kind}`);
+  assert.equal(await kept('.card .out textarea', 'drop', false), false, '글을 끌어다 답 칸에 놓으시는 것은 그대로 된다');
 });

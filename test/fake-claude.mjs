@@ -47,7 +47,8 @@ function submit(t) {
     const ready = `${home}/reply.txt`;
     say(existsSync(ready) ? readFileSync(ready, 'utf8') : t.includes('물어봐') ? '준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?' : `다 했습니다: ${t.slice(0, 40)}`);
     mark('idle');
-    if (queue.length) submit(queue.shift());
+    // 진짜는 보고를 적고 0.3초는 지나야 다음 말씀을 적는다(2,327건에서 잰 가장 짧은 사이)
+    if (queue.length) setTimeout(() => submit(queue.shift()), 300);
   }, t.includes('천천히') ? 1500 : 60);
 }
 /** 방금 붙여 넣은 글에서 그림 줄을 뗀다 */

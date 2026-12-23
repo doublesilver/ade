@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Autos, type Auto } from './auto.ts';
-import { board, type Board, type Card } from './cards.ts';
+import { board, putKeys, type Board, type Card } from './cards.ts';
 import type { Desk, DeskTerm } from './desk.ts';
 import type { Info } from './host.ts';
 import { branchOf } from './git.ts';
@@ -36,6 +36,8 @@ export type Row = {
   /** 마지막으로 보신 뒤에 끝났다 */
   fresh: boolean;
   sid: string;
+  /** 꺼진 칸인데 같은 대화가 다른 곳에 열려 있다. 되살릴 것이 없다 */
+  twin: boolean;
 };
 export type View = {
   tabs: readonly Tab[]; rows: Row[]; error: string;
@@ -64,6 +66,9 @@ const GATES: [RegExp, string][] = [
   [/belongs to another account/, '다른 계정에서 하던 대화라는 창이 떠 있습니다. 「Copy to … and continue」를 고르시면 이어집니다'],
   [/Resume from summary|Resume full session/, '요약해서 이을지 통째로 이을지 묻는 창이 떠 있습니다'],
 ];
+
+/** 되살린 Claude 가 한참 뜨지 않을 때. 앱이 모르는 창에 멈춰 있을 수 있다 */
+const SLOW = '뜨는 데 오래 걸립니다. 무엇을 묻고 있는지 터미널을 봐 주세요';
 
 /** 상태 신호에서 글을 꺼낸다(OSC 7501, 글은 base64) */
 const field = (raw: string, k: string) => {
@@ -265,9 +270,13 @@ export class Hub {
       else if (gone && now - gone > (front ? 20_000 : 3000)) cut(gone);
       if (tried && !tried.failed && !starting && !front) { tried.failed = true; cut(now); }
       if (m.cut && touched > m.cut) cut(0);
-      state = gate ? 'window' : m.cut ? 'cut' : starting ? 'starting' : front ? 'program' : 'shell';
-      line = gate?.[1] ?? { cut: tried?.failed ? '되살렸지만 Claude 가 뜨지 않았습니다. 까닭은 터미널에 적혀 있고, 다시 되살리실 수 있습니다' : '일하던 Claude 가 꺼졌습니다. 되살리시면 하던 대화가 이어집니다', starting: 'Claude 를 띄우는 중입니다', program: front, window: '', shell: '' }[state as 'cut'];
+      // 직접 무언가를 치셨으면 이미 보고 계신 것이다
+      const slow = !!tried && !tried.failed && !starting && !!front && touched <= (this.#boot.get(term) ?? 0) - sys.bootFor;
+      state = gate ? 'window' : m.cut ? 'cut' : starting || slow ? 'starting' : front ? 'program' : 'shell';
+      line = gate?.[1] ?? { cut: tried?.failed ? '되살렸지만 Claude 가 뜨지 않았습니다. 까닭은 터미널에 적혀 있고, 다시 되살리실 수 있습니다' : '일하던 Claude 가 꺼졌습니다. 되살리시면 하던 대화가 이어집니다', starting: slow ? SLOW : 'Claude 를 띄우는 중입니다', program: front, window: '', shell: '' }[state as 'cut'];
     }
+    const twin = !l && !!m.sid && ['lost', 'cut', 'ended'].includes(state) && this.#lives.some((x) => x.sid === m.sid);
+    if (twin) line = '같은 대화가 다른 곳에 열려 있어 되살릴 것이 없습니다. 이 칸은 닫으셔도 됩니다';
     const items = card && mine(card) ? card.items : [];
     if (items.length) line = items[0].ask;
     if (this.#since.get(term)?.state !== state) this.#since.set(term, { state, at: l?.since || now });
@@ -278,7 +287,7 @@ export class Hub {
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid,
+      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin,
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
@@ -324,9 +333,9 @@ export class Hub {
 
   /** Claude 가 뜨기 전의 창과 일하다 꺼진 Claude 는 등록부에 없어 카드가 저절로 생기지 않는다 */
   #gate(r: Row): Card[] {
-    if (this.#liveOf(r.term) || !(r.state === 'window' || r.state === 'cut' || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
+    if (this.#liveOf(r.term) || r.twin || !(r.state === 'window' || r.state === 'cut' || (r.state === 'starting' && r.line === SLOW) || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
     return [{
-      id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], closed: [], done: '', running: '', now: '', working: false,
+      id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], closed: [], past: [], origin: [], done: '', running: '', now: '', working: false,
       plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, key: '', put: null, sent: null,
     }];
   }
@@ -347,7 +356,7 @@ export class Hub {
   }
 
   /** 은석님 손을 기다리는 세션 수. 아직 읽지 못했거나 끊겼거나 되살리는 세션이 있어 0 이라고 할 수 없으면 -1 */
-  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) || this.view.rows.some((r) => (r.state === 'lost' || r.state === 'starting') && r.sid) ? -1 : 0); }
+  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) || this.view.rows.some((r) => (r.state === 'lost' || r.state === 'starting') && r.sid && !r.twin) ? -1 : 0); }
 
   /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 보고 계신 세션과, 켜기 전부터 있던 묵은 것은 알리지 않는다 */
   #tell(): void {
@@ -440,7 +449,8 @@ export class Hub {
     }
     // Claude 는 뜬 지 몇 초가 지나야 등록부에 적히고, 계정이나 신뢰를 묻는 창에 멈춰 있으면 몇 분이고 적히지 않는다. 확인하고 적는 사이에 기다리는 것이 없어야 한다
     const held = (t: string) => this.#starting(t) || (!!this.#fronts.get(t)?.cmd && this.#infos.get(t)?.exit === null);
-    if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && !x.failed && held(t))) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
+    // 서버를 다시 켜면 무엇을 띄우던 중인지는 잊는다. 창이 떠 있는 칸은 화면에서 읽어 안다
+    if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && !x.failed && held(t)) || this.view.rows.some((r) => r.term !== term && r.sid === sid && r.state === 'window')) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
     this.#launch(term, sid);
   }
   /** 닫는다. 도는 것이 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다. calm 은 여럿을 한꺼번에 정리하실 때다: 그사이 일을 시작했거나 끝났는지 모르면 닫지 않고 돌려준다 */
@@ -559,11 +569,11 @@ export class Hub {
   name(term: string, name: string): void { this.tabs.set(term, { name: name.trim().slice(0, 60) }); void this.refresh(); }
   resize(tab: string, path: number[], at: number): void { this.tabs.resize(tab, path, at); void this.refresh(); }
   order(ids: string[]): void { this.tabs.order(ids); void this.refresh(); }
-  /** 카드를 치우거나(까닭) 되돌린다(null). 답을 미뤄 두신 물음은 보고가 바뀌어도 남으므로 따로 적는다 */
+  /** 카드를 치우거나(까닭) 되돌린다(null) */
   async clear(id: string, key: string, why: Reason | null): Promise<void> {
     const c = this.board.cards.find((x) => x.id === id && x.key && x.key === key);
     if (!c) throw new Error('그사이 바뀐 카드입니다');
-    const keys = [key, ...c.items.filter((i) => i.left).map((i) => `물음|${i.id}`)];
+    const keys = putKeys(c);
     if (why) put.set(keys, { why, t: Date.now() }); else put.drop((k) => keys.includes(k));
     log(why ? `치움:${why}` : '되돌림', c.sid);
     await this.latest();

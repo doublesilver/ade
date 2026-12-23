@@ -1,6 +1,6 @@
 // 답 칸의 글. 칸에 보이는 글 하나만 진실이다. 단추는 그 글을 고쳐 쓸 뿐이고, 어느 단추가 눌렸는지도 글에서 거꾸로 읽는다.
 // 글과 따로 「고르신 것」을 들고 있으면, 고치신 조건이 빠진 허락이 되살아나거나 지우신 답이 다시 나간다.
-import { aged, asked, head, HOLD, read, trim, type Ask } from '../src/words.ts';
+import { aged, asked, COMMANDS, head, HOLD, read, trim, type Ask } from '../src/words.ts';
 import { kst } from './dom.ts';
 
 /** 묻고 이만큼 지난 승인은 그사이 상황이 달라졌을 수 있다 */
@@ -28,8 +28,11 @@ export function answer(items: Ask[], text: string, id: string, v: string): strin
   if (v.trim()) said.set(id, [v, ...below].join('\n')); else { said.delete(id); more.unshift(...below); }
   return write(items, said, more);
 }
+const LOCAL = new RegExp(`^/(?:${COMMANDS}|clear|exit|quit)(?:\\s|$)`);
 /** 이 글이 닿는 물음들. 답 줄이 하나도 없으면 카드의 물음 모두에 하신 말로 보되, 아직 답하지 않았다고 적힌 것은 뺀다. 정하신 말인지 되물으신 말인지는 다음 보고가 왔을 때 서버가 가린다 */
 export function answers(items: Ask[], text: string): string[] {
+  // 「/compact」 같은 명령은 세션이 읽지 않는다. 답으로 치면 물음이 「보냈습니다」에 가려진 채로 남는다
+  if (LOCAL.test(text)) return [];
   const { said, held } = read(items, text), by = items.filter((i) => said.get(i.id)?.trim());
   return (by.length ? by : items.filter((i) => !held.includes(i.id))).map((i) => i.id);
 }
@@ -50,7 +53,7 @@ export const drafts = {
   get(key: string): Draft | null { try { return JSON.parse(localStorage.getItem(KEY + key) ?? 'null') as Draft | null; } catch { return null; } },
   set(key: string, d: Omit<Draft, 't'>): void {
     if (!d.text && !d.going) return drafts.drop(key);
-    localStorage.setItem(KEY + key, JSON.stringify({ ...d, items: d.items.map(({ id, ask, said, verified, loose, kind, at, no }) => ({ id, ask, said, verified, loose, kind, at, no })), t: Date.now() }));
+    localStorage.setItem(KEY + key, JSON.stringify({ ...d, items: d.items.map(({ id, ask, said, verified, loose, hint, kind, at, no }) => ({ id, ask, said, verified, loose, hint, kind, at, no })), t: Date.now() }));
   },
   drop(key: string): void { localStorage.removeItem(KEY + key); },
   all(): [string, Draft][] {

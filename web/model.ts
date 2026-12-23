@@ -61,6 +61,8 @@ export const nav = {
   open: (_run: 'shell' | 'claude', _folder?: string): void => {},
   /** 오르카에서 옮겨 오는 창 */
   theirs: (): void => {},
+  /** 창을 띄우기 바로 전에. 치던 자리를 지켜 둔다 */
+  hold: (): void => {},
   /** 창이 닫힌 뒤 치던 자리로 */
   back: (): void => {},
   /** 지금 보고 계신 세션의 폴더 */

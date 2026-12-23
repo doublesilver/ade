@@ -1,12 +1,12 @@
 // 세션 + 기록 + 판정을 카드로 합친다. 모든 세션은 반드시 한 칸에 들어간다(빠지는 세션이 없어야 한다).
 import { createHash } from 'node:crypto';
 import { apart, bare, inSource, missed, sameAsk, settleAll, sift, type Item } from './check.ts';
-import { ask, fates, type Fates, type Verdict } from './judge.ts';
+import { ask, fates, type Fate, type Fates, type Verdict } from './judge.ts';
 import { mask } from './mask.ts';
 import { sys } from './live.ts';
 import type { Session } from './sources.ts';
 import { answered, keep, put, readState, writeState, type Reason } from './state.ts';
-import { within, type Digest, type Report } from './transcript.ts';
+import { empty, within, type Digest, type Report } from './transcript.ts';
 import { PASTED } from './words.ts';
 
 export type Lane = '답할 것' | '손이 필요한 것' | '묵은 물음' | '읽는 중' | '도는 중' | '끝남';
@@ -15,8 +15,10 @@ export type Card = {
   /** 우리 터미널 번호. 다른 앱에서 연 세션이면 '' 이고 pid 로 찾는다 */
   terminal: string; pid: number;
   at: number; items: Item[]; done: string; running: string; working: boolean;
-  /** 앞서 보여 드린 물음 가운데, 하신 말씀으로 정해졌거나 지나간 것으로 본 것. 잘못 보았으면 아실 수 있게 보인다 */
-  closed: string[];
+  /** 앞서 보여 드린 물음 가운데 하신 말씀으로 정해진 것(closed)과, 세션이 이미 했거나 새로 물은 것(past)으로 본 것. 잘못 보았으면 아실 수 있게 보인다 */
+  closed: string[]; past: string[];
+  /** 남은 물음을 한 보고. 그때의 설명과 선택지는 여기에만 있다 */
+  origin: Report[];
   /** 일하는 중에 흘린 마지막 진행 글의 첫 줄 */
   now: string;
   /** 세션이 답을 기다리지 않고 하겠다고 예고한 배포·발송·삭제(원문 문장) */
@@ -32,7 +34,7 @@ export type Card = {
   stuck: string;
   /** 은석님이 Esc 로 직접 멈추신 채 쉬고 있는가 */
   halted: boolean;
-  /** 은석님이 치운 카드면 그 까닭. 세션이 새 보고를 하면 key 가 바뀌어 다시 올라온다 */
+  /** 은석님이 치운 카드면 그 까닭. 세션이 새 보고를 하면 key 가 바뀌지만, 치우신 물음은 세션이 다시 묻기 전에는 올라오지 않는다 */
   key: string; put: Reason | null;
   /** 이미 보낸 답. 세션이 읽고 다음 보고를 하면 사라진다 */
   sent: { t: number; how: 'sent' | 'left' | 'unknown'; why: string } | null;
@@ -68,7 +70,7 @@ const RECENT = 8, OLD_BUDGET = 9000, BEFORE_BUDGET = 3500;
 export function judgeInput(d: Digest): Input {
   const clean = (rs: Report[]) => rs.filter((r, i) => rs.findIndex((x) => x.text === r.text) === i).map((r) => ({ at: r.at, text: mask(r.text) }));
   // 일하는 중에 흘리는 진행 글은 보지 않는다. 턴이 끝난 보고가 하나도 없을 때만 마지막 진행 글을 본다
-  const reports = clean(d.reports.length ? d.reports : d.now ? [d.now] : []), before = clean(d.before);
+  const reports = clean(d.reports.length ? d.reports : d.now ? [d.now] : []), before = clean(d.before.slice(-6));
   /** 최근 것부터 예산만큼 묻는 줄을 담고, 넘친 수를 함께 준다 */
   const digestOf = (rs: Report[], budget: number, name: (r: Report) => string) => {
     let left = budget, unread = 0;
@@ -156,40 +158,78 @@ function judged<K extends keyof Told>(name: K, text: string): { key: string; v?:
 // ── 앞서 보여 드린 물음. 은석님이 다른 말씀을 하셨거나 되물으신 것까지 답으로 치면, 정하지 않으신 물음이 말없이 사라진다
 /** at 은 그때의 마지막 보고나 말씀의 때다 */
 type Shown = { at: number; items: Item[] };
+const FORGET = 60 * 86400_000;
 let shown: Record<string, Shown[]> | null = null;
 const sound = (i: Item) => !!i && [i.id, i.ask, i.said, i.quote, i.kind, i.recommend, i.deadline].every(str) && strs(i.options) && strs(i.notes);
-const known = () => (shown ??= Object.fromEntries(Object.entries(readState<Record<string, Shown[]>>('shown.json', {})).filter(([, v]) => Array.isArray(v) && v.every((x) => !!x && Array.isArray(x.items) && x.items.every(sound)))));
-/** 마지막 말씀을 하시기 바로 전에 보여 드린 것. 계정이 바뀌면 대화 번호는 달라져도 보고의 때는 같다 */
+const known = () => (shown ??= Object.fromEntries(Object.entries(readState<Record<string, Shown[]>>('shown.json', {})).filter(([, v]) => Array.isArray(v) && v.every((x) => !!x && Array.isArray(x.items) && x.items.every(sound)) && (v.at(-1)?.at ?? 0) > Date.now() - FORGET)));
+/** 마지막 말씀을 하시기 바로 전에 보여 드린 것. 계정이 바뀌면 대화 번호는 달라져도 보고의 때는 같다. 여러 세션이 같은 보고를 적어 두었으면 뒤에 생긴 세션의 것이 맞다(그사이 치우셨을 수 있다) */
 function shownBefore(sid: string, d: Digest): Shown | undefined {
   const turn = d.human?.at ?? 0, mine = known()[sid]?.findLast((x) => x.at < turn), at = new Set([...d.before, ...d.humans].map((r) => r.at));
-  return mine ?? Object.values(known()).flat().filter((x) => x.at < turn && at.has(x.at)).sort((a, b) => b.at - a.at)[0];
+  return mine ?? Object.values(known()).flat().filter((x) => x.at < turn && at.has(x.at)).sort((a, b) => a.at - b.at).at(-1);
 }
-function remember(sid: string, d: Digest, items: Item[]): void {
-  const all = known(), base = shownBefore(sid, d), next = [...(base ? [base] : []), { at: d.reports.at(-1)?.at ?? d.human?.at ?? 0, items }];
-  if ((!all[sid] && !base && !items.length) || JSON.stringify(all[sid]) === JSON.stringify(next)) return;
-  shown = Object.fromEntries([...Object.entries(all).filter(([k, v]) => k !== sid && (v.at(-1)?.at ?? 0) > Date.now() - 60 * 86400_000), [sid, next]]);
+function write(sid: string, next: Shown[]): void {
+  const all = known();
+  if (JSON.stringify(all[sid]) === JSON.stringify(next)) return;
+  shown = { ...all, [sid]: next };
   keep('shown.json', shown);
+}
+/** 처음 보는 세션은 여기까지 보았다고 적어 둔다. 그 뒤의 보고를 읽기 전에 다른 말씀을 하셔도 어디부터 읽지 않았는지 안다 */
+const meet = (sid: string, d: Digest) => { if (!known()[sid]) write(sid, [shownBefore(sid, d) ?? { at: d.human?.at ?? 0, items: [] }]); };
+function remember(sid: string, d: Digest, items: Item[]): Shown {
+  const base = shownBefore(sid, d), now = { at: d.reports.at(-1)?.at ?? d.human?.at ?? 0, items };
+  write(sid, [...(base ? [base] : []), now]);
+  return now;
 }
 const TALK = 12_000;
 /** 물음 목록과 그 뒤에 오간 말. 보고는 최근 셋을 넉넉히, 그보다 앞선 것은 첫머리만 담는다 */
 function talk(ask: Item[], humans: Report[], reports: Report[]): string {
   let left = TALK;
-  const told = reports.toReversed().map((r, n) => ({ at: r.at, t: clip(r.text, n < 3 ? 2500 : 500).text })).filter((x) => (left -= x.t.length) >= 0);
-  const all = [...humans.map((h) => ({ at: h.at, t: `[은석님]\n${clip(h.text, 1500).text}` })), ...told.map((x) => ({ at: x.at, t: `[세션]\n${x.t}` }))].sort((a, b) => a.at - b.at);
-  return [`[물음]\n${ask.map((i, n) => `${n + 1}. ${i.ask}`).join('\n')}`, ...all.map((x) => x.t)].join('\n\n');
+  // 보고에 「[은석님]」으로 시작하는 줄이 섞여 있으면 하신 말씀으로 읽힌다
+  const own = (r: Report, n: number) => clip(r.text, n).text.replace(/^(\s*)\[(?=(?:물음|은석님|세션)\])/gm, '$1〔');
+  const told = reports.toReversed().map((r, n) => ({ at: r.at, t: own(r, n < 3 ? 2500 : 500) })).filter((x) => (left -= x.t.length) >= 0);
+  const all = [...humans.map((h) => ({ at: h.at, t: `[은석님]\n${own(h, 1500)}` })), ...told.map((x) => ({ at: x.at, t: `[세션]\n${x.t}` }))].sort((a, b) => a.at - b.at);
+  return [`[물음]\n${ask.map((i, n) => `${n + 1}. ${i.ask.replace(/\s+/g, ' ')}`).join('\n')}`, ...all.map((x) => x.t)].join('\n\n');
 }
-/** 앞서 보여 드린 물음 가운데 아직 정하지 않으신 것(left)과 정해진 것으로 본 것(closed). 모델이 읽는 중이면 null */
-function carried(sid: string, d: Digest): { left: Item[]; closed: string[] } | null {
-  const base = shownBefore(sid, d);
-  if (!base?.items.length) return { left: [], closed: [] };
+/** 이번 보고에서 물은 것과 앞에서 남은 것을 한 목록으로. 다시 물은 것은 한 번만 보인다 */
+const together = (asked: Item[], left: Item[]) => apart([...asked.map((i) => { const was = left.find((l) => sameAsk(l, i))?.id; return was ? { ...i, was } : i; }), ...left.filter((l) => !asked.some((i) => sameAsk(l, i)))].map(raise));
+/** 카드를 치우실 때 적는 이름들. 카드의 key 는 보고가 바뀌면 달라지므로 물음도 하나씩 적는다. 다시 물은 물음은 판정이 실패하면 앞 이름으로 보이므로 그 이름도 적는다 */
+export const putKeys = (c: Pick<Card, 'key' | 'items'>): string[] => [c.key, ...c.items.flatMap((i) => (i.was ? [i.id, i.was] : [i.id])).map((id) => `물음|${id}`)];
+/** 직접 치우셨는가. 치우신 뒤에 세션이 다시 물은 것은 새 물음이다 */
+const off = (i: Item) => [i.id, i.was].some((id) => id && (put.get(`물음|${id}`)?.t ?? 0) > i.at);
+/** 마지막 말씀을 하시기 바로 전의 모습 */
+function earlier(d: Digest): Digest {
+  const human = d.humans.at(-2) ?? null, from = human?.at ?? 0;
+  return { ...empty(), human, humans: d.humans.slice(0, -1), reports: d.before.filter((r) => r.at > from), before: d.before.filter((r) => r.at <= from) };
+}
+/** 마지막 말씀을 하실 때 답을 기다리던 물음. 읽기 전에 다른 말씀을 하셨거나 판정이 실패한 채 지나간 보고는 지금이라도 읽는다(deep 차례 앞까지). sure 가 아니면 아직도 못 읽은 것이 있다. 읽는 중이면 null */
+function standing(sid: string, d: Digest, deep: number): (Shown & { sure: boolean }) | null {
+  const base = shownBefore(sid, d), last = d.before.at(-1);
+  if (!base || !deep || !last || last.at <= base.at) return { at: base?.at ?? 0, items: base?.items ?? [], sure: true };
+  const was = earlier(d), input = judgeInput(was), got = was.reports.length ? judged('v4', input.text) : null, kept = carried(sid, was, deep - 1);
+  if (!kept || (got && !got.v && !got.failed)) return null;
+  const items = got && put.get(got.key) ? [] : together(!got ? [] : got.v ? asking(got.v, input, was) : missed(input.reports.at(-1)!), kept.left);
+  return kept.sure && (!got || got.v) ? { ...remember(sid, was, items), sure: true } : { at: last.at, items, sure: false };
+}
+/** 모델이 고른 물음을 원문과 맞춘 것. 하나도 고르지 않았으면 보고의 끝을 직접 본다 */
+function asking(v: Verdict, input: Input, d: Digest): Item[] {
+  const found = settleAll(v.items, input.reports, input.before, d.human?.text);
+  return found.length ? found : missed(input.reports.at(-1)!);
+}
+/** 앞서 보여 드린 물음을 아직 정하지 않으신 것(left), 정해진 것으로 본 것(closed), 지나간 것으로 본 것(past)으로 가른다. sure 는 판정이 모두 끝났는가다. 모델이 읽는 중이면 null */
+type Kept = Record<'left' | 'closed' | 'past', Item[]> & { sure: boolean };
+const NONE: Kept = { left: [], closed: [], past: [], sure: true };
+function carried(sid: string, d: Digest, deep = 2): Kept | null {
+  const base = standing(sid, d, deep);
+  if (!base) return null;
+  if (!base.items.length) return { ...NONE, sure: base.sure };
   const since = (rs: Report[]) => rs.filter((r) => r.at > base.at).map((r) => ({ at: r.at, text: mask(r.text) }));
   const humans = since(d.humans), reports = since([...d.before, ...d.reports]), { held, ask } = sift(base.items, humans.map((h) => h.text));
-  // 정하지 않으신 것도 그사이 다시 물었거나 필요 없어졌을 수 있다
-  const open = base.items.filter((i) => held.includes(i) || ask.includes(i)), doubt = reports.length ? open : ask, got = doubt.length ? judged('left1', talk(doubt, humans, reports)) : null;
+  // 정하지 않으신 것도 그사이 다시 물었거나 필요 없어졌을 수 있다. 직접 치우신 것은 따지지 않지만 글에서 빼지도 않는다. 빼면 글이 달라져, 치우신 카드가 다시 「읽는 중」이 된다
+  const open = base.items.filter((i) => held.includes(i) || ask.includes(i)), doubt = reports.length ? open : ask, got = doubt.some((i) => !off(i)) ? judged('left1', talk(doubt, humans, reports)) : null;
   if (got && !got.v && !got.failed) return null;
   // 모델이 답하지 못했으면 남겨 둔다. 한 번 더 보시는 것이 잃는 것보다 낫다
-  const shut = doubt.filter((i, n) => { const fate = got?.v?.items.find((x) => x.no === n + 1)?.fate; return fate === '지남' || (fate === '정함' && ask.includes(i)); });
-  return { left: open.filter((i) => !shut.includes(i)).map((i) => ({ ...i, left: true, no: '', loose: i.loose || bare(i) })), closed: shut.map((i) => i.ask) };
+  const by = (f: Fate) => doubt.filter((i, n) => !off(i) && got?.v?.items.find((x) => x.no === n + 1)?.fate === f), closed = by('정함').filter((i) => ask.includes(i)), past = by('지남');
+  return { left: open.filter((i) => !closed.includes(i) && !past.includes(i)).map((i) => ({ ...i, left: true, no: '', loose: i.loose || bare(i) })), closed, past, sure: base.sure && !(got && !got.v) };
 }
 
 // 모델이 가볍게 본 것도 이런 낱말이 있으면 「승인」으로 올린다. 내리지는 않는다.
@@ -226,11 +266,12 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   const stuck = !idle || !d || halted || passing ? '' : d.stuck ? errorText(mask(d.stuck.text)) : !calm ? '' : d.human && !d.reports.length && !d.now ? SILENT : d.open ? CUT : '';
   // 물음 창이 떠 있던 채로 꺼진 세션. 창은 이제 없으므로 글로 답하실 수 있게 보통 물음으로 보인다
   const lost = calm && d?.ask ? askItems(d.ask) : [];
-  /** 보내신 답 가운데 세션이 아직 읽고 보고하지 않은 것 */
-  const told = (i: Item) => { const a = answered.get(`${s.sid}|${i.id}`); return a && !(last && d!.human && d!.human.at >= a.t) ? a : null; };
+  /** 보내신 답 가운데 세션이 아직 읽지 않은 것. 읽은 뒤에는 정하신 말인지 되물으신 말인지를 따로 가린다 */
+  const told = (i: Item) => { const a = answered.get(`${s.sid}|${i.id}`); return a && !(d!.human && d!.human.at >= a.t) ? a : null; };
+  if (d && !late) meet(s.sid, d);
   const base = {
     id: `${s.sid}:${s.pid}`, sid: s.sid, name, title: name, folder: s.folder, terminal: s.terminal, pid: s.pid, at: last?.at ?? d?.now?.at ?? d?.human?.at ?? 0,
-    items: lost.filter((i) => !told(i)), plans: [] as string[], closed: [] as string[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
+    items: lost.filter((i) => !told(i)), plans: [] as string[], closed: [] as string[], past: [] as string[], origin: [] as Report[], unread: 0, done: '', running: '', now: mask(d?.now?.text ?? '').split('\n').find((l) => l.trim())?.slice(0, 160) ?? '', working: s.state === 'working' || s.state === 'background',
     report: mask(last?.text ?? d?.now?.text ?? ''), order: mask((d?.human?.text ?? '').replace(PASTED, '\n').trim()).slice(0, 1500), orderAt: d?.human?.at ?? 0, link: mask(d?.link ?? ''), after: 0, stuck, halted, key: '', put: null as Reason | null, sent: null as Card['sent'],
   };
   /** 멈춘 때. 마지막 보고는 그보다 훨씬 앞일 수 있다 */
@@ -245,11 +286,12 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   if (!d && late) return { ...base, at: s.since, lane: '읽는 중', by: 'pending' };
   if (!d) return { ...base, lane: s.state === 'working' ? '도는 중' : '답할 것', by: 'failed' };
   // 말씀하신 뒤 아직 보고가 없으면 정하셨는지 따질 때가 아니다
-  const kept = d.reports.length || calm ? carried(s.sid, d) : { left: [], closed: [] };
+  const kept = d.reports.length || calm ? carried(s.sid, d) : NONE;
+  const origin = (items: Item[]) => d.before.filter((r) => items.some((i) => i.left && i.at === r.at)).map((r) => ({ at: r.at, text: mask(r.text) }));
   const finish = (asked: Item[], reports: Report[], key: string, more: Pick<Card, 'by'> & Partial<Card>): Card => {
-    const why = put.get(key)?.why ?? null, off = (i: Item) => !!i.left && !!put.get(`물음|${i.id}`);
-    const every = [...apart([...asked, ...kept!.left.filter((l) => !asked.some((i) => sameAsk(l, i)))].map(raise)), ...lost];
-    remember(s.sid, d, why ? [] : every.filter((i) => !off(i)));
+    const why = put.get(key)?.why ?? null, every = [...together(asked, kept!.left), ...lost];
+    // 가리지 못한 것이 있으면 여기까지 보았다고 적지 않는다. 다음 말씀 뒤에 다시 가린다
+    if (kept!.sure) remember(s.sid, d, why ? [] : every.filter((i) => !off(i)));
     const items = every.filter((i) => !told(i) && (why || !off(i))), sent = every.map(told).findLast(Boolean) ?? null;
     // 물음이 담긴 보고 가운데 가장 최근 것을 원문으로 보여 준다
     const n = reports.findLastIndex((r) => items.some((i) => i.at === r.at)), src = reports[n];
@@ -257,10 +299,14 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
     const lane: Lane = gone ? '끝남' : sent && sent.how !== 'sent' ? '손이 필요한 것'
       : !items.length ? (stuck ? '손이 필요한 것' : idle && !passing && !sent ? '끝남' : '도는 중')
       : now - at > STALE && !items.some((i) => near(i.deadline, now)) ? '묵은 물음' : items.some((i) => i.kind !== '손') ? '답할 것' : '손이 필요한 것';
-    return { ...base, key, put: gone, sent, lane, items, closed: kept!.closed, at, report: src?.text ?? base.report, after: src ? reports.length - 1 - n : 0, ...more };
+    // 이번 보고에서 다시 물은 것은 위에 물음으로 있다. 정해졌다고도 적으면 어느 쪽인지 알 수 없다
+    const [closed, past] = [kept!.closed, kept!.past].map((ls) => ls.filter((l) => !asked.some((i) => sameAsk(l, i))).map((i) => i.ask));
+    return { ...base, key, put: gone, sent, lane, items, closed, past, origin: origin(items), at, report: src?.text ?? base.report, after: src ? reports.length - 1 - n : 0, ...more };
   };
   // 새 보고 없이 멈췄어도, 떠 있던 물음과 미뤄 두신 물음은 답을 기다린다
   if (calm && !d.reports.length && (!kept || kept.left.length || lost.length)) return kept ? finish([], [], `rest:${d.ask?.id ?? d.human?.at}`, { by: 'none' }) : { ...base, lane: '읽는 중', by: 'pending' };
+  // 막 멈춘 세션은 기록이 덜 적혔을 수 있어 몇 초 지켜본다. 그동안은 할 일이 없는 것이 아니라 아직 모르는 것이다
+  if (!d.reports.length && idle && !calm && !passing && d.human && (halted || s.since >= d.human.at)) return { ...base, lane: '읽는 중', by: 'pending' };
   if (halted && !d.reports.length) return { ...base, lane: '끝남', by: 'none' };
   if (stuck && !d.reports.length) return { ...base, lane: '손이 필요한 것', by: 'none', at: stopped };
   // 묻고 끝난 뒤 알림에 깨어나 다시 일하는 세션도 물음은 그대로 남아 있다. 끝맺은 보고가 없을 때만 「도는 중」으로 끝낸다
@@ -269,12 +315,11 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   const input = judgeInput(d), got = judged('v4', input.text);
   if (!kept || !got.v) {
     // 판정이 실패하면 원문을 직접 보시도록 「답할 것」에 둔다
-    const gone = got.failed ? put.get(got.key)?.why ?? null : null, items = got.failed ? [...base.items, ...(kept?.left ?? []).filter((i) => !told(i))] : base.items;
-    return { ...base, key: got.key, put: gone, items, lane: gone ? '끝남' : got.failed || items.length ? '답할 것' : '읽는 중', by: got.failed ? 'failed' : 'pending' };
+    const gone = got.failed ? put.get(got.key)?.why ?? null : null, items = got.failed ? [...base.items, ...(kept?.left ?? []).filter((i) => !told(i) && (gone || !off(i)))] : base.items;
+    return { ...base, key: got.key, put: gone, items, origin: origin(items), lane: gone ? '끝남' : got.failed || items.length ? '답할 것' : '읽는 중', by: got.failed ? 'failed' : 'pending' };
   }
   const hit = got.v;
-  const found = settleAll(hit.items, input.reports, input.before);
-  return finish(found.length ? found : missed(input.reports.at(-1)!), input.reports, got.key, {
+  return finish(asking(hit, input, d), input.reports, got.key, {
     by: 'model', title: mask(hit.title) || name, unread: input.unread, done: hit.done, running: hit.running,
     plans: hit.plans.filter((p) => input.reports.some((r) => inSource(p, r.text))),
   });

@@ -13,16 +13,19 @@ export const PASTED = /<\/?pasted_content[^>]*>/g;
 export const relay = (from: string) => `[다른 세션 ${from} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
 export const RELAYED = /^\s*\[다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다\]/;
 
+/** Claude 안에서 처리되고 세션은 읽지 않는 명령 */
+export const COMMANDS = 'rate-limit-options|compact|model|login|logout|effort|status|usage|cost|config|fast|resume|context|mcp|hooks|permissions|doctor|export|help|memory|theme|agents|plugin|reload-plugins';
+
 // ── 답 글의 꼴. 화면이 이 꼴로 쓰고, 서버는 기록에 남은 글에서 같은 꼴을 읽어 무엇을 정하셨는지 안다
-export type Ask = Pick<Item, 'id' | 'ask' | 'said' | 'verified' | 'loose' | 'kind' | 'at' | 'no'>;
+export type Ask = Pick<Item, 'id' | 'ask' | 'said' | 'verified' | 'loose' | 'hint' | 'kind' | 'at' | 'no'>;
 export const plain = (s: string) => s.replace(/\*\*|`/g, '');
 /** 뜻이 분명하지 않은 물음에는 허락 단추를 주지 않는다. 한 번 눌러 엉뚱한 것을 허락하는 일을 막는다 */
 export const choices = (i: Item): string[] => [...new Set(i.kind === '손' ? ['했음', '지금은 못 함'] : i.vague ? ['보류']
   : [...(i.recommend ? ['추천대로'] : []), ...i.options, ...(i.options.length || i.dropped || i.recommend ? [] : ['진행', '하지 않음']), '보류'])];
 /** 단추 하나가 답 칸에 쓰는 말 */
 export const say = (i: Item, v: string) => (v === '추천대로' ? `추천대로 (${plain(i.recommend).replace(/\s+/g, ' ')})` : v === '보류' ? '보류. 진행하지 말고 기다려 주세요.' : v);
-/** 세션이 물은 문장 그대로. 풀어 쓴 말로 답하면 무엇에 대한 답인지 어긋난다. 답 줄을 다시 읽을 수 있게 한 줄로 편다 */
-export const asked = (i: Ask) => plain(!i.verified ? i.ask : i.loose ? `${i.said} (${i.ask})` : i.said).replace(/\s+/g, ' ').trim();
+/** 세션이 물은 문장 그대로. 풀어 쓴 말(ask)은 모델이 지은 것이라, 허락 단추를 주지 않는 물음에만 쓴다. 답 줄을 다시 읽을 수 있게 한 줄로 편다 */
+export const asked = (i: Ask) => plain(!i.verified ? i.ask : i.loose ? `${i.said} (${i.hint || i.ask})` : i.said).replace(/\s+/g, ' ').trim();
 export const head = (i: Ask) => `「${asked(i)}」 →`;
 /** 묻고 한참 지난 승인에 붙이는 말 */
 const AGED = ['이 물음은 ', '에 하신 것입니다. 실행하기 전에 그사이 바뀐 것이 없는지 확인하고, 달라졌으면 멈추고 알려 주세요.'];
@@ -31,8 +34,8 @@ export const aged = (when: string) => AGED.join(when);
 /** said: 물음마다 하신 답(아래로 이어 쓰신 줄까지) · more: 어느 물음의 답도 아닌 줄 · held: 아직 답하지 않았다고 적힌 물음 */
 export function read(items: Ask[], text: string): { said: Map<string, string>; more: string[]; held: string[] } {
   const said = new Map<string, string>(), more: string[] = [], held: string[] = [];
-  /** 앞의 번호가 맞는 것을 먼저 본다. 같은 문장을 두 번 물었을 수 있다 */
-  const which = (l: string, mark: (i: Ask) => string) => { const n = /^(\d+)\. /.exec(l)?.[1], s = l.replace(/^\d+\. /, ''), hits = items.filter((i) => s.startsWith(mark(i))); return hits.find((i) => n && i.no === n) ?? hits[0]; };
+  /** 앞의 번호가 맞는 것을 먼저, 그다음 아직 나오지 않은 것을 본다. 같은 문장을 두 번 물었을 수 있다 */
+  const which = (l: string, mark: (i: Ask) => string) => { const n = /^(\d+)\. /.exec(l)?.[1], s = l.replace(/^\d+\. /, ''), hits = items.filter((i) => s.startsWith(mark(i))); return hits.find((i) => n && i.no === n) ?? hits.find((i) => !said.has(i.id) && !held.includes(i.id)) ?? hits[0]; };
   let at: Ask | undefined, hold = false;
   for (const l of text.split('\n')) {
     if (l === HOLD) { hold = true; at = undefined; continue; }

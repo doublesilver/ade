@@ -36,6 +36,12 @@ test('사람이 답하면 앞 물음은 사라지고, 기계 알림으로는 사
   assert.deepEqual(d.before.map((r) => r.text), ['배포할까요?', '워커 결과를 확인했습니다.'], '줄임말의 원문을 찾을 수 있게 앞 보고를 남긴다');
 });
 
+test('보고가 여럿 온 차례 뒤에 말씀하셔도, 그 차례의 보고가 모두 남는다', () => {
+  const d = empty(), all = Array.from({ length: 30 }, (_, i) => `보고 ${i}`);
+  [typed('해줘'), ...all.map((t) => say(t)), typed('로그부터 보여 줘')].forEach((l) => apply(d, l));
+  assert.deepEqual(d.before.map((r) => r.text), all, '읽기 전에 말씀하셨으면 뒤늦게 읽는다');
+});
+
 test('진행 글이 아무리 많아도 끝맺은 보고를 밀어내지 않는다', () => {
   const d = empty();
   [typed('해줘'), say('배포할까요?'), ...Array.from({ length: 500 }, (_, i) => say(`진행 ${i}`, false))].forEach((l) => apply(d, l));

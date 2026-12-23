@@ -100,7 +100,8 @@ const folder = () => (tab ? here()?.folder : board().find((c) => keyOf(c) === pi
 async function open(run: 'shell' | 'claude', at = folder(), extra: object = {}): Promise<void> { come((await ask<{ term: string }>('new', { folder: at, run, ...extra }))?.term); }
 Object.assign(nav, { term: goTerm, come, open: (run: 'shell' | 'claude', at?: string) => void open(run, at), theirs: () => void theirs(side), folder,
   // 카드에 쓰시다 여신 창이면 브라우저가 이미 쓰시던 칸으로 돌려놓았다
-  back: () => { if (tab && !card.el.contains(document.activeElement)) panes.view()?.focus(); renew(); } });
+  back: () => { card.held &&= !!document.querySelector('dialog[open]'); if (tab && !card.el.contains(document.activeElement)) panes.view()?.focus(); renew(); },
+  hold: () => { card.held = card.typing; } });
 
 // ── 왼쪽 목록
 /** 줄(탭)이나 폴더를 끌어 놓은 뒤의 순서를 적는다. 화면에 보이는 차례 그대로 적어야 폴더 순서까지 뜻대로 된다 */
@@ -124,8 +125,8 @@ function grabFolder(e: PointerEvent, name: string): void {
     side();
   });
 }
-/** 하던 대화가 있는데 끊긴 칸들 */
-const lost = () => S.view.rows.filter((r) => r.state === 'lost' || r.state === 'cut');
+/** 하던 대화가 있는데 끊긴 칸들. 다른 곳에 열려 있는 대화는 되살릴 것이 없다 */
+const lost = () => S.view.rows.filter((r) => (r.state === 'lost' || r.state === 'cut') && !r.twin);
 const raise = () => (reviving ? '되살리는 중입니다' : el('button', { type: 'button', onclick: () => { void reviveAll(lost()).then(draw); draw(); } }, '모두 되살리기'));
 /** 왼쪽 목록이 마지막으로 짚은 칸 */
 let pointed = '';
@@ -175,7 +176,7 @@ function drawDrawer(): void {
 function openDrawer(on: boolean): void {
   endFind();
   // 답을 보내시면 쓰시던 칸이 먼저 없어져 초점이 아무 데도 없다
-  const c = tab ? cardOf(panes.focus) : undefined, at = document.activeElement, held = at === document.body || $('drawer').contains(at);
+  const c = tab ? cardOf(panes.focus) : undefined, at = document.activeElement, held = at === document.body || $('drawer').contains(at) || $('head').contains(at);
   drawer = on && !!c;
   $('drawer').hidden = !drawer;
   if (drawer) { dock('drawer'); card.show(c!); card.el.focus({ preventScroll: true }); }
@@ -225,12 +226,15 @@ function find(): void {
   const v = on ? finder(card.el) : panes.view();
   if (!v) return;
   const input = el('input', { type: 'text', placeholder: '화면에서 찾기', 'aria-label': '화면에서 찾기' }), none = el('span', { role: 'status', hidden: true }, '없습니다'), box = el('div', { class: 'find' }, input, none);
+  /** 답을 쓰시다 찾으시면 닫은 뒤에 이어 쓰신다 */
+  const from = on && card.typing ? document.activeElement as HTMLElement : null;
+  card.held = !!from;
   const miss = (on: boolean) => { input.classList.toggle('none', on); none.hidden = !on; };
-  finding = { input, card: on, end: () => { finding = null; box.remove(); v.endFind(); } };
+  finding = { input, card: on, end: () => { finding = null; card.held = false; box.remove(); v.endFind(); } };
   input.addEventListener('input', () => miss(false));
   input.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { e.stopPropagation(); endFind(); v.focus(); }
+    if (e.key === 'Escape') { e.stopPropagation(); endFind(); if (from?.isConnected) from.focus({ preventScroll: true }); else v.focus(); }
     if (e.key === 'Enter') miss(!v.find(input.value, e.shiftKey));
   });
   $(tab ? 'work' : 'inbox').append(box);
@@ -296,6 +300,9 @@ $('new-claude').onclick = () => void palette('claude');
 $('new').onclick = () => void palette('shell');
 $('closed').onclick = () => void palette('closed');
 $('sweep').onclick = sweep;
+
+// 받는 칸 밖에 놓으신 파일은 브라우저가 이 화면 대신 열어 버린다
+for (const ev of ['dragover', 'drop'] as const) addEventListener(ev, (e) => { if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'none'; });
 
 // ── 서버에서 온 소식
 function alert(): void {

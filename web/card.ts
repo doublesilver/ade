@@ -27,8 +27,8 @@ const idsOf = (items: { id: string }[]) => items.map((i) => i.id).join();
 type Mark = (said: Map<string, string>, but?: Node) => void;
 type Attach = (box: HTMLTextAreaElement | HTMLInputElement, then: () => void) => void;
 const LINES = /[\u2028\u2029]/g;
-/** 남은 물음이 무엇인지 다 아는가. 보고를 읽는 중이거나, 일하는 중이거나, 요약하지 못했거나, 창이 떠 있는 동안은 물음이 잠깐 비어 있다. 그때 쓰시던 답을 옮기면 곧 돌아올 물음의 답까지 빠진다 */
-const settled = (c: Card) => c.by === 'model' || (c.by === 'none' && c.lane !== '도는 중');
+/** 남은 물음이 무엇인지 다 아는가. 보고를 읽는 중이거나, 일하는 중이거나, 요약하지 못했거나, 창이 떠 있거나, Claude 가 꺼져 있는 동안은 물음이 잠깐 비어 있다. 그때 쓰시던 답을 옮기면 곧 돌아올 물음의 답까지 빠진다 */
+const settled = (c: Card) => !!c.pid && (c.by === 'model' || (c.by === 'none' && c.lane !== '도는 중'));
 
 export class CardView {
   readonly el = el('article', { class: 'card', tabindex: '-1' });
@@ -41,12 +41,16 @@ export class CardView {
   #strange = 0;
   /** 쓰시는 사이에 온 다른 물음. 새로 보시기 전에는 보내지 않는다 */
   #next: Card | null = null;
+  /** 쓰시는 사이에 다른 말씀으로 일하기 시작한 세션의 카드. 물음이 비어 있어 그리지 않고 쥐고 있다 */
+  #away: Card | null = null;
   #lost = false;
   #banner = el('p', { class: 'fresh', role: 'status', hidden: true });
   #meta = el('p', { class: 'meta' });
   #text = el('textarea');
   #note = el('span', { role: 'status' });
   #label = () => {};
+  /** 쓰시다가 찾아가기나 찾기를 잠깐 여셨다. 닫으시면 쓰시던 칸으로 돌아오셔야 하므로 그동안은 치시는 중으로 친다 */
+  held = false;
   constructor(hooks: CardHooks) {
     this.#hooks = hooks;
     let composing = false, soon = 0;
@@ -77,9 +81,9 @@ export class CardView {
   }
   get card(): Card | null { return this.#card; }
   /** 시각만 흐른 것은 다시 그리지 않는다 */
-  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.report, c.items]);
+  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.report, c.origin.length, c.items]);
   /** 글자를 치는 중인가. 이때 다시 그리면 조합하던 한글과 초점을 잃는다 */
-  get typing(): boolean { return /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement); }
+  get typing(): boolean { return this.held || /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement); }
   /** 보이는 칸에 쓰시던 것이 있는가. 창이 떠 있는 동안은 답 칸이 없다 */
   get begun(): boolean { return !!this.#card && (this.typing || (this.#text.isConnected && !!this.#text.value.trim())); }
   /** lost: 목록을 제대로 읽었는데 이 세션이 없다 · next: 답을 보낸 뒤 스스로 넘어왔다 */
@@ -103,8 +107,12 @@ export class CardView {
       return;
     }
     if (same && this.begun) {
+      // Claude 가 꺼졌거나 아직 뜨지 않았다. 물음은 되살아난 뒤에 안다
+      if (!c.pid) { this.#next = c; return this.#changed(`${c.title}. 쓰시던 글은 그대로입니다.`); }
+      if (this.#next && !this.#next.pid) this.#banner.hidden = !(this.#next = null);
       // 새 보고를 판정하는 몇 초나 일하는 동안은 물음이 비어 온다. 바뀐 것으로 알리면 쓰시던 답이 막히고 「새로 보기」에는 빈 카드가 나온다
-      if (c.by === 'pending' || (c.by === 'none' && !settled(c))) return;
+      if (c.by === 'pending' || (c.by === 'none' && !settled(c))) { this.#away = c.by === 'none' ? c : null; return; }
+      this.#away = null;
       // 글과 함께 적어 둔 물음과 견준다. 요약이 잠깐 실패해 물음 없이 보이던 카드도 물음이 돌아오면 그대로 잇는다
       if (idsOf(drafts.get(keyOf(c))?.items ?? was.items) !== idsOf(c.items)) { this.#next = c; return this.#changed('그사이 새 보고가 와서 물음이 바뀌었습니다. 쓰시던 글은 그대로입니다.'); }
       if (this.#next) this.#banner.hidden = !(this.#next = null);
@@ -121,7 +129,8 @@ export class CardView {
     this.#banner.hidden = false;
     this.#banner.replaceChildren(text, ...(button ? [' ', el('button', { type: 'button', onclick: act }, button)] : []));
   }
-  #changed(text: string): void { this.#say(text, '새로 보기', () => { const c = this.#next; this.#card = null; this.show(c); }); }
+  /** 새로 보신 뒤에도 쓰시던 칸에 계신다 */
+  #changed(text: string): void { this.#say(text, '새로 보기', () => { const c = this.#next; this.#card = null; this.show(c); this.#text.focus({ preventScroll: true }); }); }
   #time(): void {
     const c = this.#card!;
     this.#meta.textContent = [c.name !== c.title && `세션 「${c.name}」`, c.folder, c.at && `${kst(c.at)} (${before(c.at)})`, c.working && '지금 일하는 중', !c.terminal && '오르카에서 연 세션'].filter(Boolean).join(' · ');
@@ -131,7 +140,7 @@ export class CardView {
     const key = keyOf(c), d = drafts.get(key), window = c.by === 'window';
     const back = !c.pid && c.terminal ? this.#hooks.revive(c.terminal) : null;
     this.#lost = false;
-    this.#next = null;
+    this.#next = this.#away = null;
     this.#banner = el('p', { class: 'fresh', role: 'status', hidden: true });
     this.#time();
     const text = this.#text = el('textarea', { 'aria-label': '보낼 글', rows: '3', placeholder: c.items.length ? '위에서 고르시면 여기에 답이 만들어집니다. 바로 쓰셔도 됩니다.' : '이 세션에 하실 말을 쓰세요.' });
@@ -175,13 +184,14 @@ export class CardView {
     attach(text, sync);
     go.addEventListener('click', async () => {
       if (go.disabled || !this.#sure()) return;
-      if (this.#next) return this.#changed('물음이 바뀌어 보내지 않았습니다. 새로 보신 뒤에 보내 주세요.');
+      if (this.#away && c.items.length) { this.#next = this.#away; return this.#changed('그 뒤에 하신 다른 말씀으로 세션이 일하는 중이라 보내지 않았습니다. 「새로 보기」를 누르시면 쓰신 글을 그대로 보내실 수 있습니다.'); }
+      if (this.#next) return this.#changed(this.#next.pid ? '물음이 바뀌어 보내지 않았습니다. 새로 보신 뒤에 보내 주세요.' : `보내지 않았습니다. ${this.#next.title}. 쓰시던 글은 그대로입니다.`);
       const t = text.value.trim();
       if (c.terminal) void this.#send(this.#card!, t); else note.textContent = await this.#toOrca(c, t);
     });
     const open = c.terminal ? el('button', { type: 'button', class: window && !back ? 'go' : '', onclick: () => this.#sure() && this.#hooks.open(c.terminal) }, window && !back ? '터미널에서 고르기' : '터미널 보기') : null;
     const again = c.stuck && c.terminal && !c.items.length ? el('button', { type: 'button', onclick: () => { text.value = [text.value.trimEnd(), '끊긴 곳부터 이어서 해 주세요.'].filter(Boolean).join('\n'); sync(); text.focus(); } }, '이어서 해 달라고 쓰기') : null;
-    const facts = [c.done && el('li', {}, `끝난 것: ${c.done}`), c.running && el('li', {}, `도는 중: ${c.running}`), c.closed.length > 0 && el('li', {}, `하신 말씀으로 정해진 것으로 본 물음: ${c.closed.map((q) => `「${q}」`).join(' ')}`)].filter(Boolean) as Node[];
+    const facts = [c.done && el('li', {}, `끝난 것: ${c.done}`), c.running && el('li', {}, `도는 중: ${c.running}`), ...([['하신 말씀으로 정해진 것으로 본 물음', c.closed], ['세션이 이미 했거나 새로 물은 것으로 본 앞 물음', c.past]] as const).map(([t, qs]) => qs.length > 0 && el('li', {}, `${t}: ${qs.map((q) => `「${q}」`).join(' ')}`))].filter(Boolean) as Node[];
     this.el.replaceChildren(
       this.#banner, el('h2', {}, c.title), this.#meta,
       ...(isOutside(c.link) ? [el('p', { class: 'meta' }, link(c.link, '처음 요청 열기'))] : []),
@@ -202,6 +212,7 @@ export class CardView {
       ...(c.put ? [el('p', { class: 'bar quiet' }, el('span', {}, `「${c.put}」로 치운 카드입니다.`), el('button', { type: 'button', onclick: () => this.#put(c, null) }, '되돌리기'))]
         : c.items.length && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
       ...(c.report ? [el('section', { class: 'body' }, el('h3', {}, '보고 원문'), markdown(c.report))] : []),
+      ...c.origin.map((r) => el('section', { class: 'body' }, el('h3', {}, `남은 물음을 한 보고 · ${kst(r.at)}`), markdown(r.text))),
       ...(c.order ? [el('section', { class: 'body' }, el('h3', {}, `마지막 지시 · ${kst(c.orderAt)}`), markdown(c.order))] : []),
     );
     if (!d) return void sync();
@@ -212,6 +223,7 @@ export class CardView {
   }
   #item(c: Card, i: Item, pick: (i: Item, v: string, but?: Node) => void, marks: Mark[], attach: Attach): HTMLElement {
     const free = el('input', { type: 'text', placeholder: '직접 쓰기', 'aria-label': `「${i.ask}」에 직접 쓰기` }), set = choices(i), window = c.by === 'window';
+    const where = !i.left ? '아래 보고를' : c.origin.some((r) => r.at === i.at) ? '아래 「남은 물음을 한 보고」를' : '터미널에서 그때의 보고를';
     const bs = set.map((x) => el('button', { type: 'button', onclick: (e: Event) => pick(i, (e.currentTarget as Element).getAttribute('aria-pressed') === 'true' ? '' : say(i, x)) }, x));
     marks.push((said, but) => {
       const now = said.get(i.id)?.split('\n')[0] ?? '', at = set.findIndex((x) => say(i, x) === now);
@@ -226,12 +238,12 @@ export class CardView {
       i.recommend && el('li', {}, `세션의 추천: “${plain(i.recommend)}”`),
       i.deadline && el('li', { class: i.deadline <= today() ? 'warn' : '' }, due(i.deadline)),
       i.left ? el('li', {}, `${kst(i.at)}에 물었고, 아직 정하지 않으신 것으로 보입니다.`) : i.at && c.at - i.at > 60_000 && el('li', {}, `${kst(i.at)} 보고에서 처음 물은 것입니다.`),
-      i.dropped && el('li', {}, '세션이 낸 선택지를 원문에서 다 찾지 못해 단추로 만들지 않았습니다. 아래 보고를 보고 골라 주세요.'),
+      i.dropped && el('li', {}, `세션이 낸 선택지를 원문에서 다 찾지 못해 단추로 만들지 않았습니다. ${where} 보고 골라 주세요.`),
     ].filter((x): x is HTMLLIElement => !!x);
     return el('li', {},
       el('p', { class: 'q' }, kindTag(i.kind), c.items.length > 1 && i.no && `${i.no}. `, i.ask),
       !window && plain(i.quote) !== i.ask && i.verified && el('p', { class: 'src' }, `“${plain(i.quote)}”`),
-      i.vague && el('p', { class: 'warn' }, i.verified ? '세션이 똑똑히 물은 문장은 아닙니다. 아래 보고를 보고 답해 주세요.' : '이 물음과 같은 문장을 원문에서 찾지 못했습니다. 아래 보고로 확인해 주세요.'),
+      i.vague && el('p', { class: 'warn' }, `${i.verified ? '세션이 똑똑히 물은 문장은 아닙니다' : '이 물음과 같은 문장을 원문에서 찾지 못했습니다'}. ${where} 보고 답해 주세요.`),
       facts.length > 0 && el('ul', { class: 'facts' }, ...facts),
       window ? el('ul', { class: 'opts' }, ...i.options.map((o) => el('li', {}, o))) : el('div', { class: 'picks' }, ...bs, free));
   }
@@ -241,7 +253,9 @@ export class CardView {
     for (const [key, d] of drafts.all()) { const c = d.going && all.find((x) => keyOf(x) === key); if (c && !this.#busy.has(key)) void this.#send(c, d.text, d.going); }
   }
   async #send(c: Card, text: string, old?: Going): Promise<void> {
-    const key = keyOf(c), items = old ? drafts.get(key)!.items : c.items, going = old ?? { n: crypto.randomUUID(), term: c.terminal, sid: c.sid, ids: answers(c.items, text) }, here = () => !!this.#card && keyOf(this.#card) === key;
+    const key = keyOf(c), d = drafts.get(key), items = d && (old || !settled(c)) ? d.items : c.items;
+    // 새 보고를 읽는 동안에는 카드의 물음이 비어 있다. 쓰실 때 보신 물음을 적어 보내야, 그사이 달라진 일의 허락이 나가지 않게 서버가 막는다
+    const going = old ?? { n: crypto.randomUUID(), term: c.terminal, sid: c.sid, ids: answers(c.by === 'pending' ? items : c.items, text) }, here = () => !!this.#card && keyOf(this.#card) === key;
     drafts.set(key, { text, items, going });
     this.#busy.set(key, null);
     if (here()) this.#label();

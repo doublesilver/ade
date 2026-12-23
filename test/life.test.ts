@@ -161,6 +161,7 @@ test('Claude 를 끄신 뒤 ccr 이 잠깐 앞에 남아 있어도, 되살리기
 });
 
 test('같은 대화가 적힌 칸이 둘이면 되살려도 한 곳에만 뜬다', async () => {
+  for (const x of hub.view.rows) await hub.close(x.term, true);
   const { t: a, sid } = await talked('두 칸의 일'), b = await hub.open({ folder: r.home, claude: false }), bare = shell.claude;
   await quit(a, sid);
   await terms.type(b, `${bare} --resume ${sid}\r`);
@@ -177,7 +178,9 @@ test('같은 대화가 적힌 칸이 둘이면 되살려도 한 곳에만 뜬다
   await wait(() => row(on)?.state === 'idle', '되살아남');
   await assert.rejects(hub.revive(off), /이미 다른 칸에 열려 있는/);
   shell.claude = bare;
-  assert.deepEqual([count(sid), row(off)?.state], [1, 'lost']);
+  await hub.latest();
+  assert.deepEqual([count(sid), row(off)?.state, row(off)?.twin, hub.count], [1, 'lost', true, 0], '남은 칸에는 되살릴 것도, 모르는 물음도 없다');
+  assert.match(row(off)!.line, /닫으셔도 됩니다/);
   for (const t of [a, b]) await hub.close(t, true);
 });
 
@@ -194,6 +197,9 @@ test('앞 칸이 계정을 묻는 창에 오래 멈춰 있어도 같은 대화�
     await wait(() => row(a)?.state === 'window', '계정을 묻는 창');
     await sleep(1000);
     await assert.rejects(hub.revive(b), /띄우는 중인 대화/);
+    const next = new Hub(new Terms());
+    next.start();
+    try { await next.latest(); await assert.rejects(next.revive(b), /띄우는 중인 대화/, '서버를 다시 켜도 같다'); } finally { next.stop(); next.terms.close(); }
     // 창에서 「끝내기」를 고르시면 풀린다
     await terms.type(a, '\x04');
     await wait(() => row(a)?.state === 'cut', '뜨지 않음');
@@ -261,6 +267,29 @@ test('되살리는 동안은 띄우는 중으로 보이고, 끝내 뜨지 않으
   await wait(() => row(t)?.state === 'idle', '되살아남');
   await wait(() => card(t)?.stuck, '끝맺지 못한 일은 그대로 알림');
   assert.equal(count(sid), 1);
+  await hub.close(t, true);
+});
+
+test('되살린 Claude 가 모르는 까닭으로 앞에 매달려 있으면 결재함에 올라온다', async () => {
+  const { t, sid } = await talked('매달린 일'), bare = shell.claude, boot = sys.bootFor, hang = join(r.home, 'hang.sh'), from = told.length;
+  writeFileSync(hang, `#!/bin/sh\nread x\nexec ${bare} "$@"\n`, { mode: 0o755 });
+  for (const watched of [false, true]) {
+    process.kill(await host(), 'SIGKILL');
+    await wait(() => row(t)?.state === 'lost' && !count(sid), '끊김');
+    [shell.claude, sys.bootFor] = [hang, 300];
+    try {
+      await hub.revive(t);
+      await wait(() => card(t), '카드');
+      assert.deepEqual([row(t)!.state, card(t)!.lane, hub.count > 0], ['starting', '손이 필요한 것', true]);
+      assert.match(card(t)!.title, /뜨는 데 오래 걸립니다/);
+      await assert.rejects(hub.revive(t), /돌고 있어/);
+      // 그 칸에 무언가 치셨으면 이미 보고 계신 것이다
+      if (watched) { hub.keyed.set(t, Date.now()); await wait(() => row(t)?.state === 'program' && !card(t), '카드를 거둠'); }
+      await terms.type(t, '\r');
+      await wait(() => row(t)?.state === 'idle' && card(t)?.pid, '뜸');
+    } finally { [shell.claude, sys.bootFor] = [bare, boot]; }
+  }
+  assert.ok(told.slice(from).some((n) => n.path === `/s/${t}` && n.body.includes('오래 걸립니다')));
   await hub.close(t, true);
 });
 
