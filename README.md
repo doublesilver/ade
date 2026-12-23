@@ -23,12 +23,13 @@
 | ⌥⌘T · ⌘N · ⌘T | 새 Claude · 폴더 골라 새 터미널 · 지금 폴더에 새 터미널 |
 | ⌘I | 결재함과 보던 터미널을 오간다 |
 | ⌘J | 터미널 옆에 그 세션의 카드를 연다 |
-| ⌘⏎ | 답 보내기 |
+| ⌘⏎ · Esc · ↑ ↓ | 답 보내기 · 답 칸에서 나오기 · 카드 옮겨 다니기 |
 | ⌘K | 세션·폴더 찾아가기. 「오르카」를 치면 옮겨 오기 |
 | ⇧⌘[ · ⇧⌘] · ⌃1~9 · ⌃Tab | 세션 옮겨 다니기 |
 | ⌘D · ⇧⌘D · ⌘[ · ⌘] · ⇧⌘⏎ | 나누기 · 칸 옮기기 · 한 칸만 크게 |
 | ⌘W · ⇧⌘T | 닫기 · 닫은 세션 되살리기 |
-| ⌘F · ⌘R · ⌘B · ⌘+ · ⌘- · ⌘0 | 찾기 · 이름 · 목록 접기 · 글자 크기 |
+| ⌘F · ⌘+ · ⌘- · ⌘0 | 찾기 · 글자 크기. 결재함과 터미널 가운데 보고 계신 쪽에 듣는다 |
+| ⌘R · ⌘B | 이름 · 목록 접기 |
 
 ## 고칠 때
 
@@ -70,5 +71,16 @@
 옮겨 오기(`src/orca.ts`)와 그것을 부르는 곳, `src/auto.ts` 의 오르카 확인, `web/windows.ts` 의 옮겨 오기 창, `bin/orca` 의 `pass()` 를 지운다.
 `~/orca/workspaces`(진짜 저장소가 들어 있다)와 `~/.claude/themes/orca.json`(테마) 은 앱을 지워도 남겨 둔다.
 `bin/orca` 자체는 남긴다. 세션들이 쓰는 `orca orchestration …` 이 이것으로 돈다.
+
+이 저장소 밖에서 함께 고칠 것(2026-12-22 에 찾은 것이라, 지우기 전에 한 번 더 찾는다):
+
+- `~/.claude/skills` 의 orca-cli · orca-computer-use · orchestration · orca-per-workspace-env, 본문이 orca 명령인 `/team` · `/team-status`
+- `~/.zshrc` 의 orca-* 함수들(ow · ot 포함)
+- `~/.config/dev-tools/danger-guard.sh` 의 `ORCA_PANE_KEY` 안내. 이 앱도 같은 이름의 변수를 넣으므로 당장 깨지지는 않는다
+- `/usr/local/bin/orca` 링크(끊긴 링크가 된다)
+- `ingstory-env` 에서 orca 를 부르는 스크립트: `docs/evidence/kait-sms-audit-2026-10/accel-2026-11-20/wake-timer/kait-wake.sh`, `.coord/tools/kait-sessions-peek.sh`, `docs/evidence/header-door-open-2026-10-02/e2e.sh`, `tools/codex-web-workers`
+- 오르카가 심은 훅(Claude 18개 · Codex 9개)과 `~/.claude/keybindings.json` 의 ctrl+alt+g. 오르카가 켜져 있으면 다시 써 넣을 수 있으니 끈 뒤에 지운다
+- ccr 의 「오르카가 1번 칸의 계정을 바꾼다」는 전제. 그 뒤로는 `/login` 이나 ccr 로 관리한다
+- `orca computer`(맥 앱 화면 조작)의 대신할 것
 
 터미널 부품의 고침(`patches/`)은 오르카(MIT, `patches/LICENSE-orca.txt`)에서 가져왔다.
