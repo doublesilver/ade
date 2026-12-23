@@ -288,7 +288,7 @@ export class Hub {
     const keys = o.ids.map((i) => `${o.sid}|${i}`);
     // 보내는 사이에 같은 답이 또 들어오거나 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
     if (keys.length) answered.set(keys, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: Date.now() });
-    const r = await send(o.term, o.text, { live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), path: transcriptOf })
+    const r = await send(o.term, o.text, { live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf })
       .catch((e: Error): Sent => no(e.message));
     if (keys.length) { if (r.how === 'refused') answered.drop((k) => keys.includes(k)); else answered.set(keys, { how: r.how, why: r.why, t: Date.now() }); }
     log(`답:${r.how}`, o.sid);

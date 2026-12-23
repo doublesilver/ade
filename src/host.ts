@@ -16,7 +16,7 @@ export type Info = { id: string; pid: number; cols: number; rows: number; title:
 export type Ask =
   | { do: 'list' } | { do: 'bye' } | { do: 'open'; spec: Spec } | { do: 'watch' | 'unwatch' | 'kill' | 'drop'; id: string }
   | { do: 'ack'; id: string; size: number } | { do: 'type'; id: string; d: string } | { do: 'size'; id: string; cols: number; rows: number }
-  | { do: 'text'; id: string; lines: number } | { do: 'tag'; id: string; tag: Tag };
+  | { do: 'text'; id: string; lines: number; solid?: boolean } | { do: 'tag'; id: string; tag: Tag };
 export type Event = { ev: 'snap'; id: string; d: string; cols: number; rows: number } | { ev: 'out'; id: string; d: string } | { ev: 'size'; id: string; cols: number; rows: number } | { ev: 'exit'; id: string; code: number } | { ev: 'changed' };
 
 const SCROLLBACK = 5000;
@@ -132,9 +132,15 @@ function kill(t: Term): void {
   setTimeout(() => { if (!gone()) all('SIGKILL'); }, 6000);
 }
 
-/** 화면에 보이는 글자만, 글이 있는 마지막 줄부터 위로 lines 줄 */
-function text(t: Term, lines: number): string {
-  const b = t.vt.buffer.active, row = (i: number) => b.getLine(i)?.translateToString(true) ?? '';
+/** 화면에 보이는 글자만, 글이 있는 마지막 줄부터 위로 lines 줄. solid 면 흐린 글자를 뺀다(입력 칸의 자리 표시와 진짜 쓰다 만 글을 가르는 길이 이것뿐이다) */
+function text(t: Term, lines: number, solid = false): string {
+  const b = t.vt.buffer.active, row = (i: number) => {
+    const l = b.getLine(i);
+    if (!l || !solid) return l?.translateToString(true) ?? '';
+    let s = '';
+    for (let x = 0; x < l.length; x++) { const c = l.getCell(x)!; if (c.getWidth()) s += c.isDim() ? ' '.repeat(c.getWidth()) : c.getChars() || ' '; }
+    return s.trimEnd();
+  };
   let end = b.length;
   while (end > 0 && !row(end - 1).trim()) end--;
   return Array.from({ length: Math.min(lines, end) }, (_, i) => row(end - Math.min(lines, end) + i)).join('\n');
@@ -171,7 +177,7 @@ function handle(c: Client, m: Ask, reply: (v: object) => void): void {
       Object.assign(t.info, { cols, rows });
       return tell(t, { ev: 'size', id: m.id, cols, rows });
     }
-    case 'text': return inOrder(t, () => reply({ text: text(t, m.lines) }));
+    case 'text': return inOrder(t, () => reply({ text: text(t, m.lines, m.solid) }));
     case 'tag': Object.assign(t.info.tag, m.tag); changed(); return reply({ info: t.info });
     case 'kill': kill(t); return reply({});
     case 'drop':

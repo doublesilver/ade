@@ -104,7 +104,7 @@ export class Terms {
     return l;
   }
   type = async (id: string, d: string) => (await this.#of(id)).tell({ do: 'type', id, d });
-  text = async (id: string, lines = 60) => (await (await this.#of(id)).ask<{ text: string }>({ do: 'text', id, lines })).text;
+  text = async (id: string, lines = 60, solid = false) => (await (await this.#of(id)).ask<{ text: string }>({ do: 'text', id, lines, solid })).text;
   tag = async (id: string, tag: Tag) => void await (await this.#of(id)).ask({ do: 'tag', id, tag });
   kill = async (id: string) => void await (await this.#of(id)).ask({ do: 'kill', id });
   drop = async (id: string) => void await (await this.#of(id)).ask({ do: 'drop', id });

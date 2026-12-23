@@ -82,11 +82,13 @@ test('쓰는 중에는 새 보고가 와도 글·초점·카드가 그대로다'
   await c.js(`document.querySelector('#ask-card .out textarea').focus()`);
   await type('쓰던 글');
   const still = `${answer} === '쓰던 글' && document.activeElement.tagName === 'TEXTAREA'`;
+  const before = card(a)!.key;
   await say(a, '다른 일도 물어봐');
+  await wait(() => row(a)?.state === 'idle' && card(a)!.key !== before && card(a)!.items.length === 2, '새 보고의 물음 둘');
   await c.until(`!!document.querySelector('#ask-card .fresh button')`);
   assert.ok(await c.js(still));
   await press('새로 보기');
-  await c.until(`document.querySelectorAll('#ask-card .picks').length === ${card(a)!.items.length}`);
+  await c.until(`document.querySelectorAll('#ask-card .picks').length === 2`);
   assert.equal(await c.js(answer), '쓰던 글', '새로 봐도 쓰던 글은 남는다');
   await c.js(`(() => { const t = document.querySelector('#ask-card .out textarea'); t.value = ''; t.dispatchEvent(new Event('input')); t.blur(); })()`);
 });
