@@ -212,7 +212,7 @@ if (process.argv[1] === import.meta.filename) {
   const hub = new Hub(new Terms()), { server, url } = app(port, hub, token);
   const show = (u: string) => (process.argv.includes('--open') ? void execFile('open', [u]) : process.stdout.isTTY && console.log(`여는 주소(한 번만 쓸 수 있음): ${u}`));
   // 여기서 죽어도 세션은 살지만 화면이 끊긴다. 적어 두고 계속 돈다
-  const note = (e: unknown) => console.error(`${new Date().toISOString()} ${(e as Error)?.stack ?? e}`);
+  const note = (e: unknown) => console.error(`${new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' })} ${(e as Error)?.stack ?? e}`);
   process.on('unhandledRejection', note);
   server.once('error', async (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EADDRINUSE') throw e;

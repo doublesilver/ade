@@ -5,8 +5,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { shell } from './launch.ts';
-import { sys } from './live.ts';
 import { mask } from './mask.ts';
+import { orca, ORCA_CLI } from './orca.ts';
 import { keep, log, readState, stateDir } from './state.ts';
 
 export type Auto = {
@@ -37,7 +37,6 @@ export type Doer = {
 
 /** 두 시간에 이만큼 띄웠는데도 할 일이 줄지 않으면 무언가 잘못된 것이다. 토큰만 쓰며 끝없이 띄우지 않게 멈춘다 */
 const MANY = 6, WITHIN = 2 * 3600_000;
-const ORCA_APP = '/Applications/Orca.app';
 
 const look = (cmd: string) => new Promise<{ code: number; why: string }>((ok) => {
   const me = userInfo().username, env = { HOME: homedir(), USER: me, LOGNAME: me, LANG: 'ko_KR.UTF-8', PATH: `${homedir()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` };
@@ -49,7 +48,7 @@ const look = (cmd: string) => new Promise<{ code: number; why: string }>((ok) =>
 
 type Theirs = { id: string; name: string; enabled: boolean; prompt: string; rrule?: string; extraAgentArgs?: string; workspaceId?: string; precheck?: { command?: string } | null };
 async function inOrca(): Promise<Theirs[]> {
-  const r = await sys.run('orca', ['automations', 'list', '--json']).then((s) => JSON.parse(s) as { ok?: boolean; result?: { automations?: Theirs[] } }).catch(() => null);
+  const r = await orca('automations', 'list').catch(() => null) as { ok?: boolean; result?: { automations?: Theirs[] } } | null;
   if (!r?.ok || !r.result?.automations) throw new Error('오르카에 물어보지 못했습니다. 오르카를 켠 뒤 다시 해 주세요');
   return r.result.automations;
 }
@@ -102,7 +101,7 @@ export class Autos {
     if (!a) throw new Error('없는 자동 처리입니다');
     if (on && this.orca()) {
       const theirs = async () => (await inOrca()).some((x) => x.id === id && x.enabled);
-      if (await theirs()) await sys.run('orca', ['automations', 'edit', '--id', id, '--disabled', '--json']).catch(() => '');
+      if (await theirs()) await orca('automations', 'edit', '--id', id, '--disabled').catch(() => null);
       if (await theirs()) throw new Error('오르카 쪽이 꺼지지 않아 켜지 않았습니다. 오르카에서 먼저 꺼 주세요');
     }
     Object.assign(a, { on, bad: 0, why: '' }, on ? { at: 0, ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - WITHIN) })) } : {});
@@ -110,7 +109,7 @@ export class Autos {
     this.#save();
     if (on) void this.tick();
   }
-  orca = (): boolean => existsSync(ORCA_APP);
+  orca = (): boolean => existsSync(ORCA_CLI);
 
   /** 오르카에 걸어 두신 것을 꺼진 채로 옮겨 적는다. 「n분마다 살피고 있으면 띄우기」 꼴만 옮긴다 */
   async bring(): Promise<void> {

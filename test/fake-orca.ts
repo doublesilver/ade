@@ -43,7 +43,7 @@ export async function fakeOrca(r: Pick<Awaited<ReturnType<typeof rig>>, 'home' |
     end: () => { sys.run = run; for (const p of ptys.values()) try { p.kill('SIGKILL'); } catch { /* 이미 꺼짐 */ } },
   };
   sys.run = async (cmd, args) => {
-    if (cmd !== 'orca') return run(cmd, args);
+    if (!cmd.endsWith('/orca')) return run(cmd, args);
     o.calls.push(args);
     const term = args[args.indexOf('--terminal') + 1];
     if (args[1] === 'read') { await o.onRead(term); return JSON.stringify({ ok: true, result: { terminal: o.screens.get(term) ?? { source: 'screen', tail: box('') } } }); }

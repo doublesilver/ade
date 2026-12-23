@@ -77,7 +77,9 @@ export function layoutOf(key: string, moved: Map<string, string>): Layout | null
   return root ? shape(root) : null;
 }
 
-const orca = async (...args: string[]) => JSON.parse(await sys.run('orca', [...args, '--json'])) as { ok?: boolean; result?: any };
+/** 정품 자리를 그대로 부른다. 이 앱의 터미널에서 서버를 띄우면 PATH 에서는 대역(bin/orca)이 먼저 잡힌다 */
+export const ORCA_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca';
+export const orca = async (...args: string[]) => JSON.parse(await sys.run(ORCA_CLI, [...args, '--json'])) as { ok?: boolean; result?: any };
 /** 끄면 사라질 글이 그 화면에 있으면 옮기지 않을 까닭을, 없으면 '' 을 준다 */
 export async function unsaid(term: string): Promise<string> {
   const t = (await orca('terminal', 'read', '--terminal', term, '--screen').catch(() => null))?.result?.terminal as { source?: string; tail?: string[] } | undefined;

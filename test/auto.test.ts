@@ -17,7 +17,7 @@ hub.on = (p) => { if (p.ev === 'notify') told.push(p); };
 const theirs = { enabled: true, stuck: false, down: false }, asked: string[] = [], run = sys.run;
 const ID = 'b2710099-458e';
 sys.run = async (cmd, args) => {
-  if (cmd !== 'orca') return run(cmd, args);
+  if (!cmd.endsWith('/orca')) return run(cmd, args);
   asked.push(args[1]);
   if (theirs.down) return JSON.stringify({ ok: false });
   if (args[1] === 'edit') { if (!theirs.stuck) theirs.enabled = false; return '{"ok":true}'; }
