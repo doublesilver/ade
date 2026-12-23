@@ -7,7 +7,7 @@ import { dial } from './key.ts';
 export type TermEvent = Exclude<Event, { ev: 'changed' }>;
 export type Tell = { do: 'type'; id: string; d: string } | { do: 'size'; id: string; cols: number; rows: number } | { do: 'ack'; id: string; size: number };
 /** 터미널 밖의 소식. cards 에는 바뀐 카드만 온다 */
-export type News = { ev: 'hello'; build: string } | { ev: 'view'; view: View } | { ev: 'board'; order: string[]; cards: Card[]; error: string };
+export type News = { ev: 'hello'; build: string } | { ev: 'view'; view: View; more?: boolean } | { ev: 'board'; order: string[]; cards: Card[]; error: string };
 type Any = TermEvent | News | { ev: 'gone'; id: string };
 
 export class Wire {

@@ -94,7 +94,9 @@ test('꺼져 있던 대화도 옮기면 오르카의 칸을 닫는다. 거기서
 test('여기서 뜨지 않으면 오르카의 칸을 닫지 않고, 못 띄웠으면 「닫은 세션」에 남긴다', async () => {
   const x = await o.claude('d4:41', T(4), folder), y = await o.claude('d4:42', T(5), folder), bare = shell.claude, { open } = terms, up = sys.upFor, was = closed().length;
   [shell.claude, sys.upFor] = ['true', 800];
-  assert.deepEqual(await hub.bring('d4:41', x.sid), { term: T(4), up: false, note: '여기서 뜨지 않았습니다. 오르카의 칸은 그대로 두었습니다' });
+  const { note, ...rest } = await hub.bring('d4:41', x.sid);
+  assert.deepEqual(rest, { term: T(4), up: false });
+  assert.match(note, /^여기서 뜨지 않았습니다\. 오르카의 칸은 그대로 두었습니다\. .*직접 닫아 주세요/);
   [shell.claude, sys.upFor] = [bare, up];
   terms.open = async () => { throw new Error('자리가 없음'); };
   await assert.rejects(hub.bring('d4:42', y.sid), /오르카에서는 껐는데 여기서 띄우지 못했습니다\(자리가 없음\)/);

@@ -27,6 +27,9 @@ const pidOf = (sid: string) => regs().find((e) => e.sessionId === sid)!.pid as n
 const talked = async (text: string) => { const t = await r.claude(); await say(t, text); await wait(() => row(t)?.state === 'idle', '쉼'); return { t, sid: row(t)!.sid }; };
 /** 진짜 ccr 처럼 뜨는 데 몇 초 걸리는 Claude */
 const slow = (s: number) => { const p = join(r.home, `slow-${s}`); writeFileSync(p, `#!/bin/sh\nsleep ${s}\nexec ${shell.claude} "$@"\n`, { mode: 0o755 }); return p; };
+/** 계정을 묻는 창에 멈춰 있는 Claude. Ctrl+D 가 「끝내기」다 */
+const ask = join(r.home, 'ask.sh');
+writeFileSync(ask, `#!/bin/sh\necho 'This conversation belongs to another account'\ncat\n`, { mode: 0o755 });
 /** Claude 를 직접 끄신다 */
 const quit = async (t: string, sid: string) => { hub.keyed.set(t, Date.now()); await terms.type(t, '/quit'); await sleep(80); await terms.type(t, '\r'); await wait(() => !count(sid), '나감'); };
 const host = r.hostPid;
@@ -176,6 +179,46 @@ test('같은 대화가 적힌 칸이 둘이면 되살려도 한 곳에만 뜬다
   shell.claude = bare;
   assert.deepEqual([count(sid), row(off)?.state], [1, 'lost']);
   for (const t of [a, b]) await hub.close(t, true);
+});
+
+test('앞 칸이 계정을 묻는 창에 오래 멈춰 있어도 같은 대화를 다른 칸에서 또 띄우지 않는다', async () => {
+  const { t: a, sid } = await talked('창에 멈춘 일'), b = await hub.open({ folder: r.home, claude: false }), bare = shell.claude, boot = sys.bootFor;
+  await quit(a, sid);
+  await terms.type(b, `${bare} --resume ${sid}\r`);
+  await wait(() => row(b)?.state === 'idle', '다른 칸에서 이으심');
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(a)?.state === 'lost' && row(b)?.state === 'lost' && !count(sid), '둘 다 끊김');
+  [shell.claude, sys.bootFor] = [ask, 300];
+  try {
+    await hub.revive(a);
+    await wait(() => row(a)?.state === 'window', '계정을 묻는 창');
+    await sleep(1000);
+    await assert.rejects(hub.revive(b), /띄우는 중인 대화/);
+    // 창에서 「끝내기」를 고르시면 풀린다
+    await terms.type(a, '\x04');
+    await wait(() => row(a)?.state === 'cut', '뜨지 않음');
+  } finally { [shell.claude, sys.bootFor] = [bare, boot]; }
+  await hub.revive(b);
+  await wait(() => row(b)?.state === 'idle', '되살아남');
+  assert.equal(count(sid), 1);
+  for (const t of [a, b]) await hub.close(t, true);
+});
+
+test('되열다 창에서 끝내고 셸까지 닫으셔도 바로 다시 되열린다', async () => {
+  const { t, sid } = await talked('되열 일'), bare = shell.claude;
+  await hub.close(t, true);
+  await wait(() => !count(sid), '꺼짐');
+  shell.claude = ask;
+  const { term } = (await hub.reopen(t))!;
+  await wait(() => row(term)?.state === 'window', '계정을 묻는 창');
+  shell.claude = bare;
+  await terms.type(term, '\x04');
+  await sleep(300);
+  await terms.type(term, 'exit 0\r');
+  await wait(() => !row(term), '칸이 닫힘');
+  const again = (await hub.reopen(term))!;
+  await wait(() => row(again.term)?.state === 'idle' && count(sid) === 1, '되살아남');
+  await hub.close(again.term, true);
 });
 
 test('되살리는 동안은 띄우는 중으로 보이고, 끝내 뜨지 않으면 다시 되살리실 수 있다', async () => {

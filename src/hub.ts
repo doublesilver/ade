@@ -46,7 +46,8 @@ export type View = {
   closed: { term: string; name: string; folder: string; at: number }[];
   autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { term: string })[];
 };
-export type Push = { ev: 'view'; view: View } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
+/** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
+export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
 export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
 export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
@@ -185,7 +186,7 @@ export class Hub {
         // 배치 파일을 잃어도 돌고 있는 터미널은 반드시 목록에 있어야 한다
         if (i.exit === null && !this.tabs.terms[i.id] && !this.#opening.has(i.id)) this.tabs.add(i.id, { folder: sys.home });
         // 셸이 스스로 끝났으면(exit) 칸도 닫는다. 코드는 마지막 명령의 것이라 0 이 아닐 때도 많다. 뜨자마자 실패했거나 신호로 죽은 것(음수)은 까닭을 보실 수 있게 남긴다
-        if (i.exit !== null && i.exit >= 0 && (i.exit === 0 || i.out - i.born > 5000) && this.tabs.terms[i.id]) { this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
+        if (i.exit !== null && i.exit >= 0 && (i.exit === 0 || i.out - i.born > 5000) && this.tabs.terms[i.id]) { this.#boot.delete(i.id); this.#tried.delete(i.id); this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
       }
       const terms = Object.keys(this.tabs.terms).filter((t) => !this.#closing.has(t)), rows = await Promise.all(terms.map((t) => this.#row(t, cards, now)));
       const cut = [...was.values()].filter((i) => i.exit === null && !this.#infos.has(i.id) && terms.includes(i.id)).length;
@@ -339,14 +340,14 @@ export class Hub {
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
       autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran }) => ({ id, name, on, every, at, bad, why, term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
-    const v = JSON.stringify(this.view), b = JSON.stringify(this.board);
-    if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view }); }
-    if (b !== this.#sent.board) { this.#sent.board = b; this.on({ ev: 'board', board: this.board }); }
+    const v = JSON.stringify(this.view), b = JSON.stringify(this.board), more = b !== this.#sent.board;
+    if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view, more }); }
+    if (more) { this.#sent.board = b; this.on({ ev: 'board', board: this.board }); }
     this.#keepAwake(rows.some((r) => r.state === 'working' || r.state === 'background'));
   }
 
-  /** 은석님 손을 기다리는 세션 수. 아직 읽지 못했거나 끊긴 세션이 있어 0 이라고 할 수 없으면 -1 */
-  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) || this.view.rows.some((r) => r.state === 'lost' && r.sid) ? -1 : 0); }
+  /** 은석님 손을 기다리는 세션 수. 아직 읽지 못했거나 끊겼거나 되살리는 세션이 있어 0 이라고 할 수 없으면 -1 */
+  get count(): number { return this.board.cards.filter(mine).length || (this.board.cards.some((c) => c.lane === '읽는 중' && !c.key) || this.view.rows.some((r) => (r.state === 'lost' || r.state === 'starting') && r.sid) ? -1 : 0); }
 
   /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 보고 계신 세션과, 켜기 전부터 있던 묵은 것은 알리지 않는다 */
   #tell(): void {
@@ -437,8 +438,9 @@ export class Hub {
       if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
       if (Date.now() > end) throw new Error('방금 닫으신 대화가 아직 꺼지는 중입니다. 잠시 뒤 다시 눌러 주세요');
     }
-    // Claude 는 뜬 지 몇 초가 지나야 등록부에 적힌다. 확인하고 적는 사이에 기다리는 것이 없어야 한다
-    if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && this.#starting(t))) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
+    // Claude 는 뜬 지 몇 초가 지나야 등록부에 적히고, 계정이나 신뢰를 묻는 창에 멈춰 있으면 몇 분이고 적히지 않는다. 확인하고 적는 사이에 기다리는 것이 없어야 한다
+    const held = (t: string) => this.#starting(t) || (!!this.#fronts.get(t)?.cmd && this.#infos.get(t)?.exit === null);
+    if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && !x.failed && held(t))) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
     this.#launch(term, sid);
   }
   /** 닫는다. 도는 것이 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다. calm 은 여럿을 한꺼번에 정리하실 때다: 그사이 일을 시작했거나 끝났는지 모르면 닫지 않고 돌려준다 */
@@ -521,7 +523,7 @@ export class Hub {
     log('오르카에서 옮겨 옴', sid);
     // 계정을 묻는 창처럼 답하실 것이 떠도 여기로 온 것이다
     for (const end = Date.now() + sys.upFor; !this.#liveOf(term) && this.view.rows.find((r) => r.term === term)?.state !== 'window'; await sleep(200))
-      if (Date.now() > end) return { term, up: false, note: '여기서 뜨지 않았습니다. 오르카의 칸은 그대로 두었습니다' };
+      if (Date.now() > end) return { term, up: false, note: '여기서 뜨지 않았습니다. 오르카의 칸은 그대로 두었습니다. 나중에 여기서 이어지면 그 칸은 직접 닫아 주세요. 거기서 다시 여시면 같은 대화가 두 곳에서 돕니다' };
     const there = t.term || await asleepAt(key);
     if (!there || !(await closeThere(there))) note = [note, '옮겼지만 오르카의 칸은 닫지 못했습니다. 거기서 다시 여시면 같은 대화가 두 곳에서 도니 그 칸을 닫아 주세요'].filter(Boolean).join('. ');
     return { term, note, up: true };
