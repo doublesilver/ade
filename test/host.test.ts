@@ -147,7 +147,7 @@ test('창 크기는 프로그램과 모든 화면에 함께 닿는다', async ()
 });
 
 test('창을 끌어 크기가 몰아쳐도 마지막 크기로 끝난다', async () => {
-  const t = await sh('trap "stty size" WINCH; while :; do echo .; sleep 0.02; done'), s = await screen(t.id), sizes: string[] = [];
+  const t = await sh('while :; do stty size; sleep 0.02; done'), s = await screen(t.id), sizes: string[] = [];
   await wait(() => s.seen.snaps, '붙음');
   const draw = s.l.on;
   s.l.on = (e) => { if (e.ev === 'size') sizes.push(`${e.cols}x${e.rows}`); draw(e); };

@@ -179,6 +179,19 @@ test('멈추기는 누르기 직전에 상태를 다시 보고, 확실히 일하
   } finally { terms.type = type; }
 });
 
+test('줄 서 있던 말씀으로 넘어가느라 잠깐 쉬는 것은 멈췄다고 하지 않는다', async () => {
+  const term = await r.claude(), sid = row(term)!.sid!, reg = join(r.home, '.claude/sessions', `${(await hub.desk.list()).find((x) => x.id === term)!.pid}.json`), type = terms.type;
+  await say(term, '오래 걸리는 일');
+  await wait(() => row(term)?.state === 'working', '일하는 중');
+  const was = readFileSync(reg, 'utf8');
+  terms.type = async (t, d) => {
+    if (t !== term || d !== '\x1b') return type.call(terms, t, d);
+    writeFileSync(reg, JSON.stringify({ ...JSON.parse(was), status: 'idle' }));
+    setTimeout(() => writeFileSync(reg, was), 150);
+  };
+  try { assert.match((await hub.halt(term, sid)).note, /지금도 일하는 중/); } finally { terms.type = type; }
+});
+
 test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여기서 이어진다', async () => {
   const { sys } = await import('../src/live.ts'), MOVED = randomUUID(); // 이어서 띄우는 번호라 진짜 꼴이어야 한다
   sys.leftFor = 200;

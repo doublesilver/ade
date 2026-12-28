@@ -706,7 +706,15 @@ export class Hub {
     this.#use(term, !!this.#lately(term).half);
     log('멈춤', sid);
     // 2.1.358 은 0.3초 안에 멈춘다. 줄 서 있던 말씀이 있으면 멈추고 바로 그것을 읽는다
-    try { for (const end = Date.now() + 2000; Date.now() < end; await sleep(200)) if (!await busy()) return { note: '' }; return still; }
+    try {
+      for (const end = Date.now() + 2000; Date.now() < end; await sleep(200)) {
+        if (await busy()) continue;
+        // 줄 서 있던 말씀으로 넘어가는 찰나에도 쉬는 것으로 보인다. 그대로 쉬고 있을 때만 멈췄다고 한다
+        await sleep(300);
+        if (!await busy()) return { note: '' };
+      }
+      return still;
+    }
     finally { this.#halts.set(term, Date.now()); await this.latest(); }
   });
   /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다. n 은 화면이 이 보내기에 붙인 번호다 */
