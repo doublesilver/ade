@@ -1,7 +1,7 @@
 // 작업 폴더 지우기: 되돌릴 수 없으므로 잃는 것이 있거나 모르면 남긴다. 저장소도 프로세스도 진짜이고 모두 임시 폴더다.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { git, repo, stage } from './room.ts';
@@ -169,4 +169,148 @@ test('T5: 저장소 설정의 core.fsmonitor 프로그램을 돌리지 않는다
   await s.ok(['worktree', 'list']);
   await s.gone(w);
   assert.equal(existsSync(mark), false);
+});
+
+/** 작업 폴더에 커밋 하나를 쌓고 그 번호를 준다 */
+function commit(w: string, name: string, text = name) {
+  mkdirSync(join(w, name, '..'), { recursive: true });
+  writeFileSync(join(w, name), text);
+  git(w, 'add', '-f', name);
+  git(w, 'commit', '-qm', name);
+  return git(w, 'rev-parse', 'HEAD');
+}
+/** 멈추라고 일부러 실패시키는 git 명령 */
+const stops = (w: string, ...args: string[]) => assert.throws(() => git(w, ...args));
+/** a.txt 가 서로 다르게 바뀐 옆 브랜치를 만든다 */
+function fork(w: string, side: string) {
+  const here = git(w, 'branch', '--show-current');
+  git(w, 'checkout', '-q', '-b', side);
+  commit(w, 'a.txt', `${side}\n`);
+  git(w, 'checkout', '-q', here);
+  commit(w, 'a.txt', `${here}\n`);
+}
+/** 충돌을 HEAD 쪽으로 풀어 status 가 깨끗해지게 한다 */
+const ours = (w: string) => { git(w, 'checkout', '-q', 'HEAD', '--', 'a.txt'); assert.equal(git(w, 'status', '--porcelain'), ''); };
+
+test('T6: 끝나지 않은 git 일이 있으면 무엇인지 말하고 남긴다', async (t) => {
+  const s = await shop(t);
+  const a = await s.mk('rebasing');
+  commit(a, 'one');
+  writeFileSync(join(a, 'a.txt'), '커밋 안 한 일\n');
+  stops(a, 'rebase', '--autostash', '--exec', 'false', 'HEAD~1');
+  assert.equal(git(a, 'status', '--porcelain'), '', '넣어 둔 일은 status 에 없다');
+  await s.kept(a, /끝나지 않은.*rebase/);
+
+  const cases: [string, RegExp, (w: string) => void][] = [
+    ['merging', /끝나지 않은.*merge/, (w) => { fork(w, 'm2'); stops(w, 'merge', 'm2'); ours(w); }],
+    ['picking', /끝나지 않은.*cherry-pick/, (w) => { fork(w, 'c2'); stops(w, 'cherry-pick', 'c2'); ours(w); }],
+    ['reverting', /끝나지 않은.*revert/, (w) => { commit(w, 'a.txt', '1\n'); commit(w, 'a.txt', '2\n'); stops(w, 'revert', '--no-edit', 'HEAD~1'); ours(w); }],
+    ['bisecting', /끝나지 않은.*bisect/, (w) => { git(w, 'bisect', 'start'); }],
+    ['applying', /끝나지 않은.*am\b/, (w) => {
+      fork(w, 'p2');
+      const patch = join(s.dir, 'p.patch');
+      writeFileSync(patch, git(w, 'format-patch', '-1', 'p2', '--stdout') + '\n');
+      stops(w, 'am', patch);
+    }],
+    ['sequencing', /끝나지 않은.*cherry-pick/, (w) => {
+      fork(w, 's2');
+      git(w, 'checkout', '-q', 's2');
+      commit(w, 'two');
+      git(w, 'checkout', '-q', 'sequencing');
+      stops(w, 'cherry-pick', 's2~1', 's2');
+      // 첫 것을 손수 커밋하면 CHERRY_PICK_HEAD 는 없고 남은 차례만 있다
+      writeFileSync(join(w, 'a.txt'), 'done\n');
+      git(w, 'commit', '-qam', 'by hand');
+    }],
+  ];
+  for (const [name, want, make] of cases) {
+    const w = await s.mk(name);
+    make(w);
+    await s.kept(w, want);
+  }
+});
+
+test('T7: 작업 폴더와 함께 사라지는 ref 만 가리키는 커밋은 남긴다', async (t) => {
+  const s = await shop(t);
+  for (const ref of ['refs/worktree/keep', 'refs/bisect/bad', 'refs/rewritten/x']) {
+    const w = await s.mk(ref.split('/')[1]);
+    git(w, 'checkout', '-q', '--detach');
+    git(w, 'update-ref', ref, commit(w, 'only-here'));
+    await s.kept(w, /어느 브랜치에도 없는 커밋/);
+    git(w, 'branch', `saved-${ref.split('/')[1]}`);
+    await s.gone(w);
+  }
+});
+
+test('T8: 추적되는 build/·vendor/ 안에 낱개로 무시된 파일은 남긴다. 통째로 무시된 폴더는 넘긴다', async (t) => {
+  const s = await shop(t);
+  for (const dir of ['build', 'vendor', 'node_modules']) {
+    const w = await s.mk(dir);
+    commit(w, `${dir}/tracked.sh`);
+    s.put(join(w, dir, '.env'), 'ONLY=1');
+    await s.kept(w, new RegExp(`${dir}/\\.env`));
+  }
+  const w = await s.mk('inner');
+  commit(w, 'build/make.sh');
+  s.put(join(w, 'build', 'run.log'), 'x');
+  s.put(join(w, 'build', 'dist', 'a.js'), 'x');
+  await s.gone(w);
+});
+
+test('T9: 통째로 무시된 out·build·dist·vendor·coverage 안에 다시 만들 수 없는 파일이 있으면 남긴다', async (t) => {
+  const s = await shop(t);
+  writeFileSync(join(s.main, '.git/info/exclude'), 'out/\nbuild/\nvendor/\ncoverage/\ntarget/\n.venv/\n.next/\nPods/\n');
+  const cases = ['out/계약서.hwpx', 'build/a/b/release.JKS', 'vendor/.env.production', 'coverage/손님.csv', 'dist/shop.sqlite3', 'notes/build/견적.pdf', 'out/dist/key.p8'];
+  for (const [i, file] of cases.entries()) {
+    const w = await s.mk(`mixed${i}`);
+    s.put(join(w, file), '여기에만');
+    const top = file.split('/');
+    await s.kept(w, new RegExp(top.join('/').replaceAll('.', '\\.')));
+  }
+  const w = await s.mk('toolonly');
+  for (const file of ['node_modules/p/key.pem', 'target/a.db', '.venv/cacert.pem', '.next/cache/a.sql', 'Pods/d.pdf', 'out/node_modules/p/x.pem', 'out/app.js', 'build/main.o']) s.put(join(w, file), 'x');
+  for (const p of [s.main, w]) s.put(join(p, 'out', 'same.pdf'), 'same');
+  await s.gone(w);
+});
+
+test('T9: 섞인 이름의 폴더를 다 훑지 못하면 남긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('huge'), { tools } = await import('../src/trees.ts'), was = tools.seen;
+  t.after(() => { tools.seen = was; });
+  for (let i = 0; i < 6; i++) s.put(join(w, 'dist', `${i}.js`), 'x');
+  tools.seen = 3;
+  await s.kept(w, /다 견주지 못.*dist/);
+  tools.seen = was;
+  await s.gone(w);
+});
+
+const ALWAYS = ['next-env.d.ts', 'web/tsconfig.tsbuildinfo', '.DS_Store', '.flutter-plugins', '.flutter-plugins-dependencies', 'ios/Flutter/Generated.xcconfig', 'ios/Flutter/flutter_export_environment.sh', 'test-results/r.json', 'e2e/playwright-report/index.html', '.omc/state/x.json', '.omc/logs/a.jsonl', 'app/.omc/state/y.json', 'notes/.omc/logs/z'];
+test('T10: 늘 다시 만들어지는 파일만 있으면 지운다. .omc 의 나머지와 개인 설정은 남긴다', async (t) => {
+  const s = await shop(t);
+  writeFileSync(join(s.main, '.git/info/exclude'), 'next-env.d.ts\n*.tsbuildinfo\n.DS_Store\n.flutter-plugins\n.flutter-plugins-dependencies\nGenerated.xcconfig\nflutter_export_environment.sh\ntest-results/\nplaywright-report/\n.omc/\n.claude/settings.local.json\n.vercel/\n');
+  const w = await s.mk('always');
+  for (const file of ALWAYS) s.put(join(w, file), 'x');
+  await s.gone(w);
+  for (const [i, file] of ['.omc/plans/p.md', '.omc/handoffs/h.md', '.omc/notepad.md', '.claude/settings.local.json', '.vercel/project.json'].entries()) {
+    const k = await s.mk(`mine${i}`);
+    s.put(join(k, '.omc/state/x.json'), 'x');
+    s.put(join(k, file), 'x');
+    await s.kept(k, new RegExp(file.split('/')[0].replace('.', '\\.')));
+  }
+  // .omc 에 추적되는 것이 있어 git 이 state 를 따로 대는 때
+  const c = await s.mk('tracked-omc');
+  commit(c, '.omc/skills/s.md');
+  s.put(join(c, '.omc/state/x.json'), 'x');
+  s.put(join(c, '.omc/logs/a'), 'x');
+  await s.gone(c);
+});
+
+test('T11: 40MB 를 넘는 파일도 본디 폴더의 사본과 견준다', async (t) => {
+  const s = await shop(t), size = 41 * 1024 * 1024;
+  const big = (p: string, last: string) => { mkdirSync(join(p, '..'), { recursive: true }); const fd = openSync(p, 'w'); ftruncateSync(fd, size); writeSync(fd, last, size - 1); closeSync(fd); };
+  big(join(s.main, 'notes', 'big'), 'a');
+  const w = await s.mk('differs');
+  big(join(w, 'notes', 'big'), 'b');
+  assert.match(await s.kept(w, /notes/), /여기에만 있는 것/);
+  big(join(w, 'notes', 'big'), 'a');
+  await s.gone(w);
 });

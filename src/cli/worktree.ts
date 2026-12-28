@@ -126,7 +126,7 @@ export function worktreeCommands(k: Kit): Commands {
 
     'worktree rm': {
       use: `--worktree <고르개> [--delete-branch] [--json]
-  커밋하지 않은 변경, 여기에만 있는 무시된 파일(.env 등), 안에 든 다른 저장소, 열린 터미널이나 이 폴더에서 일하는 프로세스가 있으면 지우지 않습니다. 브랜치는 남깁니다. --delete-branch 는 이미 합쳐진 브랜치만 지웁니다. --force 는 받지 않습니다.`,
+  커밋하지 않은 변경, 끝나지 않은 git 일(rebase·merge 등), 여기에만 있는 무시된 파일(.env 등), 안에 든 다른 저장소, 열린 터미널이나 이 폴더에서 일하는 프로세스가 있으면 지우지 않습니다. 브랜치는 남깁니다. --delete-branch 는 이미 합쳐진 브랜치만 지웁니다. --force 는 받지 않습니다.`,
       flags: ['worktree', 'force', 'delete-branch', 'run-hooks'], pos: 'worktree',
       run: async (c) => {
         if (c.flags.force) throw new Fail('force_not_allowed', '--force 는 받지 않습니다. 커밋하지 않은 일이 사라지지 않게 은석님이 막아 두신 것입니다. 변경을 커밋하거나 치운 뒤 --force 없이 하십시오.');
