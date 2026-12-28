@@ -2,7 +2,7 @@
 ':' //; for n in "$ADE_NODE" /opt/homebrew/bin/node /usr/local/bin/node; do [ -x "$n" ] && exec "$n" "$0" "$@"; done
 ':' //; command -v node >/dev/null 2>&1 && exec node "$0" "$@"
 ':' //; echo 'orca: Node 를 찾지 못했습니다. ADE_NODE 에 node 경로를 적어 주십시오.' >&2; exit 127
-// 대역 orca. 새 앱이 맡는 명령은 서버(cli.sock)에 넘기고, 나머지는 정품 오르카에 그대로 넘긴다.
+// 대역 orca. 모든 명령을 서버(cli.sock)에 넘긴다. 정품 오르카가 깔려 있는 동안은, 서버가 정품의 일이라고 답한 것만 정품에 그대로 넘긴다.
 // launchd·cron 처럼 PATH 가 비어 있어도 돌아야 해서 위 세 줄이 node 를 직접 찾는다.
 const fs = process.getBuiltinModule('node:fs');
 const os = process.getBuiltinModule('node:os');
@@ -18,11 +18,14 @@ const [group, sub] = argv;
 const name = [group, sub].filter(Boolean).join(' ');
 /** 서버 없이 혼자 도는 명령들. src/<이름>/main.ts 가 맡는다 */
 const ALONE = Object.fromEntries([['computer', 'computer'], ...'tab extension snapshot goto click fill type select hover mouse keypress scroll back forward reload screenshot eval wait check uncheck focus clear drag upload dblclick scrollintoview get is inserttext find set clipboard dialog storage download highlight exec cookie console network capture viewport geolocation intercept pdf'.split(' ').map((g) => [g, 'browser'])]);
-const alone = Object.hasOwn(ALONE, group ?? '') ? path.join(path.dirname(fs.realpathSync(process.argv[1])), '..', 'src', ALONE[group], 'main.ts') : '';
 const has = (flag) => argv.some((a) => a === flag || a.startsWith(`${flag}=`));
+/** 서버가 꺼져 있어도 정품에 넘기지 않는 것. src/cli.ts 의 ALWAYS 와 같다 */
 const ours = (group === 'orchestration' && ['check', 'send', 'reply', 'inbox'].includes(sub))
   || (group === 'terminal' && ['list', 'read', 'send'].includes(sub))
   || (group === 'skills' && sub === 'get' && argv[2] === 'orchestration');
+const APP = env.ADE_APP || path.join(os.homedir(), 'Applications', 'ADE.app');
+const REPO = path.join(path.dirname(fs.realpathSync(process.argv[1])), '..');
+const alone = Object.hasOwn(ALONE, group ?? '') ? path.join(REPO, 'src', ALONE[group], 'main.ts') : '';
 
 // `| head` 로 받는 쪽이 먼저 닫아도 조용히 끝낸다
 process.stdout.on('error', () => {});
@@ -46,16 +49,16 @@ function pass() {
   const guess = env.ADE_SOCK && !has('--help') && (
     (group === 'orchestration' && sub && !sub.startsWith('-') && !['worker-list', 'worker-show', 'worker-read', 'task-list', 'gate-list'].includes(sub) && !has('--from') && !has('--terminal'))
     || (group === 'terminal' && ['close', 'show', 'wait', 'switch', 'focus', 'rename', 'split', 'clear'].includes(sub) && !has('--terminal')));
-  if (guess) return fail('not_supported', `'${name}' 은 새 앱 터미널에서는 아직 안 됩니다. 정품 오르카의 터미널을 대상으로 하려면 --from 이나 --terminal 을 적으십시오.`);
-  if (!fs.existsSync(REAL)) return fail('not_supported', `정품 오르카가 없어 '${name}' 은 할 수 없습니다. 새 앱이 맡는 명령은 orchestration check·send·reply·inbox, terminal list·read·send 입니다.`);
-  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('ORCA_')));
+  if (guess) return fail('not_supported', `적으신 번호는 정품 오르카의 것입니다. 새 앱 터미널에서 정품에 '${name}' 을 시키려면 --from 이나 --terminal 에 정품 터미널을 적으십시오.`);
+  // 새 앱이 넣어 둔 값이면 정품이 제 터미널로 잘못 안다. 정품의 터미널에서 불렀으면 정품이 넣어 둔 값이라 그대로 둔다
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !env.ADE_SOCK || !k.startsWith('ORCA_')));
   clean.PATH = [clean.PATH, '/usr/bin:/bin'].filter(Boolean).join(':');
   run(REAL, argv, clean);
 }
 
 /** 한 번 묻는다. code 가 null 이면 답이 끝나기 전에 끊긴 것이다 */
 const post = (body) => new Promise((done) => {
-  const r = { code: null, pass: false, printed: false, refused: false };
+  const r = { code: null, pass: false, printed: false, refused: false, request: '' };
   const req = http.request({ socketPath: SOCK, method: 'POST', path: '/cli', agent: false }, (res) => {
     let rest = '';
     res.setEncoding('utf8');
@@ -68,6 +71,7 @@ const post = (body) => new Promise((done) => {
         if (m.err !== undefined) process.stderr.write(m.err);
         if (m.code !== undefined) r.code = m.code;
         if (m.pass) r.pass = true;
+        if (m.request) r.request = m.request;
       }
     });
     res.on('error', () => {});
@@ -79,36 +83,52 @@ const post = (body) => new Promise((done) => {
 
 const down = () => fail('runtime_unavailable', `새 앱 서버가 꺼져 있습니다(${SOCK}). 앱을 켠 뒤 다시 실행하십시오.`);
 
+/** 앱을 켠다. 서버에 물을 것이 없어 여기서 한다 */
+function open() {
+  if (has('--help')) return void process.stdout.write('사용법: orca open [--json]\n  ADE 를 켜거나, 켜져 있으면 앞으로 가져옵니다.\n');
+  if (argv.slice(1).some((a) => a !== '--json')) return fail('invalid_argument', 'open 은 ADE 를 켜기만 합니다. 다른 인자는 받지 않습니다.');
+  if (!fs.existsSync(APP)) return fail('app_not_found', `ADE 앱이 없습니다(${APP}). ${path.resolve(REPO)} 에서 npm start 로 켜십시오.`);
+  const child = spawn('/usr/bin/open', [APP], { stdio: ['ignore', 'ignore', 'inherit'] });
+  child.on('error', (e) => fail('open_failed', e.message));
+  child.on('exit', (code) => {
+    if (code) return fail('open_failed', `앱을 켜지 못했습니다(끝난 코드 ${code}).`);
+    process.stdout.write(has('--json') ? `${JSON.stringify({ ok: true, result: { opened: true, path: APP } })}\n` : `켰습니다: ${APP}\n`);
+  });
+}
+/** 꺼져 있다는 것도 답이다 */
+function off() {
+  const result = { target: { kind: 'local' }, app: { running: false, pid: null, desktopWindowStatus: 'closed' }, runtime: { state: 'stopped', reachable: false, connectionState: 'disconnected', runtimeId: null }, graph: { state: 'unavailable' } };
+  process.stdout.write(has('--json') ? `${JSON.stringify({ id: crypto.randomUUID(), ok: true, result, _meta: { runtimeId: null } }, null, 2)}\n` : 'appRunning: false\npid: none\ndesktopWindowStatus: closed\nruntimeState: stopped\nruntimeReachable: false\nruntimeConnectionState: disconnected\nruntimeId: none\ngraphState: unavailable\n');
+}
+
 async function main() {
   if (alone && fs.existsSync(alone)) return run(process.execPath, [alone, ...argv], env);
-  const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null };
-  if (!ours) {
-    if (!argv.some((a) => /^(--[a-z-]+=)?term_[\w-]+$/.test(a))) return pass();
-    const r = await post(body);
-    if (r.pass || r.refused) return pass();
-    process.exitCode = r.code ?? 1;
-    return;
-  }
-  const i = argv.findIndex((a) => a === '--body-file' || a.startsWith('--body-file='));
+  if (group === 'open') return open();
+  const real = fs.existsSync(REAL);
+  const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null, real, request: crypto.randomUUID() };
+  // 글을 담은 파일은 부른 쪽의 폴더와 표준입력에서 읽어 함께 보낸다
+  const FILE = /^--(?:body|spec|note|prompt|question)-file(?:=|$)/;
+  const i = has('--help') ? -1 : argv.findIndex((a) => FILE.test(a));
   if (i >= 0) {
     const file = argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : argv[i + 1];
     if (file !== undefined) {
       try { body.stdin = fs.readFileSync(file === '-' ? 0 : path.resolve(file), 'utf8'); } catch (e) { return fail('invalid_argument', `본문 파일을 읽지 못했습니다: ${e.message}`); }
     }
   }
-  const waiting = name === 'orchestration check' && has('--wait');
+  // 서버가 다시 켜져도 이어서 기다릴 수 있는 것과, 그 기본 시간
+  const waiting = name === 'orchestration check' && has('--wait') ? 120000 : name === 'terminal wait' ? 300000 : name === 'orchestration ask' && has('--resume') ? 600000 : 0;
   const at = argv.findLastIndex((a) => a === '--timeout-ms' || a.startsWith('--timeout-ms='));
-  const asked = at < 0 ? 120000 : Number(argv[at].includes('=') ? argv[at].split('=')[1] : argv[at + 1]);
-  const deadline = Date.now() + asked;
+  const deadline = Date.now() + (at < 0 ? waiting : Number(argv[at].includes('=') ? argv[at].split('=')[1] : argv[at + 1]));
   let attached = false;
   for (;;) {
     const r = await post(body);
+    if (r.pass) return pass();
     if (r.code !== null) { process.exitCode = r.code; return; }
-    if (r.refused && !attached) return down();
+    if (r.refused && !attached) return name === 'status' || group === 'status' ? off() : ours || env.ADE_SOCK || !real ? down() : pass();
     if (!r.refused) attached = true;
     // 답의 일부를 이미 찍었으면 다시 묻지 않는다
     if (r.printed) return;
-    if (!waiting) return fail('runtime_unavailable', '새 앱 서버와 도중에 끊겼습니다. 처리됐는지 모르니 inbox 로 확인한 뒤 다시 하십시오.');
+    if (!waiting) return fail('runtime_unavailable', `새 앱 서버와 도중에 끊겼습니다. 처리됐는지 모르니 ${r.request ? `orca orchestration request-show --request ${r.request} 로` : 'inbox 로'} 확인한 뒤 다시 하십시오.`);
     // 서버가 다시 켜지는 중이면 남은 시간만큼 이어서 기다린다
     const left = deadline - Date.now();
     if (left <= 0) return down();

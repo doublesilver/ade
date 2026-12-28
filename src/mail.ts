@@ -26,8 +26,9 @@ const KEEP = 30 * 86400_000;
 /** 화면을 읽는 줄 수. 보낸 알림이 대화에 올라갔는지까지 본다 */
 const LINES = 200;
 
-/** 고른 종류의 편지만. 비어 있으면 모두 */
-const fits = (r: Letter, types: string[]) => !types.length || types.includes(r.type);
+/** 고른 종류의 편지만. 비어 있으면 모두. 종류로 못 가르는 것은 함수로 고른다 */
+export type Want = string[] | ((r: Letter) => boolean);
+const fits = (r: Letter, want: Want) => (typeof want === 'function' ? want(r) : !want.length || want.includes(r.type));
 const pointer = (id: string, n: number) => `\nYou have ${n} orchestration message${n === 1 ? '' : 's'}. Run \`orca orchestration check --terminal ${id}\`.\n`;
 
 const needle = (id: string) => `Run\`orcaorchestrationcheck--terminal${id}\`.`;
@@ -35,7 +36,7 @@ const needle = (id: string) => `Run\`orcaorchestrationcheck--terminal${id}\`.`;
 const ours = (box: string, id: string) => new RegExp(`^Youhave\\d+orchestrationmessages?\\.${needle(id).replaceAll('.', '\\.')}$`).test(box);
 const count = (s: string, part: string) => s.split(part).length - 1;
 
-type Waiter = { consume: boolean; types: string[]; done: (rows: Letter[]) => void };
+type Waiter = { consume: boolean; types: Want; done: (rows: Letter[]) => void };
 
 export class Mail {
   #desk: Desk;
@@ -70,6 +71,8 @@ export class Mail {
     void this.live().catch(() => {});
   }
 
+  /** 지휘 기록(crew.ts)도 같은 파일에 표를 더해 쓴다. 편지와 할 일이 함께 바뀌어야 해서다 */
+  get db(): DatabaseSync { return this.#db; }
   #all<T>(sql: string, ...args: SQLInputValue[]): T[] { return this.#db.prepare(sql).all(...args) as T[]; }
   #run(sql: string, ...args: SQLInputValue[]): void { this.#db.prepare(sql).run(...args); }
   #purge(): void { this.#run('delete from mail where read_at < ?', Date.now() - KEEP); }
@@ -121,9 +124,9 @@ export class Mail {
     return letter;
   }
   find(id: string): Letter | undefined { return this.#all<Letter>('select * from mail where id=?', id)[0]; }
-  unread(to: string, types: string[] = []): Letter[] { return this.#all<Letter>('select * from mail where to_h=? and read_at is null order by seq', to).filter((r) => fits(r, types)); }
+  unread(to: string, types: Want = []): Letter[] { return this.#all<Letter>('select * from mail where to_h=? and read_at is null order by seq', to).filter((r) => fits(r, types)); }
   /** 안 읽은 편지를 꺼내며 읽은 것으로 친다. 건네지 못했으면 giveBack 으로 되돌린다 */
-  take(to: string, types: string[] = []): Letter[] {
+  take(to: string, types: Want = []): Letter[] {
     const rows = this.unread(to, types);
     for (const r of rows) this.read(r.id);
     return rows;
@@ -136,7 +139,7 @@ export class Mail {
   }
 
   /** 편지가 오거나 시간이 다 될 때까지 기다린다. 부른 쪽이 끊으면 아무것도 꺼내지 않고 끝낸다 */
-  wait(to: string, consume: boolean, types: string[], ms: number, signal: AbortSignal): Promise<Letter[]> {
+  wait(to: string, consume: boolean, types: Want, ms: number, signal: AbortSignal): Promise<Letter[]> {
     return new Promise((ok) => {
       if (signal.aborted) return ok([]);
       const set = this.#waiters.get(to) ?? new Set<Waiter>();

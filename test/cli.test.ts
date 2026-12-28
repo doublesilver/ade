@@ -1,21 +1,16 @@
 // bin/orca 를 진짜 프로세스로 띄워 서버(가짜 터미널)와 주고받는다. 정품 오르카는 가짜 스크립트로 바꾼다.
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { serveCli } from '../src/cli.ts';
-import type { Desk, DeskTerm } from '../src/desk.ts';
+import type { Desk, DeskTerm, Room } from '../src/desk.ts';
 import { humanText } from '../src/transcript.ts';
 import { RELAYED, relay } from '../src/words.ts';
+import { A, B, BIN, caller, fake } from './room.ts';
 import { scratch } from './scratch.ts';
-
-const BIN = new URL('../bin/orca', import.meta.url).pathname;
-const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb-0000-0000-0000-000000000002';
-
-type Run = { child: ChildProcess; done: Promise<{ code: number | null; out: string; err: string }> };
 
 async function setup(t: TestContext, opts: { keepaliveMs?: number } = {}) {
   const dir = scratch('cli-');
@@ -37,29 +32,17 @@ async function setup(t: TestContext, opts: { keepaliveMs?: number } = {}) {
     },
   };
   const sock = join(dir, 'cli.sock');
-  let server = await serveCli(sock, desk, opts);
+  const { room } = fake(desk, terms);
+  let server = await serveCli(sock, room, opts);
   const real = join(dir, 'real-orca');
   writeFileSync(real, '#!/bin/sh\necho "args=$*"\n/usr/bin/env | /usr/bin/grep -c "^ORCA_"\n/bin/cat\necho oops >&2\nexit 7\n');
   chmodSync(real, 0o755);
-  const kids: ChildProcess[] = [];
-
-  /** PATH 를 비운 채 돌린다 */
-  function start(args: string[], o: { from?: string; env?: Record<string, string>; stdin?: string; cwd?: string } = {}): Run {
-    const child = spawn(BIN, args, { cwd: o.cwd ?? dir, env: { PATH: '', ADE_SOCK: sock, ADE_REAL_ORCA: real, ORCA_TERMINAL_HANDLE: o.from ?? A, ORCA_PANE_KEY: 'x:y', ...o.env } });
-    kids.push(child);
-    let out = '', err = '';
-    child.stdout!.setEncoding('utf8').on('data', (d) => { out += d; });
-    child.stderr!.setEncoding('utf8').on('data', (d) => { err += d; });
-    child.stdin!.end(o.stdin ?? '');
-    return { child, done: new Promise((ok) => child.on('close', (code) => ok({ code, out, err }))) };
-  }
-  const orca = (args: string[], o?: Parameters<typeof start>[1]) => start(args, o).done;
-  const json = async (args: string[], o?: Parameters<typeof start>[1]) => JSON.parse((await orca([...args, '--json'], o)).out);
-  t.after(() => { for (const k of kids) if (k.exitCode === null) k.kill('SIGKILL'); server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const { start, orca, json, kill } = caller({ cwd: dir, from: A, env: { ADE_SOCK: sock, ADE_REAL_ORCA: real } });
+  t.after(() => { kill(); server.close(); rmSync(dir, { recursive: true, force: true }); });
   return {
     dir, sock, terms, typed, state, start, orca, json, real,
     stop: () => server.close(),
-    restart: async () => { server = await serveCli(sock, desk, opts); },
+    restart: async () => { server = await serveCli(sock, room, opts); },
     mail: () => server.mail,
   };
 }
@@ -100,12 +83,13 @@ test('글 판의 영수증은 정품처럼 messageId= 로 시작하고 경고가
 
 test('없는 주소는 실패하고, 끝난 터미널에는 남기되 끝났다고 알린다', async (t) => {
   const s = await setup(t);
-  for (const to of ['term_nothing', 'run:run_1', '@all']) {
+  for (const to of ['term_nothing', '@all']) {
     const r = await s.orca([...send(to), '--json']);
     assert.equal(r.code, 1);
     assert.equal(JSON.parse(r.out).error.code, 'terminal_not_found');
     assert.match(r.err, /^error: terminal_not_found: .*새 앱에서 연 세션이 아닙니다/);
   }
+  assert.equal((await s.json(send('run:run_1'))).error.code, 'run_not_found');
   await s.json(['terminal', 'list']);
   s.terms.splice(1, 1);
   const r = await s.json(send(B));
@@ -227,34 +211,60 @@ test('ADE_SOCK 이 없으면 상태 폴더의 cli.sock 을 쓰고, 소켓은 060
   const s = await setup(t);
   assert.equal(statSync(s.sock).mode & 0o777, 0o600);
   assert.equal((await s.json(check(), { env: { ADE_SOCK: '', GYEOLJAE_STATE: s.dir } })).ok, true);
-  await assert.rejects(serveCli(join(tmpdir(), 'gj-outside.sock'), {} as Desk), /상태 폴더 안/);
-  await assert.rejects(serveCli(s.sock, {} as Desk), /이미/);
+  await assert.rejects(serveCli(join(tmpdir(), 'gj-outside.sock'), {} as Room), /상태 폴더 안/);
+  await assert.rejects(serveCli(s.sock, {} as Room), /이미/);
 });
 
-test('그 밖의 명령은 ORCA_ 를 지우고 정품에 그대로 넘긴다', async (t) => {
+test('정품의 번호를 가리킨 명령과 우리가 만들지 않은 명령은 ORCA_ 를 지우고 정품에 그대로 넘긴다', async (t) => {
   const s = await setup(t);
-  s.stop(); // 서버가 없어도 정품 명령은 돌아야 한다
-  const env = { ORCA_CLI_COMMAND: BIN, ORCA_TAB_ID: 'x' };
-  const r = await s.orca(['worktree', 'list', '--json'], { env, stdin: 'in-put\n' });
-  assert.deepEqual([r.code, r.out, r.err], [7, 'args=worktree list --json\n0\nin-put\n', 'oops\n']);
-  for (const args of [['orchestration', 'worker-list'], ['orchestration', 'worker-start', '--from', 'term_orca'], ['terminal', 'create']]) assert.equal((await s.orca(args)).code, 7, args.join(' '));
+  const r = await s.orca(['linear', 'list', '--json'], { env: { ORCA_CLI_COMMAND: BIN, ORCA_TAB_ID: 'x' }, stdin: 'in-put\n' });
+  assert.deepEqual([r.code, r.out, r.err], [7, 'args=linear list --json\n0\nin-put\n', 'oops\n']);
+  const theirs = [
+    ['terminal', 'show', '--terminal', 'term_orca'], ['terminal', 'wait', '--terminal=term_orca', '--for', 'exit'], ['terminal', 'close', '--terminal', 'term_orca'],
+    ['orchestration', 'worker-start', '--from', 'term_orca'], ['orchestration', 'worker-show', '--dispatch', 'ctx_orca'], ['orchestration', 'task-list', '--run', 'run_orca'],
+    ['automations', 'show', 'auto-orca'], ['automations', 'runs', '--id', 'auto-orca'],
+  ];
+  for (const args of theirs) assert.equal((await s.orca(args)).code, 7, args.join(' '));
+  // 정품의 터미널에서 부르면 정품이 넣어 둔 ORCA_ 가 그대로 가야 정품이 제 터미널을 안다
+  const from = await s.orca(['worktree', 'ps'], { from: 'term_orca', env: { ADE_SOCK: '', GYEOLJAE_STATE: s.dir } });
+  assert.deepEqual([from.code, from.out], [7, 'args=worktree ps\n2\n']);
 });
 
-test('새 앱 번호를 쓰거나 대상을 짐작하게 되는 지휘 명령, 정품이 없는 명령은 까닭을 적고 실패한다', async (t) => {
+test('처음부터 우리가 맡은 일곱은 정품의 번호를 적어도 넘기지 않는다. 편지가 두 앱으로 갈라지면 아무도 못 받는다', async (t) => {
   const s = await setup(t);
-  const refused = async (args: string[], why: RegExp, env?: Record<string, string>) => {
-    const r = await s.orca(args, { env });
-    assert.equal(r.code, 1, args.join(' '));
-    assert.equal(r.out, '', '정품을 부르지 않는다');
+  for (const args of [send('term_orca'), check(['--terminal', 'term_orca']), ['orchestration', 'reply', '--id', 'msg_orca', '--body', 'x'], ['terminal', 'read', '--terminal', 'term_orca'], ['terminal', 'send', '--terminal', 'term_orca', '--text', 'x']]) assert.equal((await s.orca(args)).code, 1, args.join(' '));
+});
+
+test('정품이 있어도 번호를 안 적은 명령은 우리가 한다. 정품에 넘기면 화면에 떠 있는 남의 터미널을 고른다', async (t) => {
+  const s = await setup(t);
+  for (const args of [['terminal', 'show'], ['terminal', 'wait', '--for', 'tui-idle', '--timeout-ms', '9000'], ['orchestration', 'worker-list'], ['automations', 'list'], ['status'], ['agent', 'installed']]) {
+    const r = await s.orca(args);
+    assert.deepEqual([r.code, r.out.includes('args=')], [0, false], args.join(' '));
+  }
+  // 우리 것과 정품 것이 섞이면 정품이 우리 터미널을 모른다
+  const r = await s.orca(['linear', 'list', '--terminal', B]);
+  assert.deepEqual([r.code, r.out], [1, '']);
+  assert.match(r.err, /새 앱 터미널이라/);
+});
+
+test('정품이 없으면 우리가 만들지 않은 명령은 대신할 길을 알려 주며 실패한다', async (t) => {
+  const s = await setup(t), env = { ADE_REAL_ORCA: join(s.dir, 'none') };
+  for (const [args, why] of [[['jira', 'list'], /Atlassian/], [['slack', 'send'], /Buzz/], [['emulator', 'tap'], /simctl/], [['account', 'list'], /ccr status/], [['nope', 'x'], /orca --help/], [['worktree', 'nope'], /list, ps, show/], [['terminal', 'show', '--terminal', 'term_orca'], /새 앱에서 연 세션이 아닙니다/]] as const) {
+    const r = await s.orca([...args], { env });
+    assert.deepEqual([r.code, r.out], [1, ''], args.join(' '));
     assert.match(r.err, why);
-  };
-  await refused(['terminal', 'wait', '--terminal', B], /새 앱 터미널이라/);
-  await refused(['orchestration', 'worker-start', `--from=${A}`], /새 앱 터미널이라/);
-  await refused(['orchestration', 'worker-start', '--spec', 'x'], /아직 안 됩니다/);
-  await refused(['orchestration', 'ask', '--question', 'x'], /아직 안 됩니다/);
-  await refused(['terminal', 'close'], /아직 안 됩니다/);
-  await refused(['worktree', 'list'], /정품 오르카가 없어/, { ADE_REAL_ORCA: join(s.dir, 'none') });
-  assert.equal((await s.orca(['terminal', 'wait', '--terminal', 'term_orca'])).code, 7);
+  }
+  for (const args of [['--help'], [], ['orchestration'], ['terminal', '--help']]) assert.match((await s.orca([...args], { env })).out, /명령/);
+});
+
+test('서버가 꺼져 있으면 새 앱 터미널에서는 꺼졌다고 하고, 밖에서는 정품에 넘긴다. status 는 꺼져 있다고 답한다', async (t) => {
+  const s = await setup(t), out = { ADE_SOCK: '', GYEOLJAE_STATE: s.dir }, none = { ADE_REAL_ORCA: join(s.dir, 'none') };
+  s.stop();
+  assert.match((await s.orca(['automations', 'create'])).err, /꺼져 있습니다/);
+  assert.equal((await s.orca(['worktree', 'list'], { env: out })).code, 7);
+  assert.match((await s.orca(['worktree', 'list'], { env: { ...out, ...none } })).err, /꺼져 있습니다/);
+  assert.deepEqual([(await s.json(['status'])).result.app.running, (await s.orca(['status'], { env: { ...out, ...none } })).code], [false, 0]);
+  assert.match((await s.orca(['open'], { env: { ...none, ADE_APP: join(s.dir, 'ADE.app') } })).err, /npm start/);
 });
 
 test('terminal list·read 는 오르카의 봉투와 필드 이름을 쓴다', async (t) => {
@@ -262,7 +272,7 @@ test('terminal list·read 는 오르카의 봉투와 필드 이름을 쓴다', a
   const list = await s.json(['terminal', 'list']);
   assert.ok(list.id && list._meta.runtimeId);
   assert.equal(list.result.totalCount, 2);
-  assert.deepEqual(Object.keys(list.result.terminals[0]), ['handle', 'title', 'worktreePath', 'branch', 'tabId', 'leafId', 'connected', 'writable', 'lastOutputAt', 'preview', 'agentIdentity', 'verdict']);
+  assert.deepEqual(Object.keys(list.result.terminals[0]), ['handle', 'ptyId', 'incarnationId', 'orphaned', 'worktreeId', 'worktreePath', 'branch', 'tabId', 'leafId', 'title', 'connected', 'writable', 'lastOutputAt', 'preview', 'executionHostId', 'agentIdentity', 'verdict']);
   s.state.box = null;
   const read = (await s.json(['terminal', 'read', '--terminal', B, '--limit', '2'])).result.terminal;
   assert.deepEqual([read.handle, read.tail, read.truncated], [B, ['two', 'three'], true]);

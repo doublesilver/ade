@@ -3,9 +3,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
-import { Autos, type Auto } from './auto.ts';
+import { Autos, spoken, type Auto } from './auto.ts';
 import { board, putKeys, type Board, type Card } from './cards.ts';
-import type { Desk, DeskTerm } from './desk.ts';
+import type { DeskTerm, Room } from './desk.ts';
 import type { Info } from './host.ts';
 import { branchOf } from './git.ts';
 import { command, spec, typeWhenReady } from './launch.ts';
@@ -46,7 +46,7 @@ export type View = {
   /** 폴더마다 지금 보고 있는 브랜치. 저장소가 아니면 없다 */
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
-  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { term: string })[];
+  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { /** 언제 도는지 한 마디 */ when: string; term: string })[];
 };
 /** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
 export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
@@ -133,8 +133,8 @@ export class Hub {
 
   readonly autos = new Autos({
     open: (a, line) => this.open({ folder: a.folder, claude: true, auto: { name: a.name, line } }),
-    // 목록을 못 읽었으면 앞 세션이 도는지 모른다. 모르면 또 띄우지 않는다
-    busy: (term) => { const r = this.view.rows.find((x) => x.term === term); return !!this.view.error || (r ? !['idle', 'shell', 'cut', 'ended', 'lost'].includes(r.state) : this.#infos.get(term)?.exit === null); },
+    // 목록을 못 읽었으면 앞 세션이 도는지 모른다. 모르면 또 띄우지 않는다. Codex 같은 것은 다 하고도 앞에 떠 있으므로 화면이 1분 멎으면 끝난 것으로 본다
+    busy: (term) => { const r = this.view.rows.find((x) => x.term === term); return !!this.view.error || (r ? !['idle', 'shell', 'cut', 'ended', 'lost'].includes(r.state) && !(r.state === 'program' && Date.now() - (this.#infos.get(term)?.out ?? 0) > 60_000) : this.#infos.get(term)?.exit === null); },
     tell: (title, body) => this.on({ ev: 'notify', id: `auto:${Date.now()}`, title, body, path: '/' }),
     changed: () => void this.refresh(),
   });
@@ -347,7 +347,7 @@ export class Hub {
       tabs: this.tabs.tabs, rows, error, notice: [...trouble.values()],
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
-      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran }) => ({ id, name, on, every, at, bad, why, term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
+      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran, rule }) => ({ id, name, on, every, at, bad, why, when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board), more = b !== this.#sent.board;
     if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view, more }); }
@@ -616,7 +616,7 @@ export class Hub {
   }
 
   /** 대역 명령과 우편이 빌려 쓰는 것 */
-  readonly desk: Desk = {
+  readonly desk: Room = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
       return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
@@ -630,5 +630,18 @@ export class Hub {
       if (l.odd) return `이 앱이 모르는 상태(${l.odd})입니다`;
       return Date.now() - (this.keyed.get(id) ?? 0) < 3000 ? '은석님이 글을 쓰고 계십니다' : '';
     },
+    open: async ({ folder, title = '', line = '', agent = false, near, dir }) => {
+      const term = await this.open({ folder, claude: agent, near, dir, ...(agent ? { auto: { name: title, line } } : {}) });
+      if (title) this.name(term, title);
+      if (line && !agent) void typeWhenReady(this.terms, term, line).catch(() => {});
+      await this.latest();
+      return term;
+    },
+    close: async (id) => { await this.close(id, true); await this.latest(); },
+    row: (id) => this.view.rows.find((r) => r.term === id),
+    sure: async () => { await this.latest(); return !this.view.error; },
+    name: (id, name) => this.name(id, name),
+    tell: (title, body, path) => this.on({ ev: 'notify', id: `desk:${randomUUID()}`, title, body, path }),
+    autos: this.autos,
   };
 }

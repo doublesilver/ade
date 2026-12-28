@@ -72,7 +72,7 @@
 
 옮겨 오기(`src/orca.ts`)와 그것을 부르는 곳, `src/auto.ts` 의 오르카 확인, `web/windows.ts` 의 옮겨 오기 창, `bin/orca` 의 `pass()` 를 지운다.
 `~/orca/workspaces`(진짜 저장소가 들어 있다)와 `~/.claude/themes/orca.json`(테마) 은 앱을 지워도 남겨 둔다.
-`bin/orca` 자체는 남긴다. 세션들이 쓰는 `orca orchestration …` 이 이것으로 돈다.
+`bin/orca` 자체는 남긴다. 세션들이 쓰는 `orca …` 명령이 이것으로 돈다(정품 없이 도는 것은 `test/crew-live.test.ts` 가 본다).
 
 이 저장소 밖에서 함께 고칠 것(2026-12-22 에 찾은 것이라, 지우기 전에 한 번 더 찾는다):
 

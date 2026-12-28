@@ -1,0 +1,64 @@
+// 정품이 없는 맥에서 /team 이 하는 일을 끝까지 돌려 본다: 진짜 상주 터미널에 가짜 Claude 워커 둘을 띄우고, 워커가 스스로 orca 를 불러 보고한다.
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { rig } from './rig.ts';
+import { caller, repo } from './room.ts';
+
+const r = await rig(), { hub, wait, row } = r, { serveCli } = await import('../src/cli.ts');
+const sock = join(r.home, 'state', 'cli.sock');
+hub.start();
+let server = await serveCli(sock, hub.desk, { watchMs: 500 });
+const folder = repo(join(r.home, 'projects', 'shop')), boss = await r.claude(folder);
+const { orca, json, kill } = caller({ cwd: folder, from: boss, env: { ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent' } });
+after(async () => { kill(); server.close(); await r.close(); });
+const O = 'orchestration', ok = async (args: string[]) => { const v = await json(args); assert.ok(v.ok, JSON.stringify(v.error)); return v.result; };
+
+test('워커 둘 → 일 → 보고 → 할 일이 끝남 → 닫기. 사이에 서버를 껐다 켠다', { timeout: 90_000 }, async () => {
+  assert.ok((await ok(['agent', 'installed', '--environment', 'local'])).agents.some((a: { id: string }) => a.id === 'claude'));
+  const spec = join(r.home, 'spec.md');
+  writeFileSync(spec, '여러 줄로 된 일\n천천히 하고 보고까지 하십시오. "따옴표"와 $HOME');
+  const { runId } = await ok([O, 'run-create', '--objective', '둘이 나눠 하기']);
+  const [a, b] = await Promise.all([ok([O, 'worker-start', '--environment', 'local', '--worktree', 'current', '--spec-file', spec, '--agent', 'claude', '--task-title', '하나']), ok([O, 'worker-start', '--environment', 'local', '--worktree', 'new-child', '--name', 'two', '--spec-file', spec, '--agent', 'claude', '--task-title', '둘'])]);
+  assert.deepEqual([a.state, b.state, a.runId, b.runId], ['ready', 'ready', runId, runId]);
+  assert.ok(hub.view.rows.some((x) => x.term === a.terminal && x.name === '하나'), '은석님 목록에 할 일 이름으로 보인다');
+  server.close();
+  server = await serveCli(sock, hub.desk, { watchMs: 500 });
+  const list = async () => (await ok([O, 'task-list', '--environment', 'local', '--run', runId])).tasks as { title: string; status: string }[];
+  await wait(async () => (await list()).every((x) => x.status === 'completed'), '두 할 일이 끝남', 30_000).catch(async (e) => { throw new Error(`${e.message}\n${await r.terms.text(a.terminal, 40)}`); });
+  const got = server.mail.history(boss, 9).filter((m) => m.type === 'worker_done').map((m) => m.body).sort();
+  assert.deepEqual(got, [`여기서 했습니다: ${folder}`, `여기서 했습니다: ${join(r.home, 'orca/workspaces/shop/two')}`].sort(), '저마다 제 폴더에서 돌았다');
+  await wait(() => server.mail.unread(boss).length === 0 || r.terms.text(boss, 30).then((s) => s.includes('orchestration message')), '지휘한 세션에 알림이 닿음', 15_000);
+  const read = await orca([O, 'worker-read', '--dispatch', a.dispatchId]);
+  assert.match(read.out, /했습니다/);
+  for (const d of [a, b]) {
+    await wait(() => row(d.terminal)?.state === 'idle', '워커가 쉼');
+    assert.equal((await ok([O, 'worker-release', '--dispatch', d.dispatchId])).state, 'released');
+    assert.equal(row(d.terminal), undefined);
+  }
+  const workers = (await ok([O, 'worker-list', '--environment', 'local', '--run', runId])).workers;
+  assert.deepEqual(workers.map((w: { state: string; terminalState: string }) => [w.state, w.terminalState]), [['succeeded', 'released'], ['succeeded', 'released']]);
+  assert.equal((await json(['worktree', 'rm', '--worktree', `path:${b.workspace}`])).ok, true);
+});
+
+test('은석님이 워커의 칸을 닫으시면 지휘한 세션이 안다', { timeout: 60_000 }, async () => {
+  const w = await ok([O, 'worker-start', '--worktree', 'current', '--spec', '오래 하는 일']);
+  assert.equal((await json(['terminal', 'close', '--terminal', w.terminal])).error.code, 'terminal_busy');
+  await wait(() => row(w.terminal)?.state === 'working', '일하는 중');
+  await hub.close(w.terminal, true);
+  await wait(() => server.mail.history(boss, 20).some((m) => m.type === 'escalation' && m.payload?.includes(w.dispatchId)), '알림 편지', 20_000);
+  assert.equal((await ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, 'failed');
+});
+
+test('터미널: 열고 치고 나누고 기다리고 닫는다(orca-cockpit 이 하는 일)', { timeout: 60_000 }, async () => {
+  const id = (await ok(['terminal', 'create', '--worktree', 'active', '--title', '🤖 Agent'])).terminal.handle;
+  await ok(['terminal', 'send', '--terminal', id, '--text', 'echo "결과 $((6*7))"', '--enter']);
+  await wait(async () => (await ok(['terminal', 'read', '--terminal', id])).terminal.tail.join('\n').includes('결과 42'), '셸이 실행함');
+  const right = (await ok(['terminal', 'split', '--terminal', id, '--direction', 'vertical'])).split;
+  await ok(['terminal', 'split', '--terminal', id, '--direction', 'horizontal']);
+  assert.equal(hub.tabs.tabOf(id)?.id, right.tabId);
+  assert.equal((await orca(['terminal', 'wait', '--terminal', id, '--for', 'tui-idle', '--timeout-ms', '9000'])).code, 0);
+  await ok(['terminal', 'close', '--terminal', id, '--tab']);
+  assert.equal(row(right.handle), undefined);
+});
