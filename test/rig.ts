@@ -24,6 +24,7 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?:
   const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { deps } = await import('../src/cards.ts');
   const { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts'), { app } = await import('../src/server.ts');
   sys.home = home;
+  sys.temp = [join(home, 'temp')];
   Object.assign(shell, { file: '/bin/sh', args: [], claude: `${process.execPath} ${import.meta.dirname}/fake-claude.mjs ${home}` });
   Object.assign(deps, { ask: o.ask ?? simple(), fates: o.fates ?? plainly });
   const terms = new Terms(), hub = new Hub(terms);

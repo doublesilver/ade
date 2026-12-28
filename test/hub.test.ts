@@ -156,15 +156,15 @@ test('새 물음만 한 번 알리고, 보고 계신 세션은 알리지 않는�
 test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여기서 이어진다', async () => {
   const { sys } = await import('../src/live.ts'), MOVED = randomUUID(); // 이어서 띄우는 번호라 진짜 꼴이어야 한다
   sys.leftFor = 200;
-  const orca = (sid: string, first: string) => {
+  const orca = (sid: string, first: string, folder = 'projects/다라') => {
     const p = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     after(() => p.kill());
     r.write(`.claude/projects/x/${sid}.jsonl`, first && `${JSON.stringify({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, timestamp: new Date().toISOString(), message: { content: first } })}\n`);
-    r.write(`.claude/sessions/${p.pid}.json`, { pid: p.pid, sessionId: sid, cwd: join(r.home, 'projects/다라'), name: `오르카 ${sid} (Fork)`, status: 'idle', statusUpdatedAt: 1, entrypoint: 'cli', procStart: String(p.pid) });
+    r.write(`.claude/sessions/${p.pid}.json`, { pid: p.pid, sessionId: sid, cwd: join(r.home, folder), name: `오르카 ${sid} (Fork)`, status: 'idle', statusUpdatedAt: 1, entrypoint: 'cli', procStart: String(p.pid) });
     return p;
   };
-  const gone = [orca(MOVED, '본인인증 화면을 새로 붙여줘'), orca('s-short', 'ㄱㄱ'), orca('s-old', '계정을 바꿔도 이어질 일을 해줘'), orca('s-none', '')];
-  await wait(() => [MOVED, 's-short', 's-old', 's-none'].every((s) => hub.board.cards.some((c) => c.sid === s)), '오르카 세션 넷');
+  const gone = [orca(MOVED, '본인인증 화면을 새로 붙여줘'), orca('s-short', 'ㄱㄱ'), orca('s-old', '계정을 바꿔도 이어질 일을 해줘'), orca('s-none', ''), orca('s-temp', '시험 삼아 띄운 일', 'temp/gj-1')];
+  await wait(() => [MOVED, 's-short', 's-old', 's-none', 's-temp'].every((s) => hub.board.cards.some((c) => c.sid === s)), '오르카 세션 다섯');
   // 계정을 바꾸면 같은 대화가 새 번호로 이어진다. 닫으신 것이 아니다
   orca('s-new', '계정을 바꿔도 이어질 일을 해줘');
   await wait(() => hub.board.cards.some((c) => c.sid === 's-new'), '바꾼 계정의 세션');
@@ -173,6 +173,7 @@ test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여�
   assert.deepEqual([c.name, c.folder], ['본인인증 화면을 새로 붙여줘', '~/projects/다라']);
   await hub.latest();
   assert.deepEqual(hub.view.closed.filter((x) => x.term.startsWith('other_')).map((x) => [x.term, x.name]).sort(), [[`other_${MOVED}`, c.name], ['other_s-short', '오르카 s-short']]);
+  assert.ok(hub.tabs.closed.some((x) => x.term === 'other_s-temp'), '임시 폴더에서 돈 것은 적어 두되 보이지 않는다');
   assert.equal(await hub.reopen(), null, '⌘⇧T 는 여기서 닫은 것만 되살린다');
   const t = (await hub.reopen(`other_${MOVED}`))!.term;
   await wait(() => row(t)?.state === 'idle', '이어 열림');

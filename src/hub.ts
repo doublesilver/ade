@@ -376,7 +376,7 @@ export class Hub {
     this.view = {
       tabs: this.tabs.tabs, rows, error, notice: [...trouble.values()],
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
-      closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
+      closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid) && !(c.term.startsWith('other_') && sys.temp.some((t) => c.folder.startsWith(`${t}/`)))).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
       bots: listBots().map(({ name, about, broken }) => ({ name, about, broken })),
       autos: this.autos.all.map(({ id, name, on, every, at, bad, why, check, prompt, ran, rule, made }) => ({ id, name, on, every, at: check ? at : this.autos.runs(id).find((r) => r.term)?.at ?? 0, bad, why, theirs: !made && this.autos.orca(), check: mask(check), prompt: mask(prompt), when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };

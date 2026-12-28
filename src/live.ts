@@ -1,8 +1,9 @@
 // 지금 살아 있는 Claude 세션. Claude Code 가 스스로 적는 등록부(~/.claude/sessions/<pid>.json)가 정본이다.
 // 띄울 때 준 번호는 믿지 않는다. /clear·/branch·계정 전환으로 대화 번호가 바뀌고, 등록부에는 1초 안에 새 번호가 적힌다.
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export type Status = 'idle' | 'busy' | 'waiting' | 'shell';
@@ -23,6 +24,8 @@ type Entry = { pid: number; sessionId: string; cwd: string; name?: string; statu
 /** 밖에 기대는 것. 시험에서 바꿔 끼운다 */
 export const sys = {
   home: homedir(),
+  /** 임시 폴더. 다른 앱에서 여기 띄웠다 닫은 세션은 시험 삼아 띄운 것이라 이어 여실 것이 없다 */
+  temp: [realpathSync(tmpdir()), '/private/tmp'],
   /** 다른 앱의 세션이 사라지고 이만큼 지나도 돌아오지 않으면 닫으신 것으로 본다(ms) */
   leftFor: 60_000,
   /** Claude 가 뜨기를 이만큼은 기다린다 */
