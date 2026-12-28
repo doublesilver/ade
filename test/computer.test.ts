@@ -1,7 +1,7 @@
 // `orca computer` 를 진짜 프로세스(bin/orca)로 돌린다. 도우미는 규약만 흉내 낸 가짜이고, 화면은 건드리지 않는다.
 // dist/ 에 진짜 도우미가 있으면(node scripts/app.mjs computer) 토큰 검사와 스스로 꺼짐도 때려 본다.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
@@ -267,6 +267,23 @@ test('진짜 도우미는 토큰이 틀리면 받지 않고, 조용하면 스스
   }
   // 연결이 다 끊겨도 바로 꺼지지 않고 다음 명령이 이어 쓴다
   assert.equal((await c.run(['capabilities', '--json'])).json._meta.runtimeId, caps.json._meta.runtimeId);
+  const apps = await c.run(['list-apps', '--json']);
+  assert.ok(apps.json.ok && apps.json.result.apps.length, apps.out);
   for (let i = 0; i < 100 && existsSync(dir); i++) await sleep(100);
   assert.ok(!existsSync(dir), '2초 동안 조용하면 꺼지고 제 폴더를 치운다');
+});
+
+// 손쉬운 사용·화면 기록을 허락받을 앱이다. 아무 프로그램이나 제 코드를 끼워 띄우면 그 허락을 빌리게 된다
+test('진짜 도우미에는 남의 라이브러리가 끼어들지 않는다', { skip: !existsSync(REAL) && 'dist 에 도우미가 없습니다' }, () => {
+  const dir = scratch('inj-'), lib = join(dir, 'in.dylib'), mark = join(dir, 'mark'), plain = join(dir, 'plain');
+  writeFileSync(join(dir, 'in.c'), '#include <stdio.h>\n#include <stdlib.h>\n__attribute__((constructor)) static void in(void){FILE*f=fopen(getenv("INJ_MARK"),"a"); fprintf(f,"%s\\n",getprogname()); fclose(f);}\n');
+  writeFileSync(join(dir, 'plain.c'), 'int main(void){return 0;}\n');
+  execFileSync('/usr/bin/cc', ['-dynamiclib', '-o', lib, join(dir, 'in.c')]);
+  execFileSync('/usr/bin/cc', ['-o', plain, join(dir, 'plain.c')]);
+  const env = { ...process.env, DYLD_INSERT_LIBRARIES: lib, INJ_MARK: mark };
+  spawnSync(plain, [], { env });
+  // 인자 없이 띄우면 창도 권한 확인도 없이 13 으로 끝난다
+  const r = spawnSync(join(REAL, 'Contents/MacOS/ade-computer-use'), [], { env });
+  assert.equal(r.status, 13);
+  assert.equal(readFileSync(mark, 'utf8'), 'plain\n', '막지 않는 프로그램에는 들어가고 도우미에는 들어가지 않는다');
 });

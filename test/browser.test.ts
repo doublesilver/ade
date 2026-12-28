@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { commandNames, parse, validate } from '../src/browser/args.ts';
@@ -219,8 +219,17 @@ test('나머지 조작 명령', async () => {
   writeFileSync(join(work, 'up.txt'), 'u');
   assert.match(await orca(who, 'upload', '--element', '#file', '--files', join(work, 'up.txt')), /^Uploaded 1 file/);
   assert.equal(await js(who, 'document.querySelector("#file").files[0].name'), 'up.txt');
+  // 받는 폴더는 은석님 것이다. 이미 있으면 권한을 건드리지 않는다
+  chmodSync(work, 0o755);
   await orca(who, 'download', '--selector', '#dl', '--path', join(work, 'got.txt'));
   assert.equal(readFileSync(join(work, 'got.txt'), 'utf8'), '내려받음\n');
+  assert.equal(statSync(work).mode & 0o777, 0o755);
+  assert.equal(statSync(join(work, 'got.txt')).mode & 0o777, 0o600);
+  await orca(who, 'download', '--selector', '#dl', '--path', join(work, 'new', 'got.txt'));
+  assert.equal(statSync(join(work, 'new')).mode & 0o777, 0o700, '새로 만든 폴더는 나만');
+  const shots = await run(who, ['screenshot', '--json'], { ORCA_BROWSER_SCREENSHOT_TMPDIR: work });
+  assert.equal(shots.code, 0, shots.out);
+  assert.equal(statSync(work).mode & 0o777, 0o755, '화면을 담을 곳으로 고른 폴더도');
   const popped = await orca(who, 'click', '--element', '#pop');
   assert.match(popped, /Opened tab [\w-]+:/);
   const tabs = (await json(who, 'tab', 'list')).tabs;
