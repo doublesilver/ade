@@ -73,6 +73,58 @@ const LEAK: [string, string, string][] = [
   ['인자가 길게 앞선 mysql', `mysql ${'--set-var=a=b '.repeat(60)}-pZebra7788 main`, 'Zebra7788'],
   ['멀리 떨어진 값', `password:${' '.repeat(120)}zebrafish`, 'zebrafish'],
   ['별표로 둘러싼 이름', `password${'*'.repeat(20)}: zebrafish`, 'zebrafish'],
+  ['줄을 이은 mysql', 'mysql -h db.example \\\n  -u shop \\\n  -pZebra7788 main', 'Zebra7788'],
+  ['줄을 이은 redis-cli', 'redis-cli -h cache.example \\\n  -a zebrafish ping', 'zebrafish'],
+  ['줄을 이은 docker login', 'docker login -u deploy \\\n  -p zebrafish registry.example', 'zebrafish'],
+  ['깃발과 값 사이에서 줄을 이음', 'redis-cli -h cache.example -a \\\n  zebrafish ping', 'zebrafish'],
+  ['mariadb -p', 'mariadb -u shop -pzebrafish main', 'zebrafish'],
+  ['curl -u 에 붙여 쓴 값', 'curl -ushop:zebrafish https://example.com', 'zebrafish'],
+  ['curl 깃발을 모아 쓴 값', 'curl -sSu shop:zebrafish https://example.com', 'zebrafish'],
+  ['curl -u 의 빈칸 든 값', 'curl -s -u "shop:correct horse" https://example.com', 'horse'],
+  ['-port 뒤의 -p', 'mysql -port=3306 -pZebra7788 main', 'Zebra7788'],
+  ['mysql -p 의 빈칸 든 값', "mysql -u shop -p'correct horse' main", 'horse'],
+  ['dbPass', "dbPass: 'zebrafish'", 'zebrafish'],
+  ['dbPwd', 'const dbPwd = "fake-zebrafish"', 'zebrafish'],
+  ['dbpassword', 'dbpassword=zebrafish', 'zebrafish'],
+  ['userpw', 'userpw=zebrafish', 'zebrafish'],
+  ['rootpw', 'rootpw: zebrafish', 'zebrafish'],
+  ['MYSQLPASS', 'MYSQLPASS=zebrafish', 'zebrafish'],
+  ['passphrase', 'passphrase: zebrafish', 'zebrafish'],
+  ['serviceKey', 'serviceKey=zebrafishabcdef', 'zebrafish'],
+  ['AccountKey', 'AccountName=shop;AccountKey=zebraAbC/dEf+gh==;EndpointSuffix=x', 'zebraAbC'],
+  ['대문자로 시작하는 이름', 'ClientSecret: zebrafish', 'zebrafish'],
+  ['IDENTIFIED BY', "CREATE USER 'shop'@'%' IDENTIFIED BY 'correct horse'", 'horse'],
+  ['IDENTIFIED WITH … BY', "ALTER USER shop IDENTIFIED WITH caching_sha2_password BY 'zebrafish'", 'zebrafish'],
+  ['Atlassian 꼴', j('ATATT', '3xFfGF0zebra-7788_abcdefghij=0123ABCD'), 'zebra-7788'],
+  ['Bitbucket 꼴', j('ATBB', 'zebra7788abcdefghijkl'), 'zebra7788'],
+  ['허깅페이스 꼴', j('hf', '_zebraAbCdEfGhIjKlMnOpQrStUvWx'), 'zebraAbCd'],
+  ['Vault 꼴', j('hvs', '.zebraAbCdEfGhIjKlMnOpQrSt'), 'zebraAbCd'],
+  ['SendGrid 꼴', j('SG', '.zebraAbCdEfGhIjKlMnOp.zebraAbCdEfGhIjKlMnOpQrStUvWxYz'), 'zebraAbCd'],
+  ['구글 접근 토큰 꼴', j('ya29', '.zebraAbCdEfGhIjKlMnOpQr'), 'zebraAbCd'],
+  ['KakaoAK', `Authorization: KakaoAK ${'0123456789abcdef'.repeat(2)}`, '89abcdef'],
+  ['텔레그램 봇 토큰', j('https://api.telegram.org/bot123456789', ':AAzebraAbCdEfGhIjKlMnOpQrStUvWxYz0 로 보냅니다'), 'zebraAbCd'],
+  ['디스코드 웹훅', j('https://discord', '.com/api/webhooks/123456789012345678/zebra-AbCdEf_1234'), 'zebra-AbC'],
+  ['슬랙 워크플로 웹훅', j('https://hooks.slack', '.com/workflows/T000/A000/1234/zebra7788'), 'zebra7788'],
+  ['슬랙 트리거 웹훅', j('https://hooks.slack', '.com/triggers/T000/1234/zebra7788'), 'zebra7788'],
+  ['빈칸이 든 비밀번호', 'password: "fake horse battery"', 'horse'],
+  ['빈칸이 든 비밀번호, 작은따옴표', "dbPassword = 'fake horse battery'", 'battery'],
+  ['빈칸이 든 비밀번호, 대문자 이름', 'PGPASSWORD="fake horse battery" psql', 'battery'],
+  ['다른 따옴표가 든 비밀번호', `password: "fake's zebrafish"`, 'zebrafish'],
+  ['따옴표를 풀어 쓴 JSON', String.raw`curl -d "{\"token\": \"correct horse\"}"`, 'horse'],
+  ['꼴 이름으로 시작하는 비밀번호', 'password: "null horse battery"', 'horse'],
+  ['꼴 이름으로 시작하는 붙여 쓴 이름의 값', 'clientSecret: nullzebra', 'zebra'],
+  ['꼴 뒤에 이어진 값', 'password:string;dbpass=zebrafish', 'zebrafish'],
+  ['꼴 적은 상수', 'const password: string = "zebrafish"', 'zebrafish'],
+  ['pass 뒤 숫자로 시작하는 값', 'pass 128zebra', '128zebra'],
+  ['pass 네 자리', 'pass 4821', '4821'],
+  ['여섯 자리 토큰', '토큰 482913', '482913'],
+  ['소문자 $ 로 시작하는 값', "mysql -u shop -p'$zebrafish' main", 'zebrafish'],
+  ['점이 든 비밀번호', 'password: correct.zebrafish', 'zebrafish'],
+  ['쉼표가 든 DB_PASS', 'DB_PASS=correct,zebrafish', 'zebrafish'],
+  ['세 자리 DB_PASS', 'DB_PASS 482', '482'],
+  ['다음 줄의 세 자리 pass', 'pass\n482', '482'],
+  ['값이 다음 줄로 접힌 sshpass', 'sshpass -p\nzebrafish ssh a@b.example', 'zebrafish'],
+  ['날짜 뒤의 계좌', '계좌 이체 2026-12-28 110-234-567890', '567890'],
 ];
 for (const [name, text, secret] of LEAK) test(`가린다: ${name}`, () => { const m = mask(text); assert.ok(!m.includes(secret), m); assert.ok(m.includes(MASKED), m); });
 for (const p of ['010-1234-5678', '010.1234.5678', '+82 10-1234-5678', '01012345678']) test(`전화번호 가운데를 가린다: ${p}`, () => assert.equal(mask(`점주 ${p}`), '점주 010-****-5678'));
@@ -87,13 +139,19 @@ const KEEP = [
   'sshpass -p "$SERVER_VALUE" ssh', 'sshpass -p 옵션은 쓰지 않습니다', 'docker login -p 대신 --password-stdin 을 씁니다', '쿠키 만료는 30일입니다', 'Authorization: 헤더를 붙였습니다', 'http://localhost:3000/a 와 a@b.example', '"http://localhost:3000","a@b.example"',
   'https://example.com/list?sort=key&page=2', '세션 sess_id 칸을 추가했습니다', 'live_sk_ 로 시작하는 키만 씁니다', '배포 키 화면을 정리했습니다', '비번을 바꾸실 수 있게 했습니다',
   '토큰 약 154만, haiku-5.5 로 돌렸습니다', '이머니 639,200원은 이미 송금하셨는지 알려 주십시오', '로그인 정보 화면은 PICK-1234 에서 고쳤습니다',
+  'pass 128', 'ℹ tests 1174\nℹ suites 0\nℹ pass 1174\nℹ fail 0', 'pass: 1174, fail: 0', 'pass 1174/1174', '토큰 45000', '토큰 45000 을 썼습니다', '토큰 154000 사용', 'token: string', '(token: string, id: number) => void', 'password: string;\nname2: string;', 'password: z.string()',
+  'password: z.string().min(8).max(64),\nemail: z.string()', 'token: process.env.TOKEN', 'dbPass: string', '계좌 이체 2026-12-28', '계좌 이체 2026-12-01 - 2026-12-28 내역', 'bypass: enabled', 'BYPASS=enabled', 'mysql -port=3306 main', 'password: "", name: "zebra fish"', 'the row is identified by its id',
+  'const loginPw = row.login_pw;', 'save({ userPw: body?.userPw, id })', 'password: req.body.password,', `grep -E '^DB_SECRET=' "$F" | cut -d= -f2- | tr -d "'"`, 'mariadb -h db.example -uroot -p"$PW" -e "select 1"', String.raw`"{\"token\": null, \"pin\": false, \"id\": 1}"`,
+  'mariadb -h db.example -p"$(cat "$F")" main',
+  '20261228:nightly-report-for-every-store-in-seoul', 'hf_hub_download_with_retry 를 부릅니다', j('token', ': "비밀번호를 다시 입력해 주세요"'),
 ];
 for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.equal(mask(k), k));
+test('두 번 가려도 같다', () => { for (const [, text] of LEAK) assert.equal(mask(mask(text)), mask(text)); });
 
 test('같은 꼴이 길게 이어지는 글에도 앱이 멎지 않는다', () => {
   // 되풀이에 한도가 없던 때는 이 가운데 하나가 몇십 초에서 몇 분까지 걸렸다
   const N = 200_000, long = (pre: string, unit: string, post = '') => pre + unit.repeat(N / unit.length) + post;
-  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', '비번='), long('', '비번=가나다라 '), long('', '비밀번호: '), long('비밀번호', ' ', '#12'), long('', '계정 '), long('계정', ' ', 'a@b'), long('', 'docker login '), long('', 'redis-cli '), long('', 'mysql '), long('', 'password' + ' '.repeat(300)), long('', 'mysql '), long('', 'redis-cli ')]) {
+  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', '비번='), long('', '비번=가나다라 '), long('', '비밀번호: '), long('비밀번호', ' ', '#12'), long('', '계정 '), long('계정', ' ', 'a@b'), long('', 'docker login '), long('', 'redis-cli '), long('', 'mysql '), long('', 'password' + ' '.repeat(300)), long('', 'mysql '), long('', 'redis-cli '), long('', 'mysql \\\n'), long('', 'curl -u'), long('curl ', ' -ua'), long('', 'password:"'), long('password: "', 'a '), long('', 'identified with '), long('', '1234567:'), long('', '계좌 2026-12-28 '), long('', 'dbPass'), long('', 'pass 1 ')]) {
     const at = performance.now();
     mask(s);
     assert.ok(performance.now() - at < 3000, `${JSON.stringify(s.slice(0, 20))}: ${Math.round(performance.now() - at)}ms`);
