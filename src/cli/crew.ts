@@ -5,7 +5,7 @@ import { AGENTS, type Agent } from '../agents.ts';
 import { TASK, type Dispatch, type Run, type Task } from '../crew.ts';
 import { clean } from '../mail.ts';
 import { transcriptOf } from '../sources.ts';
-import { last } from '../talk.ts';
+import { last } from '../past.ts';
 import { create, repoOf, treeAt } from '../trees.ts';
 import { bad, caller, count, Fail, lean, lines, need, one, plain, str, text, type Call, type Commands, type Kit } from './args.ts';
 import { folderOf } from './terminal.ts';

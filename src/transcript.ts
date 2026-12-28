@@ -44,7 +44,7 @@ export const empty = (): Digest => ({ human: null, humans: [], reports: [], now:
 const KEEP = 200, KEEP_BEFORE = 40, KEEP_HUMANS = 12;
 
 type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
-type Line = {
+export type Line = {
   type?: string; subtype?: string; uuid?: string; content?: string; forkedFrom?: { sessionId?: string; messageUuid?: string }; compactMetadata?: { preservedMessages?: { allUuids?: string[] } };
   timestamp?: string; isSidechain?: boolean; isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
   promptSource?: string; origin?: { kind?: string } | string; effort?: string;

@@ -2,6 +2,7 @@
 import type { Row } from '../src/hub.ts';
 import type { Layout, Tab } from '../src/tabs.ts';
 import { el } from './dom.ts';
+import { termsIn } from './model.ts';
 import { openTerm, type TermHooks, type TermView } from './term.ts';
 import type { Wire } from './wire.ts';
 
@@ -11,7 +12,6 @@ export type PaneHooks = {
   revive(term: string): void;
   close(term: string): void;
 };
-export const termsIn = (l: Layout): string[] => ('term' in l ? [l.term] : l.kids.flatMap(termsIn));
 type Pane = { box: HTMLElement; name: HTMLElement; dead: HTMLElement; view: TermView };
 
 export class Panes {

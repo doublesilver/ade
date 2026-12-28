@@ -12,9 +12,9 @@ export const answer = `${TEXT}?.value`;
 const MOD = { alt: 1, ctrl: 2, meta: 4, shift: 8 }, NAMED: Record<string, string> = { BracketLeft: '[', BracketRight: ']', Equal: '=', Minus: '-' };
 const js = JSON.stringify;
 
-export async function page(o: Parameters<typeof rig>[0] = {}) {
+export async function page({ args, ...o }: Parameters<typeof rig>[0] & { /** 크롬에 더 줄 인자 */ args?: string[] } = {}) {
   execFileSync(process.execPath, [new URL('../scripts/build.mjs', import.meta.url).pathname]);
-  const r = await rig(o), { hub, wait, row, card } = r, web = await r.serve(), c = await chrome();
+  const r = await rig(o), { hub, wait, row, card } = r, web = await r.serve(), c = await chrome(args);
   hub.start();
   const size = (width: number, height: number) => c.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await size(1440, 900);

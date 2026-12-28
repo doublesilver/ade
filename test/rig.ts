@@ -35,7 +35,9 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?:
   let port = 0, web: ReturnType<typeof app> | null = null;
   const serve = async () => {
     const { createServer } = await import('node:http');
-    port = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }); });
+    const free = (p: number) => new Promise<boolean>((ok) => { const s = createServer().once('error', () => ok(false)).listen(p, '127.0.0.1', () => s.close(() => ok(true))); });
+    // 폰 문이 바로 다음 번호를 쓴다. 맥이 나눠 주는 번호(49152~)에서 고르면 다음 번호를 크롬의 연결이 먼저 가져간다
+    do port = 20_000 + Math.floor(Math.random() * 20_000); while (!await free(port) || !await free(port + 1));
     web = app(port, hub, token);
     await new Promise<void>((ok) => web!.server.listen(port, '127.0.0.1', ok));
     return web;

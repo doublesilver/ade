@@ -2,14 +2,16 @@
 import type { Card } from '../src/cards.ts';
 import type { Row } from '../src/hub.ts';
 import { botHead, pressBot, sleeping } from './bots.ts';
-import { CardView, keyOf, kindTag, mine } from './card.ts';
-import { $, ago, before, due, el, fill, post, today } from './dom.ts';
+import { CardView, entry, keyOf, mine, REST, SHOWN } from './card.ts';
+import { $, ago, el, fill, post } from './dom.ts';
 import { drafts } from './draft.ts';
 import { drag, moved } from './drag.ts';
 import { finder } from './find.ts';
 import { enter, request } from './key.ts';
-import { ask, board, BOTS, broken, cardOf, groups, MARK, nav, note, rowOf, S, shell, store, tabIds } from './model.ts';
+import { ask, board, BOTS, broken, cardOf, groups, lost, MARK, nav, note, nothing, rowOf, S, shell, store, tabIds } from './model.ts';
+import { heard, phones } from './pair.ts';
 import { Panes } from './panes.ts';
+import { sess } from './row.ts';
 import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, sweep, theirs } from './windows.ts';
 import { Wire } from './wire.ts';
 import './app.css';
@@ -127,27 +129,19 @@ function grabFolder(e: PointerEvent, name: string): void {
     side();
   });
 }
-/** 하던 대화가 있는데 끊긴 칸들. 다른 곳에 열려 있는 대화는 되살릴 것이 없다 */
-const lost = () => S.view.rows.filter((r) => (r.state === 'lost' || r.state === 'cut') && !r.twin);
 const raise = () => (reviving ? '되살리는 중입니다' : el('button', { type: 'button', onclick: () => { void reviveAll(lost()).then(draw); draw(); } }, '모두 되살리기'));
-/** 왼쪽 목록의 한 줄. side() 가 그리기 전에 보는 칸(now)을 정해 둔다 */
-function sess(r: Row): HTMLElement {
-  const now = tab ? panes.focus : '';
-  const c = cardOf(r.term), hot = r.asks || (c && mine(c)), [cls, word] = hot && r.state !== 'window' && r.state !== 'cut' ? ['wants', r.asks ? '답을 기다림' : '봐 주셔야 함'] : MARK[r.state], mates = S.view.rows.filter((x) => x.tab === r.tab).length > 1;
-  const line = r.line || (c?.by === 'failed' ? '요약하지 못했습니다' : c?.by === 'pending' ? '보고를 읽는 중' : word);
-  return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-key': r.term, 'data-term': r.term, 'data-tab': r.tab, title: `${r.name}\n${line}`, 'aria-current': String(r.term === now), onclick: () => (r.bot ? pressBot(r) : goTerm(r.term)), ondblclick: () => rename(r.term), onpointerdown: r.bot ? undefined : (e: PointerEvent) => grab(e, r.tab) },
-    el('i', { title: word, 'aria-label': word }), el('b', {}, r.name), r.asks ? el('em', {}, String(r.asks)) : null,
-    el('small', {}, line), r.state === 'shell' ? null : el('time', {}, ago(r.since)));
-}
+const line = (r: Row): HTMLElement => sess(r, {
+  'data-term': r.term, 'data-tab': r.tab, 'aria-current': String(!!tab && r.term === panes.focus), onclick: () => (r.bot ? pressBot(r) : goTerm(r.term)), ondblclick: () => rename(r.term), onpointerdown: r.bot ? undefined : (e: PointerEvent) => grab(e, r.tab),
+}, S.view.rows.filter((x) => x.tab === r.tab).length > 1);
 /** 왼쪽 목록이 마지막으로 짚은 칸 */
 let pointed = '';
 function side(): void {
   const now = tab ? panes.focus : '', byFolder = groups(), bots = byFolder.get(BOTS) ?? [], all = [...byFolder].filter(([f]) => f !== BOTS), short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
   // 봇마다 줄은 하나다. 띄운 적이 없으면 꺼진 줄, 나눠 둔 칸이 있으면 첫 칸
-  const top = el('section', { class: 'bots' }, botHead(), ...S.view.bots.map((b) => { const r = bots.find((x) => x.bot === b.name); return r ? sess(r) : sleeping(b); }));
+  const top = el('section', { class: 'bots' }, botHead(), ...S.view.bots.map((b) => { const r = bots.find((x) => x.bot === b.name); return r ? line(r) : sleeping(b); }));
   fill($('sessions'), top, ...all.map(([name, rows]) => { const branch = S.view.branches[name]; return el('section', { 'data-folder': name },
     el('h2', { onpointerdown: (e: PointerEvent) => grabFolder(e, name) }, el('span', { title: name }, twin(name) ? name.split('/').slice(-2).join('/') : short(name)), branch && !/^(main|master)$/.test(branch) ? el('small', { title: `브랜치 ${branch}` }, branch) : null, el('button', { type: 'button', class: 'plus', 'data-key': `+${name}`, title: `${name} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', name) }, '+')),
-    ...rows.map(sess)); }));
+    ...rows.map(line)); }));
   // 단축키로 옮기시면 고른 줄이 목록 밖에 있을 수 있다. 보시는 칸이 바뀐 때만 따라간다
   if (now !== pointed) $('sessions').querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   pointed = now;
@@ -193,19 +187,10 @@ function openDrawer(on: boolean): void {
 }
 
 // ── 결재함
-const SHOWN = ['답할 것', '손이 필요한 것', '묵은 물음'], REST = ['읽는 중', '도는 중', '끝남'];
-function item(c: Card): HTMLElement {
-  const first = c.items.find((i) => i.kind !== '손') ?? c.items[0], hot = c.items.map((i) => i.deadline).filter(Boolean).sort()[0], r = rowOf(c.terminal);
-  // 물음이 없는 줄은 이름을 앞에 두고, 아래 줄에 지금 어떤지를 적는다
-  const name = r?.name ?? (c.by === 'window' ? c.name : c.title), now = c.by === 'failed' ? '요약하지 못했습니다. 원문을 봐 주세요' : r?.line || c.now || c.running || c.done, line = first ? first.ask : mine(c) && now ? now : name;
-  return el('button', { type: 'button', class: `entry${mine(c) ? '' : ' calm'}`, 'data-id': c.id, 'data-key': keyOf(c), 'aria-current': String(keyOf(c) === picked), onclick: () => pick(keyOf(c)) },
-    el('strong', {}, first ? kindTag(first.kind) : null, line),
-    el('small', {}, hot ? el('span', { class: hot <= today() ? 'warn' : '' }, `${due(hot)} · `) : null,
-      [before(c.at), c.items.length > 1 && `모두 ${c.items.length}건`, c.plans.length && '스스로 할 일을 예고함', c.halted && '직접 멈추심', c.stuck && '멈춰 있음', c.sent && '답 보냄', drafts.get(keyOf(c))?.text && '쓰던 글 있음', line === name ? now : name, !c.terminal && '오르카'].filter(Boolean).join(' · ')));
-}
+const item = (c: Card) => entry(c, keyOf(c) === picked, () => pick(keyOf(c)));
 const choose = (key: string) => { picked = key; store.set('picked', key); };
 function drawInbox(o: { next?: boolean } = {}): void {
-  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), unread = of(['읽는 중']).length, blind = lost().filter((r) => r.sid).length, rising = S.view.rows.filter((r) => r.state === 'starting' && r.sid).length, shut = !box.querySelector('details')?.open;
+  const box = $('asks'), all = board(), of = (ls: string[]) => all.filter((c) => ls.includes(c.lane)), rest = of(REST), blind = lost().some((r) => r.sid), shut = !box.querySelector('details')?.open;
   let auto = o.next;
   // 쓰시던 글이 있으면 그 세션이 목록에서 빠져도 다른 카드로 바꾸지 않는다
   if (!all.some((c) => keyOf(c) === picked) && !(card.begun && card.card && keyOf(card.card) === picked)) { const c = all.find(mine); if (c || S.ready) choose(c ? keyOf(c) : ''); auto = true; }
@@ -213,7 +198,7 @@ function drawInbox(o: { next?: boolean } = {}): void {
   if (i >= 0) queue = [...asks.slice(i + 1), ...asks.slice(0, i)];
   fill(box,
     ...SHOWN.flatMap((l) => { const cs = of([l]); return cs.length ? [el('h2', {}, `${l} ${cs.length}`), ...cs.map(item)] : []; }),
-    ...(of(SHOWN).length ? [] : [el('p', { class: 'empty' }, !S.ready ? '세션을 읽는 중입니다.' : blind ? `끊긴 세션 ${blind}개에 물음이 있었는지 모릅니다. 되살리시면 보입니다. ` : rising ? `세션 ${rising}개를 띄우는 중입니다. 물음이 있었으면 곧 보입니다.` : unread ? `세션 ${unread}개의 보고를 읽는 중입니다. 답하실 것이 있으면 여기에 올라옵니다.` : '답하실 것이 없습니다.', S.ready && blind ? raise() : null)]),
+    ...(of(SHOWN).length ? [] : [el('p', { class: 'empty' }, nothing(), S.ready && blind ? raise() : null)]),
     ...(rest.length ? [el('details', { open: !shut }, el('summary', { 'data-key': 'rest' }, REST.map((l) => [l, of([l]).length] as const).filter(([, n]) => n).map(([l, n]) => `${l} ${n}`).join(' · ')), ...rest.map(item))] : []));
   card.show(all.find((c) => keyOf(c) === picked) ?? null, { lost: S.ready && !S.error, next: auto });
 }
@@ -307,6 +292,7 @@ $('new-claude').onclick = () => void palette('claude');
 $('new').onclick = () => void palette('shell');
 $('closed').onclick = () => void palette('closed');
 $('sweep').onclick = sweep;
+$('phones').onclick = phones;
 
 // 받는 칸 밖에 놓으신 파일은 브라우저가 이 화면 대신 열어 버린다
 for (const ev of ['dragover', 'drop'] as const) addEventListener(ev, (e) => { if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'none'; });
@@ -353,6 +339,7 @@ let build = '', stale = false;
 function renew(): void { if (stale && !pressed && !card.typing && !document.querySelector('dialog[open]')) location.reload(); }
 card.el.addEventListener('focusout', () => setTimeout(renew));
 wire.on = (e) => {
+  if (e.ev === 'phone') return heard(e.phone);
   if (e.ev === 'hello') { stale = !!build && build !== e.build; build ||= e.build; return renew(); }
   if (e.ev === 'board') {
     for (const c of e.cards) S.cards.set(c.id, c);

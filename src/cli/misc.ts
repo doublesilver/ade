@@ -7,7 +7,7 @@ import { AGENTS, installed, line, type Agent } from '../agents.ts';
 import type { DeskTerm } from '../desk.ts';
 import { sys } from '../live.ts';
 import { clean } from '../mail.ts';
-import { search } from '../talk.ts';
+import { search } from '../past.ts';
 import { stateDir } from '../state.ts';
 import { repos, trees } from '../trees.ts';
 import { relay } from '../words.ts';
