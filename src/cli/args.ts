@@ -1,7 +1,7 @@
 // 대역 명령들이 함께 쓰는 것: 인자 읽기, 오류, 정품과 같은 봉투.
 import { randomUUID } from 'node:crypto';
 import type { Crew } from '../crew.ts';
-import type { Room } from '../desk.ts';
+import type { DeskTerm, Room } from '../desk.ts';
 import { clean, type Mail } from '../mail.ts';
 
 export type Flags = Record<string, string | true>;
@@ -30,6 +30,14 @@ export class Fail extends Error {
 }
 export const bad = (m: string) => new Fail('invalid_argument', m);
 export const notOurs = (id: string, hint = '') => new Fail('terminal_not_found', `${id}: 새 앱에서 연 세션이 아닙니다.${hint}`);
+/** 살아 있는 터미널. 목록을 못 읽어 안 보이는 것을 닫혔다고 하면, 부른 세션은 같은 것을 또 연다 */
+export async function found({ room, mail }: Kit, id: string, gone: () => Fail): Promise<DeskTerm> {
+  const now = (await mail.live()).get(id);
+  if (now) return now;
+  const sure = await room.sure(), again = (await mail.live()).get(id);
+  if (again) return again;
+  throw sure ? gone() : new Fail('terminal_unknown', `${id}: 세션 목록을 읽지 못해 열려 있는지 모릅니다. 새로 열지 말고, 잠시 뒤 이 번호로 다시 보십시오.`);
+}
 
 /** 정품 오르카의 터미널에서 온 것도 받으므로 꼴만 본다. 길거나 줄바꿈이 든 주소는 표식과 편지 머리줄을 흐트러뜨린다 */
 export const HANDLE = /^term_[A-Za-z0-9_-]{1,64}$/;

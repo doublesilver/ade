@@ -11,7 +11,7 @@ import { search } from '../past.ts';
 import { stateDir } from '../state.ts';
 import { repos, trees } from '../trees.ts';
 import { relay } from '../words.ts';
-import { bad, count, Fail, folders, HANDLE, need, notOurs, one, runtime, str, text, wrap, type Commands, type Kit } from './args.ts';
+import { bad, count, Fail, folders, found, HANDLE, need, notOurs, one, runtime, str, text, wrap, type Commands, type Kit } from './args.ts';
 import { talk, talkText } from './crew.ts';
 import { sender, waiting } from './mail.ts';
 import { folderOf } from './terminal.ts';
@@ -107,8 +107,7 @@ export function miscCommands(k: Kit): Commands {
         crew.opened(id, c.from);
         if (f.focus) room.tell('세션을 띄웠습니다', folder, `/s/${id}`);
         for (let i = 0; i < 80 && !c.signal.aborted && ['starting', 'shell', undefined].includes(room.row(id)?.state); i++) await sleep(250);
-        const t = (await mail.live()).get(id);
-        if (!t) throw new Fail('launch_failed', '띄웠지만 바로 닫혔습니다.');
+        const t = await found(k, id, () => new Fail('launch_failed', '띄웠지만 바로 닫혔습니다.'));
         return wrap(f, { outcome: { kind: 'terminal' }, agent: a, terminal: { handle: id, title: t.title, tabId: t.tab }, orcaSessionId: t.sid && `orca_session_id:${t.sid}`, worktreePath: folder }, `Launched ${a} in ${id}${t.sid ? ` (orca_session_id:${t.sid})` : ''}`);
       },
     },

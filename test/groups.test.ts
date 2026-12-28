@@ -26,6 +26,21 @@ test('terminal: 열고 나누고 이름을 붙이고 닫는다', async (t) => {
   assert.deepEqual(new Set(s.seen.closed), new Set([id, kid.handle]));
 });
 
+test('terminal: 세션 목록을 못 읽는 동안 연 터미널은 닫혔다고 하지 않는다', async (t) => {
+  // 닫힌 줄 알면 부른 세션은 같은 것을 또 연다
+  const s = await stage(t), open = s.room.open; const hid: (typeof s.terms)[number][] = [];
+  s.room.open = async (o) => { const id = await open(o); hid.push(s.terms.pop()!); return id; };
+  s.seen.sure = false;
+  const made = await s.json(['terminal', 'create', '--worktree', `path:${s.dir}`]);
+  assert.deepEqual([made.error.code, made.error.message.startsWith(`${hid[0].id}: `)], ['terminal_unknown', true], '번호를 알려 줘야 다시 볼 수 있다');
+  assert.equal(await s.code(['terminal', 'read', '--terminal', hid[0].id]), 'terminal_unknown');
+  // 다시 읽어 보니 있다
+  s.room.sure = async () => { s.terms.push(...hid.splice(0)); return true; };
+  assert.equal((await s.ok(['terminal', 'read', '--terminal', hid[0].id])).terminal.handle, s.terms.at(-1)!.id);
+  s.room.sure = async () => true;
+  assert.equal(await s.code(['terminal', 'create', '--worktree', `path:${s.dir}`]), 'terminal_not_found', '읽었는데 없으면 닫힌 것이다');
+});
+
 test('terminal: 남의 것이나 일하는 것, 은석님이 손대신 것은 닫지 않는다', async (t) => {
   const s = await stage(t), close = (id: string, o = {}) => s.code(['terminal', 'close', '--terminal', id], o);
   assert.equal(await close(B), 'not_your_terminal');

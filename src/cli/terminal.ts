@@ -8,7 +8,7 @@ import { clean } from '../mail.ts';
 import { inTurn, squeeze } from '../prompt.ts';
 import { pick, treeAt, type Tree } from '../trees.ts';
 import { relay } from '../words.ts';
-import { bad, count, Fail, folders, need, notOurs, one, str, wrap, type Call, type Commands, type Done, type Kit } from './args.ts';
+import { bad, count, Fail, folders, found, need, notOurs, one, str, wrap, type Call, type Commands, type Done, type Kit } from './args.ts';
 import { sender, waiting } from './mail.ts';
 
 /** 작업 폴더 고르개를 폴더로. path: 는 git 이 아닌 폴더도 받는다 */
@@ -28,9 +28,7 @@ export function terminalCommands(k: Kit): Commands {
   const target = async (c: Call): Promise<DeskTerm> => {
     const id = str(c.flags, 'terminal') || c.from;
     if (!id) throw bad('--terminal 이 필요합니다.');
-    const t = (await mail.live()).get(id);
-    if (!t) throw mail.knows(id) || crew.openedBy(id) !== undefined ? new Fail('terminal_not_found', `${id}: 이미 끝난 터미널입니다.`) : notOurs(id);
-    return t;
+    return found(k, id, () => (mail.knows(id) || crew.openedBy(id) !== undefined ? new Fail('terminal_not_found', `${id}: 이미 끝난 터미널입니다.`) : notOurs(id)));
   };
   /** 남의 터미널은 은석님 것이거나 다른 세션의 것이다. 여닫거나 이름을 바꾸는 것은 자기 자신과 자기가 연 것만 한다 */
   const own = (c: Call, id: string, what: string) => {
@@ -74,8 +72,7 @@ export function terminalCommands(k: Kit): Commands {
     const cmd = line(str(c.flags, 'command') ?? ''), id = await room.open({ ...o, line: cmd });
     if (launching(cmd)) summoned.add(id);
     crew.opened(id, c.from);
-    const t = (await mail.live()).get(id);
-    if (!t) throw new Fail('terminal_not_found', '열었지만 바로 닫혔습니다.');
+    const t = await found(k, id, () => new Fail('terminal_not_found', '열었지만 바로 닫혔습니다.'));
     if (c.flags.focus) room.tell(`터미널을 열었습니다: ${t.title}`, t.folder, `/s/${id}`);
     return t;
   };
