@@ -211,6 +211,25 @@ test('덮인 터미널과 옆 세션에는 어떻게 해도 글이 들어가지 
   await off();
 });
 
+test('보고가 저절로 접히거나 세션이 닫혀도, 터미널이나 창에 쓰시던 초점은 그대로다', async () => {
+  const x = await p.rested();
+  await go(`/s/${x}`);
+  await key('KeyJ', 'meta');
+  await c.until(`document.getElementById('drawer').checkVisibility() && !(${talking})`);
+  await c.js(`document.querySelector('.pane[data-term="${x}"] .xterm-helper-textarea').focus()`);
+  await type('/quit');
+  await key('Enter');
+  await c.until(`!document.getElementById('drawer').checkVisibility()`);
+  assert.equal(await focused(), x, '셸에 이어 치신다');
+  await key('KeyK', 'meta');
+  await c.until(`document.activeElement?.closest('dialog') !== null`);
+  await hub.close(x, true);
+  await c.until(`!document.querySelector('.sess[data-term="${x}"]')`);
+  await type('찾을 말');
+  assert.equal(await c.js(`document.activeElement.closest('dialog') && document.activeElement.value`), '찾을 말');
+  await key('Escape');
+});
+
 test('위로 굴려 읽으시며 쓰셔도, 물음이 바뀌었다는 줄이 보인다', async () => {
   writeFileSync(join(p.home, 'reply.txt'), Array.from({ length: 60 }, (_, i) => `${i + 1}번째 줄입니다.`).join('\n\n'));
   await go(`/s/${b}`);

@@ -112,8 +112,8 @@ function go(id: string, focus = '', keep = false): void {
 }
 /** 초점이 답 칸이나 대화에 있거나, 거기 있던 칸이 없어져 아무 데도 없다. 찾기 칸이나 터미널에 계시면 옮기지 않는다 */
 const loose = () => { const a = document.activeElement; return !a || a === document.body || $('drawer').contains(a); };
-/** 어디에도 치시지 않게 한다. 초점만 떼면 커서가 칸에 남아 입력기가 맺은 글이 그리로 들어간다 */
-const adrift = () => { (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); };
+/** 터미널에도 답 칸에도 치시지 않게 한다. 초점만 떼면 커서가 칸에 남아 입력기가 맺은 글이 그리로 들어간다. 떠 있는 창이나 왼쪽 목록에 쓰시는 중이면 그대로 둔다 */
+const adrift = () => { if (!loose() && !$('stage').contains(document.activeElement)) return; (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); };
 /** 이어 쓰실 자리로 */
 const home = () => { if (drawer !== 'talk') panes.enter(); else if (!card.focus()) $('drawer').focus({ preventScroll: true }); };
 /** 다른 세션으로 옮기시면 그 세션의 웹 화면으로 바뀌고, 없으면 접는다. 대화로 보시던 중이면 그 세션의 대화를 편다 */
@@ -238,14 +238,14 @@ function lay(to: typeof drawer): void {
 function openDrawer(to: typeof drawer, alone = false): void {
   endFind();
   // 답을 보내시면 쓰시던 칸이 먼저 없어져 초점이 아무 데도 없다. 대화가 저절로 접힌 것이면 치시던 글이 터미널로 이어지지 않게 초점을 두지 않는다
-  const c = tab ? cardOf(panes.focus) : undefined, held = drawer === 'talk' ? !alone : loose() || $('head').contains(document.activeElement);
+  const c = tab ? cardOf(panes.focus) : undefined, lost = alone && drawer === 'talk', held = drawer === 'talk' ? !alone : loose() || $('head').contains(document.activeElement);
   if (c && to) web.close();
   lay(c ? to : '');
   if (drawer) { dock('drawer'); card.show(c!); }
   if (drawer === 'card') card.el.focus({ preventScroll: true });
   else if (drawer) { typed = ''; home(); void pull(); }
   else if (to) note('이 칸에는 볼 보고가 없습니다.');
-  else if (held) panes.enter(); else if (alone) adrift();
+  else if (held) panes.enter(); else if (lost) adrift();
   head();
 }
 /** 은석님이 펴거나 접으신다 */
