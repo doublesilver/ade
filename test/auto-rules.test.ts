@@ -230,3 +230,52 @@ test('A10: 다른 곳에서 고쳐 꺼 둔 것은 만든 세션이 아니면 바
   // 은석님이 앱에서 돌리시는 길
   assert.equal((await autos.run(id)).status, 'dispatched');
 });
+
+test('A11: 1 로 끝나도 표준오류에 글이 있으면 살피지 못한 것이다. 마지막 줄을 가려서 보이고 나아감으로 치지 않는다', async (t) => {
+  const s = await stage(t), { autos } = s.room;
+  for (const [check, why] of [["printf 'Traceback\\nboom password=hunter2x9\\n' >&2; exit 1", /^boom .*〔가림〕/], ['no-such-command-zz | grep -q x', /no-such-command-zz/]] as const) {
+    const a = autos.make(draft(s.dir, { check }));
+    Object.assign(a, { on: true, since: at('2027-01-04T08:00:00') });
+    await autos.tick(at('2027-01-04T09:00:01'));
+    assert.match(a.why, why);
+    assert.doesNotMatch(a.why, /hunter2/);
+    assert.deepEqual([a.bad, a.moved, autos.runs(a.id)[0].status, autos.runs(a.id)[0].check!.exitCode], [1, undefined, 'skipped_precheck', 1], check);
+    assert.match(s.seen.told.at(-1)![0], /살피지 못하고/);
+    autos.remove(a.id);
+  }
+});
+
+test('A12: 띄운 한도로 멈춘 것은 만든 세션이 껐다 켜지 못하고, 멈추기 전에 껐다 켜도 처음부터 세지 않는다', async (t) => {
+  for (const [count, ago, said] of [[6, 0, /두 시간에 6번/], [30, 3 * HOUR, /하루에 30번/]] as const) {
+    const s = await stage(t), { autos } = s.room, id = (await s.ok(['automations', 'create', '--name', '잦은 것', '--trigger', '*/5 * * * *', '--prompt', '해 주세요'])).automation.id, a = autos.all[0], now = Date.now();
+    a.ran = Array.from({ length: count }, (_, i) => ({ term: `term_${i}`, at: now - ago - i * 1000 }));
+    const was = structuredClone(a.ran);
+    await s.ok(['automations', 'edit', id, '--disabled']);
+    await s.ok(['automations', 'edit', id, '--enabled']);
+    assert.deepEqual(a.ran, was, '세션이 켜면 셈이 이어진다');
+    await autos.tick(now + 6 * 60_000);
+    assert.deepEqual([a.on, a.held, s.seen.opened.length], [false, true, 0]);
+    assert.match(a.why, said);
+    await s.ok(['automations', 'edit', id, '--disabled']);
+    const r = await s.json(['automations', 'edit', id, '--enabled']);
+    assert.equal(r.error?.code, 'not_your_automation');
+    assert.match(r.error.message, /은석님.*앱에서/);
+    assert.match(r.error.message, said);
+    assert.equal(await s.code(['automations', 'run', id], { from: B }), 'not_your_automation');
+    assert.deepEqual([a.on, a.ran], [false, was]);
+    await autos.turn(id, true);
+    assert.deepEqual([a.on, a.held, a.why], [true, false, ''], '앱에서는 다시 켜진다');
+  }
+});
+
+test('A13: 살피는 명령 없이 하루 서른 번을 넘는 규칙은 만들거나 고칠 때 어느 한도에 먼저 걸리는지 말한다', async (t) => {
+  const s = await stage(t), make = async (rule: string, ...more: string[]) => (await s.ok(['automations', 'create', '--name', '때', '--trigger', rule, '--prompt', '해 주세요', ...more]));
+  const warned = async (rule: string, ...more: string[]) => ((await make(rule, ...more)).warnings ?? []).join(' ');
+  assert.match(await warned('*/30 * * * *'), /하루에 서른 번.*은석님/);
+  assert.match(await warned('*/5 9 * * *'), /두 시간에 여섯 번/);
+  assert.doesNotMatch(await warned('*/5 * * * *'), /하루/);
+  for (const rule of ['0 * * * *', '*/30 9-23 * * *', '0 9 * * *']) assert.equal(await warned(rule), '', rule);
+  assert.equal(await warned('*/30 * * * *', '--precheck', 'exit 1'), '');
+  const id = (await make('daily')).automation.id;
+  assert.match((await s.ok(['automations', 'edit', id, '--trigger', '*/30 * * * *'])).warnings.join(' '), /하루에 서른 번/);
+});
