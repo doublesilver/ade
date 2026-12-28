@@ -1,0 +1,89 @@
+// 폰의 대화 보기: 은석님 말씀과 세션의 글을 차례로 그린다. 도구를 부른 것은 한 줄로 접는다.
+import type { Said, Talk } from '../src/talk.ts';
+import { el, kst, markdown } from './dom.ts';
+import { request } from './key.ts';
+
+type Got = Talk & { sid: string; error?: string };
+export class TalkView {
+  readonly el: HTMLElement;
+  /** 구르는 상자 */
+  #box: HTMLElement;
+  #term = '';
+  #sid = '';
+  #from = 0;
+  #to = 0;
+  /** 화면의 한 덩이씩. 도구는 잇달아 부른 것끼리 한 덩이다 */
+  #parts: { items: Said[]; el: HTMLElement }[] = [];
+  #busy = false;
+  #list = el('div');
+  #more = el('button', { type: 'button', class: 'earlier', hidden: true, onclick: () => void this.#back() }, '앞 대화 더 보기');
+  #state = el('p', { class: 'empty', role: 'status' });
+  constructor(at: HTMLElement, box: HTMLElement) { [this.el, this.#box] = [at, box]; at.append(this.#more, this.#state, this.#list); }
+
+  /** 대화가 보이고 있는가. 그러면 카드에 보고 원문을 또 싣지 않는다 */
+  get read(): boolean { return this.#parts.length > 0; }
+  /** 마지막으로 하신 말씀 뒤의 첫 글. 여시면 여기부터 보인다 */
+  get start(): HTMLElement | null {
+    const at = this.#parts.findLastIndex((p) => p.items[0].who === 'me');
+    return this.#parts.slice(at + 1).findLast((p) => p.items[0].who === 'claude')?.el ?? this.#parts.at(-1)?.el ?? null;
+  }
+  open(term: string): void {
+    if (term === this.#term) return;
+    [this.#term, this.#sid, this.#from, this.#to, this.#parts] = [term, '', 0, 0, []];
+    this.#list.replaceChildren();
+    this.#more.hidden = true;
+    this.#state.hidden = !term;
+    this.#state.textContent = '대화를 읽는 중입니다…';
+  }
+  async #get(q: string): Promise<Got | null> {
+    const term = this.#term;
+    const r = await request(`/api/talk?term=${term}&sid=${this.#sid}${q}`, { signal: AbortSignal.timeout(20_000) }).then((x) => x.json() as Promise<Got>).catch(() => null);
+    return term === this.#term ? r : null;
+  }
+  /** 새로 붙은 말을 받는다. 처음 그렸으면 true */
+  async pull(): Promise<boolean> {
+    if (!this.#term || this.#busy) return false;
+    this.#busy = true;
+    const r = await this.#get(this.#sid ? `&after=${this.#to}` : '').finally(() => { this.#busy = false; });
+    if (!r || r.error) { if (!this.read) this.#state.textContent = r?.error ?? '맥과 이어지지 않아 대화를 읽지 못했습니다. 이어지면 다시 읽습니다.'; return false; }
+    // 대화가 바뀌었거나 너무 밀려 끝에서부터 새로 읽어 온 것이면 처음부터 그린다
+    const first = r.sid !== this.#sid || r.from !== this.#to;
+    if (first) { this.#list.replaceChildren(); [this.#parts, this.#from] = [[], r.from]; }
+    [this.#sid, this.#to] = [r.sid, r.to];
+    // 맨 아래를 보고 계셨으면 따라 내려간다. 위를 읽고 계시면 보시던 줄을 지킨다
+    const b = this.#box, low = !first && b.scrollHeight - b.scrollTop - b.clientHeight < 60;
+    this.#add(r.items);
+    if (low && r.items.length) b.scrollTop = b.scrollHeight;
+    this.#more.hidden = this.#from <= 0;
+    this.#state.hidden = this.read;
+    this.#state.textContent = r.sid ? '아직 나눈 대화가 없습니다.' : '';
+    return first && this.read;
+  }
+  async #back(): Promise<void> {
+    if (this.#busy) return;
+    this.#busy = this.#more.disabled = true;
+    const r = await this.#get(`&before=${this.#from}`).finally(() => { this.#busy = this.#more.disabled = false; });
+    if (!r || r.error || r.sid !== this.#sid || r.to !== this.#from) return;
+    const b = this.#box, up = b.scrollHeight - b.scrollTop, all = [...r.items, ...this.#parts.flatMap((p) => p.items)];
+    [this.#parts, this.#from] = [[], r.from === r.to ? 0 : r.from];
+    this.#list.replaceChildren();
+    this.#add(all);
+    this.#more.hidden = this.#from <= 0;
+    b.scrollTop = b.scrollHeight - up;
+  }
+  #add(items: Said[]): void {
+    for (const s of items) {
+      const last = this.#parts.at(-1), join = s.who === 'tool' && last?.items[0].who === 'tool';
+      if (join) { last.items.push(s); const now = this.#draw(last.items, (last.el as HTMLDetailsElement).open); last.el.replaceWith(now); last.el = now; continue; }
+      const p = { items: [s], el: this.#draw([s]) };
+      this.#parts.push(p);
+      this.#list.append(p.el);
+    }
+  }
+  #draw(items: Said[], open = false): HTMLElement {
+    const [s] = items, time = el('time', {}, kst(s.at));
+    if (s.who === 'tool') return el('details', { class: 'tool', open }, el('summary', {}, items.length > 1 ? `도구 ${items.length}번 · ${items.at(-1)!.text}` : s.text), ...(items.length > 1 ? items.map((x) => el('p', {}, x.text)) : []));
+    if (s.who === 'note') return el('p', { class: 'aside' }, s.text);
+    return s.who === 'me' ? el('div', { class: 'me' }, el('p', {}, s.text), time) : el('div', { class: 'claude' }, markdown(s.text), time);
+  }
+}

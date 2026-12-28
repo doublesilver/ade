@@ -3,5 +3,7 @@ node_modules/
 # 화면 묶음. scripts/build.mjs 가 만든다
 public/app.js
 public/app.css
+public/phone.js
+public/phone.css
 public/*.map
 dist/

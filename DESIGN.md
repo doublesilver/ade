@@ -10,6 +10,7 @@
 | 상주 프로세스 | `src/host.ts` | 거의 안 바뀐다. 터미널을 붙들고만 있다. 고치면 새 세션만 새 프로세스로 간다 |
 | 서버 | `src/server.ts` 와 그 아래 | 자주. 다시 켜도 세션은 산다 |
 | 화면 | `web/*.ts` → `public/app.js`(esbuild) | 매일 |
+| 폰 화면 | `web/phone.ts` → `public/phone.js` | 자주. 카드·답·쓰던 글의 규칙은 맥 화면과 같은 파일을 쓴다 |
 | 맥 앱 | `shell/` | 몇 달에 한 번. 창·메뉴·알림·Dock 숫자만 |
 | 대역 명령 | `bin/orca` | 거의 안 바뀐다. 받은 인자를 서버에 넘기고 돌려받은 글을 찍는다 |
 
@@ -38,9 +39,13 @@
 | `mail.ts` `cli.ts` `desk.ts` | 세션 사이 편지와 대역 명령 |
 | `auto.ts` | 때맞춰 살피다가 할 일이 있으면 세션을 띄워 맡긴다(Buzz 티켓) |
 | `git.ts` | 폴더의 브랜치. git 을 부르지 않고 HEAD 파일만 읽는다 |
+| `phone.ts` `tail.ts` | 폰이 들어오는 문과 짝짓기, Tailscale 에 묻고 시키는 자리 |
+| `talk.ts` | 폰에 보일 대화와 터미널 화면(글로만). 비밀값을 가린 뒤에 내보낸다 |
+| `push.ts` | 폰 알림(Web Push, RFC 8291·8292)을 node crypto 만으로 |
+| `http.ts` | 맥 문과 폰 문이 함께 쓰는 답하기·본문 읽기·그림 받기 |
 
-`GET /api/` 가 주는 것: `folders` `theirs`. `POST /api/` 가 받는 것: `new` `close` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture`.
-`/ws` 로 받는 것: `watch` `unwatch` `type` `size` `ack` `look`. 보내는 것: `hello` `view` `board` `snap` `out` `size` `exit` `gone`.
+`GET /api/` 가 주는 것: `folders` `theirs` `phone`. `POST /api/` 가 받는 것: `new` `close` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture` `phone` `phone-ticket` `phone-answer` `phone-drop`.
+`/ws` 로 받는 것: `watch` `unwatch` `type` `size` `ack` `look`. 보내는 것: `hello` `view` `board` `snap` `out` `size` `exit` `gone` `phone`.
 
 ## 줄의 상태
 
@@ -117,6 +122,23 @@
 - 상주 프로세스는 `src/boot.ts` 의 `startHost(소켓 경로)` 로 띄운다. 상태 폴더에 `launchd` 파일이 있고 `~/Applications/ADE Host.app` 이 있으면 launchd 로(권한이 창 앱이 아니라 Host 에 붙게), 아니면 그냥 띄운다.
 - 앱을 끄면 화면의 저장소를 파일로 옮긴 뒤 3초 안에 끝낸다. 크로미움이 뒤쪽 저장을 기다리며 30초 넘게 남은 적이 있고, 그동안은 다시 켤 수 없다.
 
+## 폰
+
+`tailscale serve`(443, tailnet 안에서만) → `127.0.0.1:<본 포트+1>` → `src/phone.ts`. 인터넷에 여는 funnel 은 쓰지 않는다.
+
+- 맥 문과 포트를 나눈다. 한 포트에 같이 두면 Host 를 꾸며 맥 안 요청인 척할 수 있다. 폰 문은 `#do` 에 적힌 일만 하고, 맥의 주 열쇠는 폰 문에서 통하지 않는다.
+- tailnet 에는 은석님 계정으로 붙은 매장·사무실 기계가 많다. 그래서 「tailnet 안이다」 「은석님 계정이다」는 문턱일 뿐이고, 기기마다 받은 열쇠가 있어야 한다. 열쇠는 지문(sha256)만 `phone.json` 에 남기고, 연결할 때의 Tailscale 주소에서만 통한다.
+- 짝짓기: 맥이 5분짜리 한 번 쓰는 표를 주소의 `#` 뒤에 실어 QR 로 띄운다 → 폰이 표를 낸다 → 두 화면에 같은 숫자가 뜬다 → 맥에서 누르셔야 열쇠가 나간다. 틀린 표 다섯 번이면 그 기기를 10분 막고, 모두 합쳐 스무 번이면 떠 있는 표를 버린다.
+- `Tailscale-User-Login`·`X-Forwarded-For` 는 Tailscale 이 새로 적는 머리글이라 바깥 기기는 꾸밀 수 없다. 맥 안의 프로그램은 4418 에 직접 붙어 꾸밀 수 있지만, 그래도 열쇠가 없다.
+- 스위치를 켤 때 443 에 이미 있는 설정은 덮지 않는다(`serving`). 끌 때는 문부터 닫고, 우리가 건 설정일 때만 지운다. 서버를 다시 켜면 켜 두셨던 문은 다시 열되 Tailscale 설정은 읽기만 한다.
+- `GYEOLJAE_STATE` 를 바꿔 띄운 서버는 `tailscale serve` 설정을 바꾸지 않는다(`tail.run`). 시험은 `test/fake-tail.ts` 로 갈아 끼운다.
+- 셸로 가는 글은 막는다: 셸이나 프로그램이 도는 칸, 그리고 `!` 로 시작하는 글. 맥에서 그대로 명령이 되기 때문이다.
+- 터미널 보기는 서버가 화면을 글로 떠서 준다. 폰은 `watch`·`size`·`type` 을 쓸 수 없어 맥 화면의 크기가 바뀌지 않는다.
+- 답은 맥과 같은 `hub.answer` 로 간다. 신호가 끊겨 답을 못 들으면 폰은 같은 번호로 다시 묻고, 그동안은 「보냄」이라 하지 않는다. 화면을 닫았다 여셔도 이어서 묻는다.
+- 알림은 제목과 세션 이름만 싣는다. 받을 주소는 알려진 푸시 서비스 세 곳만 받는다(`checked`). 10초 기다렸다가, 그사이 답하셨거나 보셨으면, 또는 맥에서 이 앱을 앞에 두고 1분 안에 손대셨으면 보내지 않는다.
+- 서비스 워커(`public/sw.js`)는 껍데기 화면과 알림만 맡는다. 대화와 카드는 폰에 남기지 않고, 쓰시던 글만 남는다.
+- QR 은 `web/qr.ts` 가 직접 그린다(1~9판, 오류 정정 M).
+
 ## 자동 처리
 
 `autos.json` 에 적힌 것을 `every` 분마다 살핀다(`check` 를 돌려 끝난 코드 0 = 할 일 있음, 1 = 없음, 그 밖 = 살피지 못함).
@@ -133,3 +155,4 @@
 5. 다른 세션의 편지·알림은 은석님 말로 세지 않는다.
 6. 비밀값은 가린 뒤에만 카드와 판정 모델로 나간다.
 7. 모르는 것을 0 이나 「끝남」으로 보이지 않는다. 읽는 중이거나 끊긴 세션이 있으면 Dock 숫자는 「?」이고, 결재함은 「답하실 것이 없습니다」라고 하지 않는다. 하던 일을 끝맺지 못하고 멈춘 세션은 「손이 필요한 것」에 올린다.
+8. 폰 문은 켜시기 전에는 열려 있지 않다. 맥에서 허락하신 기기만 들어오고, 끊으시면 그 자리에서 끊긴다.

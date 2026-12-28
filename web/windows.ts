@@ -1,12 +1,13 @@
 // 덮어 뜨는 창들: 닫기 전에 묻기, 이름 바꾸기, 찾아가기, 정리, 자동 처리.
 import type { CloseAsk, Coming, Row } from '../src/hub.ts';
 import { mine } from './card.ts';
-import { ago, before, el, post } from './dom.ts';
+import { ago, before, el, onPhone, post } from './dom.ts';
 import { request } from './key.ts';
 import { ask, cardOf, MARK, nav, note, rowOf, S } from './model.ts';
 
 export function dialog(title: string, ...kids: (Node | null)[]): HTMLDialogElement {
-  const d = el('dialog', {}, el('h2', {}, title), ...kids);
+  // 폰에서 글 칸이 먼저 초점을 받으면 자판이 올라와 창을 반쯤 가린다
+  const d = el('dialog', {}, el('h2', onPhone ? { tabindex: '-1', autofocus: true } : {}, title), ...kids);
   d.addEventListener('close', () => { d.remove(); nav.back(); });
   // 창 안쪽 여백도 dialog 자신이라, 누르신 자리로 가른다
   d.addEventListener('mousedown', (e) => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close(); });
@@ -38,7 +39,7 @@ export async function close(term: string, sure = false): Promise<void> {
       a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
       a.running.length ? el('li', { class: 'warn' }, `도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
       ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), !busy && !a.asks.length ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
-    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, talk ? '대화는 남아 ⇧⌘T 로 되살릴 수 있습니다.' : '셸에서 하던 것은 되살릴 수 없습니다.')));
+    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, talk ? `대화는 남아 ${onPhone ? '「닫은 세션」에서' : '⇧⌘T 로'} 되살릴 수 있습니다.` : '셸에서 하던 것은 되살릴 수 없습니다.')));
   d.addEventListener('close', () => asking.delete(term));
   (busy ? no : yes).focus();
 }
@@ -47,8 +48,9 @@ export function rename(term: string): void {
   const r = rowOf(term);
   if (!r) return;
   const input = el('input', { type: 'text', value: r.named ? r.name : '', placeholder: r.name, maxlength: '60', 'aria-label': '세션 이름' });
-  const d = dialog('세션 이름', input, el('p', { class: 'src' }, '비워 두고 Enter 를 누르시면 자동으로 지은 이름을 씁니다.'));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { void ask('name', { term, name: input.value }); d.close(); } });
+  const go = () => { void ask('name', { term, name: input.value }); d.close(); };
+  const d = dialog('세션 이름', input, el('p', { class: 'src' }, `비워 두고 ${onPhone ? '「바꾸기」를' : 'Enter 를'} 누르시면 자동으로 지은 이름을 씁니다.`), onPhone ? el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: go }, '바꾸기')) : null);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) go(); });
   input.select();
 }
 
@@ -105,7 +107,7 @@ export async function palette(only: keyof typeof ASK): Promise<void> {
     if (e.key === 'Enter' && shown[at]) { e.preventDefault(); const c = shown[at]; d.close(); c.act(); }
   });
   draw();
-  input.focus();
+  if (!onPhone) input.focus();
   if (only === 'closed') return;
   const r = await request('/api/folders').then((x) => x.json() as Promise<{ folders: string[] }>).catch(() => ({ folders: [] as string[] }));
   folders = [...new Set([now, ...r.folders])].map(place);

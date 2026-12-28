@@ -1,15 +1,17 @@
 // 이 맥에서만 열리는 서버. 화면·맥 앱·대역 명령이 모두 여기에 붙는다. 다시 켜도 세션은 산다(host.ts 가 붙들고 있다).
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { probe, proof } from './boot.ts';
 import type { Card } from './cards.ts';
 import { serveCli } from './cli.ts';
+import { body, Refuse, replier, same, savePicture } from './http.ts';
 import { Hub, type Open, type Push } from './hub.ts';
 import { openInOrca } from './orca.ts';
+import { Phone } from './phone.ts';
 import { folders } from './sources.ts';
 import { log, secret, stateDir, writeState, type Reason } from './state.ts';
 import { Terms, type Link } from './terms.ts';
@@ -22,34 +24,10 @@ const STATIC: Record<string, [string, string]> = {
 };
 /** 화면 묶음이 바뀌면 열려 있던 화면이 스스로 다시 읽는다 */
 const build = () => createHash('sha256').update(file('app.js')).update(file('app.css')).digest('hex').slice(0, 12);
-const hash = (s: string) => createHash('sha256').update(s).digest();
-/** 길이가 다르거나 한글이 섞여 와도 견줄 수 있게 해시로 견준다 */
-const same = (a: string, b: string) => a !== '' && timingSafeEqual(hash(a), hash(b));
-class Refuse extends Error {
-  code: number;
-  constructor(code: number, message: string) { super(message); this.code = code; }
-}
-async function body(req: IncomingMessage, max: number): Promise<Buffer> {
-  const all: Buffer[] = [];
-  let n = 0;
-  for await (const c of req as AsyncIterable<Buffer>) { if ((n += c.length) > max) throw new Refuse(413, '너무 큽니다'); all.push(c); }
-  return Buffer.concat(all);
-}
-
-const PICTURE: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-/** 붙여 넣은 그림. Claude 가 파일 자리로 읽어 가며, 이레 지나면 지운다 */
-function savePicture(type: string, d: Buffer): string {
-  const dir = stateDir('pictures'), week = Date.now() - 7 * 86400_000;
-  for (const f of readdirSync(dir)) if (statSync(join(dir, f)).mtimeMs < week) rmSync(join(dir, f));
-  const path = join(dir, `${Date.now()}-${randomBytes(3).toString('hex')}.${PICTURE[type]}`);
-  writeFileSync(path, d, { mode: 0o600 });
-  return path;
-}
-
 /** 자판이 아닌 것: 초점이 오갔다는 알림과 마우스 */
 const NOT_TYPED = /^(?:\x1b\[(?:[IO]|<[\d;]+[Mm]|M[\s\S]{3}))+$/;
 
-export type App = { server: Server; url(): string; close(): void };
+export type App = { server: Server; url(): string; phone: Phone; close(): void };
 export function app(port: number, hub: Hub, token: string): App {
   // 주소에는 한 번짜리 표만 싣는다 — 방문 기록에 남아도 다시 쓸 수 없다. 화면이 이것을 열쇠로 바꿔 간다(web/key.ts)
   let ticket = '';
@@ -60,9 +38,12 @@ export function app(port: number, hub: Hub, token: string): App {
   // 화면에는 바뀐 카드만 보낸다. 보고 원문까지 들어 있어 통째로 보내면 크다
   let known = new Map<string, string>();
   const boardMsg = (cards: Card[]) => JSON.stringify({ ev: 'board', order: hub.board.cards.map((c) => c.id), cards, error: hub.board.error });
-  const all = (s: string) => { for (const v of views) v.send(s); };
+  const all = (s: string) => { for (const v of views) v.send(s); phone.tell(s); };
+  // 폰은 다른 포트의 다른 문으로 들어온다. 켜시기 전에는 열리지 않는다
+  const phone = new Phone(hub, port + 1, () => [JSON.stringify({ ev: 'view', view: hub.view }), boardMsg(hub.board.cards)], (v) => { for (const w of views) w.send(JSON.stringify({ ev: 'phone', phone: v })); });
   const shell = (m: object) => { for (const r of shells) r.write(`data: ${JSON.stringify(m)}\n\n`); };
   hub.on = (p: Push) => {
+    phone.hear(p);
     if (p.ev === 'view') return all(JSON.stringify(p));
     if (p.ev === 'board') {
       const now = new Map(p.board.cards.map((c) => [c.id, JSON.stringify(c)])), was = known;
@@ -93,18 +74,14 @@ export function app(port: number, hub: Hub, token: string): App {
     bring: (b: { key: string; sid: string }) => hub.bring(b.key, b.sid),
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
     ticket: () => ({ url: url() }),
+    phone: (b: { on: boolean }) => (b.on === true ? phone.on() : phone.off()),
+    'phone-ticket': (b: { off?: boolean }) => (b.off ? phone.forget() : phone.ticket()),
+    'phone-answer': (b: { id: string; ok: boolean }) => phone.answer(b.id, b.ok === true),
+    'phone-drop': (b: { id: string }) => phone.drop(b.id),
   };
 
-  const reply = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
-    res.writeHead(code, {
-      'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-      // 터미널 부품이 색과 자리를 style 로 넣는다. 스크립트는 우리 파일만 돈다
-      'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${hosts.map((h) => `ws://${h}`).join(' ')}; img-src 'self' data: blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-    });
-    res.end(data);
-  };
-  const json = (res: ServerResponse, code: number, v: unknown) => reply(res, code, 'application/json; charset=utf-8', JSON.stringify(v ?? {}));
-  const plain = (res: ServerResponse, code: number, s: string) => reply(res, code, 'text/plain; charset=utf-8', s);
+  // 터미널 부품이 색과 자리를 style 로 넣는다
+  const { reply, json, plain } = replier(() => `style-src 'self' 'unsafe-inline'; connect-src 'self' ${hosts.map((h) => `ws://${h}`).join(' ')}; img-src 'self' data: blob:; font-src 'self' data:`);
   const allowed = (req: IncomingMessage) => same(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? /^ade, ?(\S+)$/.exec(req.headers['sec-websocket-protocol'] ?? '')?.[1] ?? '', token);
 
   const server = createServer(async (req, res) => {
@@ -138,25 +115,24 @@ export function app(port: number, hub: Hub, token: string): App {
         }
         if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
         if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
+        if (pathname === '/api/phone') return json(res, 200, phone.view);
         return plain(res, 404, '');
       }
       if (req.method !== 'POST') return json(res, 405, { error: '없는 기능' });
       // 다른 사이트의 화면이 은석님 이름으로 누르지 못하게 한다
       if (req.headers.origin !== `http://${host}`) return json(res, 403, { error: '허용되지 않은 요청' });
-      const type = req.headers['content-type'] ?? '';
-      if (pathname === '/api/picture') {
-        if (!PICTURE[type]) return json(res, 415, { error: '이 그림 형식은 붙일 수 없습니다' });
-        return json(res, 200, { path: savePicture(type, await body(req, 30 * 1024 * 1024)) });
-      }
+      if (pathname === '/api/picture') return json(res, 200, { path: await savePicture(req) });
       const act = pathname.startsWith('/api/') && Object.hasOwn(DO, pathname.slice(5)) ? DO[pathname.slice(5)] : null;
       if (!act) return json(res, 404, { error: '없는 기능' });
-      if (type !== 'application/json') return json(res, 415, { error: '허용되지 않은 요청' });
+      if (req.headers['content-type'] !== 'application/json') return json(res, 415, { error: '허용되지 않은 요청' });
       return json(res, 200, await act(JSON.parse((await body(req, 1024 * 1024)).toString('utf8'))));
     } catch (e) {
       if (!res.headersSent) json(res, e instanceof Refuse ? e.code : 500, { error: (e as Error).message });
       else res.end();
     }
   });
+
+  server.once('listening', () => phone.start());
 
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 32 * 1024 * 1024 });
   server.on('upgrade', (req, sock, head) => {
@@ -200,10 +176,11 @@ export function app(port: number, hub: Hub, token: string): App {
       if (ws.readyState !== ws.OPEN) return;
       say({ ev: 'view', view: hub.view });
       ws.send(boardMsg(hub.board.cards));
+      say({ ev: 'phone', phone: phone.view });
       views.add(ws);
     });
   }
-  return { server, url, close: () => { for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
+  return { server, url, phone, close: () => { phone.close(); for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
 }
 
 if (process.argv[1] === import.meta.filename) {

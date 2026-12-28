@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko" class="phone">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1f2329" media="(prefers-color-scheme: dark)">
+<title>ADE</title>
+<link rel="manifest" href="/phone.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/phone.css">
+</head>
+<body>
+<p id="alert" role="alert" hidden></p>
+<main id="home" aria-label="결재함과 세션">
+  <div id="asks"><p class="empty">맥과 잇는 중입니다.</p></div>
+  <div id="sessions"></div>
+</main>
+<nav id="tools" aria-label="도구">
+  <button id="new" type="button">새 세션</button>
+  <button id="closed" type="button">닫은 세션</button>
+  <button id="autos" type="button">자동 처리</button>
+  <button id="bell" type="button">알림</button>
+</nav>
+<section id="work" aria-label="세션" hidden>
+  <header id="head"></header>
+  <div id="scroll"><div id="talk" aria-label="대화"></div></div>
+</section>
+<section id="gate" aria-label="폰 연결" hidden></section>
+<p id="toast" role="status" popover="manual"></p>
+<script src="/phone.js" type="module"></script>
+</body>
+</html>

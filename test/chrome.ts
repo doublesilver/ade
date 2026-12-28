@@ -46,8 +46,8 @@ async function attach(url: string) {
   };
 }
 type Tab = { id: string; type: string; webSocketDebuggerUrl: string };
-export async function chrome() {
-  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${scratch('cr-')}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+export async function chrome(args: string[] = []) {
+  const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${scratch('cr-')}`, ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const ws = await new Promise<string>((ok, no) => {
     let s = '';
     p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });
