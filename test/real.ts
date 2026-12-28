@@ -1,4 +1,4 @@
-// 진짜 Claude 로 한 번 돌려 보는 확인. 가짜로는 Claude 판이 바뀐 것을 모른다. Claude Code 가 오르면 `node test/real.ts` 로 손수 돌린다(3~5분, 토큰을 조금 쓴다).
+// 진짜 Claude 로 한 번 돌려 보는 확인. 가짜로는 Claude 판이 바뀐 것을 모른다. Claude Code 가 오르면 `node test/real.ts` 로 손수 돌린다(4~7분, 토큰을 조금 쓴다).
 // 상태 폴더는 따로 쓰므로 켜져 있는 앱의 배치는 그대로다. 세션 등록부는 하나뿐이라, 도는 동안 켜져 있는 앱의 목록에도 이 세션이 보인다.
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -10,13 +10,13 @@ if (process.env.CLAUDECODE && !process.env.ADE_REAL) {
   const out = join(scratch('out-'), 'out'), text = () => { try { return readFileSync(out, 'utf8'); } catch { return ''; } };
   execFileSync('/bin/sh', ['-c', '"$0" "$1" > "$2" 2>&1 &', process.execPath, import.meta.filename, out], { stdio: 'ignore', env: { ...process.env, ADE_REAL: '1' } });
   let seen = 0;
-  for (const end = Date.now() + 8 * 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 300))) {
+  for (const end = Date.now() + 12 * 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 300))) {
     const t = text();
     process.stdout.write(t.slice(seen));
     seen = t.length;
     if (/^(모두 됩니다|\d+가지가 안 됩니다)\.$/m.test(t)) process.exit(t.includes('모두 됩니다.') ? 0 : 1);
   }
-  console.log('8분 안에 끝나지 않았습니다.');
+  console.log('12분 안에 끝나지 않았습니다.');
   process.exit(1);
 }
 
@@ -87,6 +87,34 @@ try {
   }
   await wait(() => row(term)?.state === 'idle', 60_000);
 
+  // 창이 다 안 들어가는 칸에서, 앞 물음을 터미널에서 고르다 마신 것을 카드에서 이어 고르신다
+  await terms.size(term, 64, 14);
+  await asked('AskUserQuestion 도구를 한 번만 불러 두 가지를 함께 물어봐 주세요. 「어디에 둘까요?」 는 창가/문가 가운데 하나를, 「언제 할까요?」 는 오늘/내일/모레 가운데 하나를 고르게 하고, 선택지마다 설명을 한 줄씩 붙이세요. 답을 받으면 「여덟」이라고만 하세요.');
+  const small = await wait(() => { const c = card(term); return row(term)?.state === 'window' && c?.key.startsWith('window:') && c.items.length === 2 ? c : null; }, 60_000);
+  if (say(small, '작은 칸에서도 고르는 창을 알아봄', `${row(term)?.state} ${row(term)?.line}`)) {
+    const nth = (i: number, l: string) => [small!.items[i].options.findIndex((o) => o.includes(l))];
+    await terms.type(term, String(nth(0, '문가')[0] + 1));
+    await sleep(1000);
+    const r = await hub.choose({ term, sid: sid(), ask: small!.key.slice('window:'.length), picks: [{ at: nth(0, '창가'), text: '' }, { at: nth(1, '모레'), text: '' }] }), i = (await terms.list()).find((x) => x.id === term);
+    if (!say(r.how === 'sent', '터미널에서 고르다 만 것을 카드에서 고쳐 끝냄', `${r.how} ${r.why}`)) { console.log((await terms.text(term, 60)).replace(/^/gm, '      ')); await terms.type(term, '\x1b'); }
+    say(i?.cols === 64 && i.rows === 14, '고르는 동안 키운 칸을 되돌림', `${i?.cols}x${i?.rows}`);
+  }
+  await terms.size(term, 120, 40);
+  await rested();
+
+  // 쉬는 Claude 에서 Esc 는 쓰다 만 글을 지우거나 되돌리기 창을 띄운다. 일하는 중에만 누르는지 함께 본다
+  await asked('Bash 로 `sleep 60` 을 한 번 실행한 뒤 「끝」이라고만 답해 주세요.');
+  await wait(() => row(term)?.state === 'working', 15_000);
+  await sleep(4000);
+  await terms.type(term, '쓰다 만 글');
+  await sleep(500);
+  const h1 = await hub.halt(term, sid()).then((r) => r.note, (e: Error) => e.message);
+  say(!h1 && row(term)?.state === 'idle', '하던 일을 멈춤', h1);
+  say(await wait(() => card(term)?.halted, 8000) && (await look(term)).draft === '쓰다 만 글', '직접 멈추신 것으로 알고, 쓰다 만 글은 그대로임', JSON.stringify((await look(term)).draft));
+  const h2 = await hub.halt(term, sid()).then((r) => r.note, (e: Error) => e.message);
+  say(h2 === '지금은 일하는 중이 아닙니다', '쉬는 중에는 누르지 않음', h2);
+  await terms.type(term, '\x15');
+
   const was = sid(), path = await transcriptOf(was);
   say(path && await effortOf(path) === 'high', '대화 기록에서 추론 강도를 읽음', path ? await effortOf(path) : '기록 없음');
   // 되살릴 때 강도를 앱이 스스로 넘기는지 보려고, 띄우는 줄에서는 뺀다
@@ -106,6 +134,11 @@ try {
 
   // 다른 세션이 셸에 친 명령에 실린 말은 은석님 말씀이 아니다. 등록부에 적힌 「뜬 때」가 첫 말의 시각보다 앞서야 가려진다
   const lent = await hub.desk.open({ folder, title: '남이 연 칸', line: `C='${shell.claude}'; eval "$C '도구를 쓰지 말고 「다섯」이라고만 답해 주세요.'"` });
+  // 뜨는 동안 은석님이 Enter 를 누르셔도 그 말이 은석님 말씀이 되지는 않는다. 화면에서 치실 때와 같은 길로 누른다
+  await wait(async () => (await terms.text(lent, 20)).includes('다섯'), 15_000);
+  await sleep(600);
+  hub.touch(lent, '\r');
+  if (!hub.hold(lent, '\r')) await terms.type(lent, '\r');
   const heard = async () => { const p = row(lent)?.sid && await transcriptOf(row(lent)!.sid); return p ? { d: await digest(p), items: (await talk(p)).items } : null; };
   const h = await wait(async () => { const h = await heard(); return row(lent)?.state === 'idle' && h?.items.some((i) => i.who === 'claude') ? h : null; }, 90_000);
   say(h && !h.d.humans.length && h.items[0].who === 'note', '다른 세션이 명령에 실어 보낸 말을 가려냄', h ? `${h.items[0].who}: ${h.items[0].text.slice(0, 60)}` : `${row(lent)?.state} ${row(lent)?.line}`);

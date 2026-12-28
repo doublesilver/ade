@@ -19,11 +19,11 @@ export type Window = Door & {
 
 type Row = { text: string; on: boolean; here: boolean };
 /** ask: 선택지 위의 줄들(물음. 마지막 장에서는 고르신 것들) · tail: 맨 끝에 보이는 글 두 줄 · done: 커서가 맨 아래 「Submit」·「Next」에 있다
- *  cut: 창이 칸보다 커서 위가 잘렸다. 그러면 ask 에 창 앞의 화면이 섞여 있고, 많이 잘리면 선택지도 다 보이지 않는다
+ *  cut: 칸이 작아 다 보이지 않는다. 위가 잘렸으면(「↑ 9 more lines」) ask 에 창 앞의 화면이 섞여 있고, 선택지를 몇 개만 보이기도 한다(「+1 more option」. 줄 수에서 8을 뺀 것의 반까지)
  *  shut: 입력 칸에 글이 남아 있어 창이 글쇠를 받지 않는다 */
 export type Sight = { ask: string[]; rows: Row[]; tail: string; done: boolean; shut: boolean; cut: boolean };
 
-const RULE = /^─{10,}$/, SHUT = /^  (?:Send or clear your message|You can answer in)/, HELP = /^  (?:↑\/↓|←\/→|enter|space|esc|ctrl\+g) to /, CUT = /^ ↑ \d+ more lines?(?: ·|$)/, LAST = /^  [❯ ]    (?:Submit|Next)$/;
+const RULE = /^─{10,}$/, SHUT = /^  (?:Send or clear your message|You can answer in)/, HELP = /^  (?:↑\/↓|←\/→|enter|space|esc|ctrl\+g) to /, CUT = /^ ↑ \d+ more lines?(?: ·|$)|^  \+\d+ more options?$/, LAST = /^  [❯ ]    (?:Submit|Next)$/;
 export function sight(screen: string): Sight | null {
   const all = screen.split('\n').map((l) => l.trimEnd()), end = all.findLastIndex((l, i) => SHUT.test(l) || (l && squeeze(all.slice(Math.max(0, i - 2), i + 1).join('')).endsWith('esctocancel')));
   // 맨 아래 도움말은 칸이 좁으면 앞에서부터 빠지고, 더 좁으면 두세 줄로 접힌다
@@ -69,8 +69,10 @@ class Stop extends Error {}
 /** sid 는 고르실 때 보시던 대화다. picks 는 물음마다 하나씩이다 */
 export const pick = (term: string, sid: string, questions: Question[], picks: Choice[], door: Window): Promise<Sent> => inTurn(term, async () => {
   let typed = false;
-  const { cols, rows } = door.size, small = questions.some((q) => tall(q, cols) > rows), kept = { draft: false };
+  const { cols, rows } = door.size, kept = { draft: false };
+  let small = questions.some((q) => tall(q, cols) > rows);
   try {
+    small ||= !!sight(await door.plain())?.cut;
     if (small) await door.resize(Math.max(cols, ROOM.cols), Math.max(rows, ROOM.rows));
     return await press(sid, questions, picks, { ...door, type: (d) => { typed = true; return door.type(d); } }, kept);
   } catch (e) {

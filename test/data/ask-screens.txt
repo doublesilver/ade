@@ -168,3 +168,29 @@
  ↑ 13 more lines · +3 more options · Option 4 selected
   enter to confirm · ctrl+g to edit in Vim · esc to
   cancel
+=== 낮은 칸, 아래 선택지가 접힘
+────────────────────────────────────────────────────────────────
+  Ask · 날짜
+
+  언제 할까요?
+  ❯ 1. 오늘
+       바로 오늘 진행합니다.
+    2. 내일
+       하루 뒤에 진행합니다.
+  ↓ 3. 모레
+       이틀 뒤에 진행합니다.
+  +1 more option
+  ↑/↓ to navigate · enter to select · esc to cancel
+=== 낮은 칸, 위 선택지가 접힘
+────────────────────────────────────────────────────────────────
+  Ask  위치 ✔   양념   Submit
+
+  무엇을 넣을까요?
+  ↑ 3. [ ] 후추
+           매운맛을 냅니다.
+    4. [ ] 식초
+           신맛을 냅니다.
+  ❯ 5. [ ] Type something else
+       Next
+  +2 more options
+  enter to confirm · ctrl+g to edit in Vim · esc to cancel

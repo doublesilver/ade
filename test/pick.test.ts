@@ -26,6 +26,7 @@ test('진짜 창의 화면을 읽는다', () => {
   assert.deepEqual([cut.cut, cut.rows.length, cut.rows[4].text], [true, 5, 'Type something else']);
   const long = seen('긴 글에 밀려 선택지가 안 보이는 창');
   assert.deepEqual([long.cut, long.rows, long.tail.endsWith('비가 오면 미룹니다.')], [true, [], true], '좁아서 두 줄로 접힌 도움말도 알아본다');
+  assert.deepEqual([seen('낮은 칸, 아래 선택지가 접힘').cut, seen('낮은 칸, 위 선택지가 접힘').cut], [true, true], '선택지를 몇 개만 보이는 창은 다 보이는 것으로 치지 않는다');
 });
 
 test('창이 아닌 화면은 창으로 읽지 않는다', () => {
@@ -173,6 +174,13 @@ test('작은 칸에서는 고르는 동안만 터미널을 키우고, 끝나면 
   const s = await a.choose([at(1, 3)]);
   assert.deepEqual([s.how, s.why, a.got()], ['sent', '', { '올리는 때를 언제로 할까요?': '내일 새벽에 올린다, 올리지 않는다' }]);
   assert.deepEqual(await size(), [44, 12]);
+  // 선택지가 접히는 높이마다. 17줄이면 창의 줄 수로는 다 들어가는데도 접힌다
+  for (const rows of [17, 14, 10]) {
+    const x = await asked([Q('어디로 할까요?', '곳', ['가', '나', '다', '라'])].map((q) => ({ ...q, options: q.options.map((o) => ({ ...o, description: '' })) })), { cols: 64, rows });
+    const s = await x.choose([at(3)]);
+    assert.deepEqual([s.how, s.why, x.got()], ['sent', '', { '어디로 할까요?': '라' }], `${rows}줄`);
+    await terms.drop(x.t);
+  }
   // 멈추거나 거절해도 되돌린다
   const b = await asked([{ ...big[0], shown: '서버를 지울까요?' }], { cols: 44, rows: 12 });
   assert.equal((await b.choose([at(0)])).how, 'refused');

@@ -55,6 +55,8 @@ export class Ask {
   lines(cols, rows, state = '') {
     const out = [], put = (lead, more, text) => { let l = lead, n = [...lead].reduce((a, c) => a + wide(c), 0); for (const w of text.split(/(?<= )/)) { const m = [...w].reduce((a, c) => a + wide(c), 0); if (n + m > cols - 4 && l !== lead) { out.push(l.trimEnd()); l = more; n = more.length; } l += w; n += m; } out.push(l.trimEnd()); };
     const done = (i) => { const s = this.st[i]; return s.one >= 0 || s.mine || s.on.size > 0; };
+    /** 접혀서 안 보이는 선택지의 수 */
+    let hid = 0;
     out.push(this.qs.length === 1 ? `  Ask · ${this.qs[0].header}` : `  Ask  ${this.qs.map((q, i) => `${q.header}${done(i) ? ' ✔' : ''}`).join('   ')}   Submit`, '');
     let help = '↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel';
     if (this.last) {
@@ -64,9 +66,12 @@ export class Ask {
     } else {
       const q = this.qs[this.at], s = this.st[this.at], free = q.options.length, ask = q.shown ?? q.question, many = ask.includes('\n') || [...ask].reduce((a, c) => a + wide(c), 0) > cols - 6;
       for (const l of ask.split('\n')) put(many ? '  │ ' : '  ', '  │ ', l);
-      const row = (k, text) => { const box = q.multiSelect ? `[${s.on.has(k) ? '✔' : ' '}] ` : ''; put(`  ${!state && s.row === k ? '❯' : ' '} ${k + 1}. ${box}`, q.multiSelect ? '           ' : '       ', `${text}${!q.multiSelect && s.one === k ? ' ✔' : ''}`); };
-      q.options.forEach((o, k) => { row(k, o.label); if (o.description) put(q.multiSelect ? '           ' : '       ', q.multiSelect ? '           ' : '       ', o.description); });
-      row(free, s.text || FREE);
+      // 낮은 칸에서는 커서가 있는 쪽 몇 개만 보인다. 9~26줄에서 하나씩 잰 규칙이다
+      const n = Math.max(1, Math.floor((rows - 8) / 2)), from = Math.max(0, Math.min(s.row, free) - n + 1), in_ = (k) => k >= from && k < from + n;
+      hid = Math.max(0, free + 1 - n);
+      const row = (k, text) => { const box = q.multiSelect ? `[${s.on.has(k) ? '✔' : ' '}] ` : ''; put(`  ${!state && s.row === k ? '❯' : k === from && k ? '↑' : k === from + n - 1 && k < free ? '↓' : ' '} ${k + 1}. ${box}`, q.multiSelect ? '           ' : '       ', `${text}${!q.multiSelect && s.one === k ? ' ✔' : ''}`); };
+      q.options.forEach((o, k) => { if (!in_(k)) return; row(k, o.label); if (o.description) put(q.multiSelect ? '           ' : '       ', q.multiSelect ? '           ' : '       ', o.description); });
+      if (in_(free)) row(free, s.text || FREE);
       if (q.multiSelect) out.push(`  ${s.row === free + 1 ? '❯' : ' '}    ${this.qs.length > 1 ? 'Next' : 'Submit'}`);
       help = s.row === free ? `↑/↓ to navigate · enter to ${q.multiSelect ? 'confirm' : 'submit'} · ctrl+g to edit in Vim · esc to cancel` : `↑/↓ to navigate · ${this.qs.length > 1 ? '←/→ to switch · ' : ''}${q.multiSelect ? 'space to toggle' : 'enter to select'} · esc to cancel`;
     }
@@ -77,8 +82,8 @@ export class Ask {
     else { const cut = help.length + 2 > cols ? help.lastIndexOf(' ', cols - 3) : -1; foot.push(`  ${cut < 0 ? help : help.slice(0, cut)}`, ...(cut < 0 ? [] : [`  ${help.slice(cut + 1)}`])); }
     // 창이 칸보다 크면 위를 자르고, 몇 줄 잘랐는지 아래에 적는다
     const room = rows - foot.length - 2;
-    if (out.length <= room) return ['─'.repeat(cols - 1), ...out, '', ...foot];
+    if (out.length <= room) return ['─'.repeat(cols - 1), ...out, hid ? `  +${hid} more option${hid > 1 ? 's' : ''}` : '', ...foot];
     const seen = out.filter(Boolean), gone = seen.length - (rows - foot.length - 2);
-    return [...seen.slice(Math.max(gone, 0)), ` ↑ ${Math.max(gone, 1)} more lines`, ...foot];
+    return [...seen.slice(Math.max(gone, 0)), ` ↑ ${Math.max(gone, 1)} more lines${hid ? ` · +${hid} more option${hid > 1 ? 's' : ''} · Option ${this.st[this.at].row + 1} selected` : ''}`, ...foot];
   }
 }
