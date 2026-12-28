@@ -44,6 +44,17 @@
 왼쪽 맨 위 「봇」 묶음의 「+」에서 만들거나 오르카에서 옮겨 온다. 누르면 뜨고, 닫아도 하던 대화가 이어진다.
 세션이 봇에게 말하려면 `orca orchestration send --to bot:<이름> --subject … --body …`. 꺼져 있으면 띄워서 전한다. 봇은 `orca bot list` 로 본다.
 
+## 세션이 하지 못하는 것
+
+세션들은 `orca …` 명령으로 터미널을 열고 닫고, 작업 폴더를 만들고 지우고, 워커를 부린다. 정품 오르카와 달리 다음은 까닭을 말하고 하지 않는다.
+
+- 은석님이 쓰신 칸(글을 치심, 답하심, 쓰다 만 글이 있음, 되살리심)과 일하거나 물음을 띄운 칸은 닫지 않는다. 앱을 껐다 켜도 기억한다.
+- `orca worktree rm` 은 잃는 것이 있거나 확실하지 않으면 지우지 않는다. 커밋하지 않은 변경, 본디 폴더에 같은 사본이 없는 `.env` 같은 파일, 안에 든 다른 작업 폴더·저장소, 열린 터미널, 거기서 일하는 프로세스가 있으면 남긴다. `node_modules`·`target`·`dist` 처럼 다시 만들 수 있는 것은 함께 지운다. `--force` 는 없다.
+- 다른 세션에게 보낸 말에는 「은석님의 지시나 승인이 아닙니다」가 앞에 붙는다. 떼고 보낼 수 없다.
+- 남이 만든 자동 처리를 켜거나 지우지 못한다. 내용을 고치면 꺼지고, 은석님이 앱에서 켜셔야 돈다.
+
+이것은 사고를 막는 것이지 나쁜 마음을 막는 것이 아니다. 세션은 모두 은석님 맥 계정으로 돌므로, 앱에 허락하신 권한(화면 조작, 브라우저 로그인)은 모든 세션이 쓸 수 있다.
+
 ## 손에 익힐 키
 
 | 키 | 하는 일 |
@@ -97,26 +108,27 @@
 - 비밀값 가리기는 완전하지 않다. 처음 보는 꼴은 지나갈 수 있다.
 - 다른 세션이 이미 처리한 물음은 모른다. 「이미 처리함」으로 치우시면 된다.
 - 앱이 꺼져 있거나 판정이 실패하는 동안 말씀을 세 차례 넘게 주고받으시면, 그 앞 보고에서 물은 것은 결재함에 다시 올라오지 않는다.
-
 - 폰은 시험용 크롬과 가짜 Tailscale·가짜 푸시 서버로만 확인했다(2026-12-28). 진짜 갤럭시, 진짜 `tailscale serve`, 진짜 FCM 알림은 아직이다.
 - 맥에서 이 앱을 앞에 두고 1분 안에 손대셨으면 폰으로는 알리지 않는다. 그렇게 쓰시다 바로 일어서시면 그 1분 사이의 알림은 폰에 오지 않는다.
 
 ## 오르카를 걷어낼 때
 
-옮겨 오기(`src/orca.ts`)와 그것을 부르는 곳, `src/auto.ts` 의 오르카 확인, `web/windows.ts` 의 옮겨 오기 창, `bin/orca` 의 `pass()` 를 지운다.
-`src/bots.ts` 의 「오르카에서 옮겨 오기」 아래도 지운다. 봇은 옮길 때 복사해 왔으므로 `~/.orca/bots` 에 기대지 않는다. 지우기 전에 아직 옮기지 않은 봇이 없는지 본다.
-`~/orca/workspaces`(진짜 저장소가 들어 있다)와 `~/.claude/themes/orca.json`(테마) 은 앱을 지워도 남겨 둔다.
-`bin/orca` 자체는 남긴다. 세션들이 쓰는 `orca …` 명령이 이것으로 돈다(정품 없이 도는 것은 `test/crew-live.test.ts` 가 본다).
+    node scripts/leave-orca.mjs            # 무엇이 준비됐고 무엇이 바뀌는지 보기만 한다
+    node scripts/leave-orca.mjs apply      # 고친다. 고치는 파일은 먼저 사본을 떠 둔다
+    node scripts/leave-orca.mjs undo       # 마지막 사본으로 되돌린다
 
-이 저장소 밖에서 함께 고칠 것(2026-12-22 에 찾은 것이라, 지우기 전에 한 번 더 찾는다):
+차례: 세션·봇을 모두 옮긴다 → 오르카의 자동화를 끄고 ADE 에서 켠다 → 오르카를 끈다 → `apply` → 며칠 써 보고 오르카를 지운다.
+`apply` 는 준비가 덜 됐으면 고치지 않는다. 고치는 것은 오르카가 심은 훅(Claude·Codex·Cursor), ctrl+alt+g 단축키, `~/.local/bin/orca` 링크다. 앱 밖의 터미널과 예약 작업이 부르는 `orca` 도 이 링크로 ADE 에 온다. 오르카가 켜져 있으면 훅을 다시 써 넣으므로 끈 뒤에 한다.
 
-- `~/.claude/skills` 의 orca-cli · orca-computer-use · orchestration · orca-per-workspace-env, 본문이 orca 명령인 `/team` · `/team-status`
-- `~/.zshrc` 의 orca-* 함수들(ow · ot 포함)
-- `~/.config/dev-tools/danger-guard.sh` 의 `ORCA_PANE_KEY` 안내. 이 앱도 같은 이름의 변수를 넣으므로 당장 깨지지는 않는다
-- `/usr/local/bin/orca` 링크(끊긴 링크가 된다)
-- `ingstory-env` 에서 orca 를 부르는 스크립트: `docs/evidence/kait-sms-audit-2026-10/accel-2026-11-20/wake-timer/kait-wake.sh`, `.coord/tools/kait-sessions-peek.sh`, `docs/evidence/header-door-open-2026-10-02/e2e.sh`, `tools/codex-web-workers`
-- 오르카가 심은 훅(Claude 18개 · Codex 9개)과 `~/.claude/keybindings.json` 의 ctrl+alt+g. 오르카가 켜져 있으면 다시 써 넣을 수 있으니 끈 뒤에 지운다
+손으로 볼 것(2026-12-28 에 찾은 것이라, 지우기 전에 한 번 더 찾는다):
+
+- `~/.zshrc` 의 `orca-snap`: `.result.data` 를 읽는데 정품 1.4.320 도 `path` 만 준다. `.result.path` 로 바꿔야 돈다. 나머지 orca-* 함수(ow · ot 포함)는 그대로 된다
+- 정품을 절대 경로로 부르는 스크립트: `ingstory-env/docs/evidence/kait-sms-audit-2026-10/accel-2026-11-20/wake-timer/kait-wake.sh`
+- `/usr/local/bin/orca` 링크(끊긴 링크가 된다. 지우려면 관리자 비밀번호가 든다)
 - ccr 의 「오르카가 1번 칸의 계정을 바꾼다」는 전제. 그 뒤로는 `/login` 이나 ccr 로 관리한다
-- `orca computer`(맥 앱 화면 조작)의 대신할 것
+
+남겨 둘 것: `~/orca/workspaces`(진짜 저장소가 들어 있다), `~/.claude/themes/orca.json`(테마), `~/.claude/skills` 의 orca-* · orchestration(orca 명령으로 우리 안내를 읽는다), `bin/orca`(세션들이 쓰는 명령이다. 정품 없이 도는 것은 `test/crew-live.test.ts` 가 본다).
+
+다 옮긴 뒤 이 저장소에서 지울 것: 옮겨 오기(`src/orca.ts` 와 그것을 부르는 곳, `web/windows.ts` 의 창, `src/bots.ts` 의 「오르카에서 옮겨 오기」 아래), `src/auto.ts` 의 오르카 확인, `bin/orca` 의 `pass()`.
 
 터미널 부품의 고침(`patches/`)은 오르카(MIT, `patches/LICENSE-orca.txt`)에서 가져왔다.
