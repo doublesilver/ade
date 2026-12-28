@@ -167,14 +167,19 @@ async function hidden(t: Tree): Promise<string[]> {
 // 정품(MIT, patches/LICENSE-orca.txt)의 regenerable-local-paths.ts·worktree-at-risk-local-files.ts 에서 옮겨 줄였다
 // 도구만 쓰는 이름은 통째로 넘긴다. 그 안에는 남의 꾸러미가 넣은 열쇠·문서 예시가 많아 훑지 않는다
 const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nyc_output', 'playwright-report']);
-/** 시험 도구(Playwright)가 test-results 에 적는 이름. 이 밖의 것은 사람이 모아 둔 증거일 수 있다 */
-const TESTED = /^(?:\.last-run\.json|trace\.zip|error-context\.md|test-(?:failed|finished)-\d+\.png|video(?:-\d+)?\.webm|[\w-]+-(?:actual|expected|diff|previous)\.png|.+\.(?:json|xml|html))$/;
-// 사람이 파일을 넣어 두기도 하는 이름은 안을 훑어 PRECIOUS 만 견준다
+// 사람이 파일을 넣어 두기도 하는 이름은 안을 훑어, 다시 만들 수 있다고 아는 것만 넘긴다
 const MIXED = new Set(['dist', 'build', 'out', 'vendor', 'coverage', 'test-results']);
-const PRECIOUS = /^\.env|\.(pem|key|p8|p12|jks|keystore|hwpx?|docx?|xlsx?|pptx?|pdf|db|sqlite3?|sql|csv)$/i;
-/** 빌드가 낸 것. 이런 것이 하나도 없는 out·build 는 사람이 모아 둔 폴더라, 그때는 KEPT 도 아깝다 */
-const MADE = /\.(?:[cm]?[jt]sx?|css|map|wasm|node|woff2?|ttf|o|a|so|dylib|dll|exe|class|jar|aar|dex|apk|aab|ipa|dmg|pyc?|rb|go|rs|php|java|kt|swift|cc?|cpp|h|hpp|xml|info|plist)$/i;
-const KEPT = /\.(?:md|txt|jsonl?|html?|zip|t?gz|png|jpe?g|gif|webp|heic|svg|mov|mp4|webm|m4a|mp3|wav)$/i;
+const KEY = /^\.env|\.env$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.(?:npmrc|netrc|pgpass)$|^(?:credentials|secrets?|service[-_]?account|client_secret).*\.json$|\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx?|mobileprovision|provisionprofile|ppk|ovpn)$/i;
+/** 꾸러미가 넣어 둔 예시와 공개 인증서 묶음 */
+const SAMPLE = /^\.env\..*(?:example|sample|dist)$|^cacert\.pem$/;
+/** 시험 도구가 test-results 에 스스로 적는 이름. 이 밖의 것은 사람이 모아 둔 증거일 수 있다 */
+const TESTED = /^(?:\.last-run\.json|trace\.zip|error-context\.md|test-(?:failed|finished)-\d+\.png|video(?:-\d+)?\.webm|(?:results|junit)\.(?:json|xml)|TEST-[\w.$-]+\.xml)$/;
+/** 화면 견주기 그림. 사람도 이렇게 이름 짓기에, 도구가 실패를 적은 폴더에서만 도구의 것으로 본다 */
+const SHOT = /^[\w-]+-(?:actual|expected|diff|previous)\.png$/, FAILED = /^(?:trace\.zip|error-context\.md|test-failed-\d+\.png)$/;
+/** 도구만 쓰는 꼴(뒤의 것은 번들러의 해시 이름과 istanbul). 이것이 있어야 빌드가 낸 폴더로 본다 */
+const MADE = /\.(?:map|d\.[cm]?ts|class|o|dex|py[co])$|[-.](?:(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{8}|(?=[a-f]*\d)(?=\d*[a-f])[\da-f]{8,20})\.(?:[cm]?js|css|woff2?)$|(?:^|\/)assets\/[^/]+-[\w-]{8}\.(?:js|css)$|(?:^|\/)(?:lcov\.info|clover\.xml|cobertura-coverage\.xml|coverage-final\.json|block-navigation\.js)$/;
+/** 빌드도 내고 사람도 만드는 것. 빌드가 낸 폴더일 때만 넘긴다. 빌드가 내지 않는 문서·영상·압축은 넣지 않는다 */
+const SIDE = /\.(?:[cm]?js|css|html?|json|txt|xml|webmanifest|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|wasm|node|a|so|dylib|dll)$/i;
 const REMADE = ['.DS_Store', 'Thumbs.db', 'desktop.ini', '.eslintcache', 'next-env.d.ts', '.flutter-plugins', '.flutter-plugins-dependencies', 'Generated.xcconfig', 'flutter_export_environment.sh'];
 // .omc 는 기록(state·logs)만 넘긴다. 계획·인계·메모는 사람이 읽는 것이다
 const rebuilt = (rel: string, dir: boolean) => (dir ? REBUILT.has(basename(rel)) || /(^|\/)\.omc\/(state|logs)$/.test(rel) : REMADE.includes(basename(rel)) || /\.(pyc|pyo|tsbuildinfo|log)$/.test(rel));
@@ -223,23 +228,29 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
     if (rebuilt(rel, dir)) return;
     return dir && MIXED.has(basename(rel)) ? sift(rel) : see(rel);
   };
-  /** 섞인 이름의 폴더는 다시 만들 수 없는 모양의 파일만 견준다 */
+  /** 섞인 이름의 폴더는 다시 만들 수 있다고 아는 것만 넘기고 나머지를 견준다 */
   const sift = async (top: string): Promise<void> => {
-    const kept: string[] = [];
+    const kept: string[] = [], name = basename(top);
+    // 꾸러미 관리자(composer·go)가 받은 것은 다시 받으면 된다. 열쇠만 본다
+    const got = name === 'vendor' && ['autoload.php', 'modules.txt'].some((f) => existsSync(join(at, top, f)));
     let made = false;
     const into = async (dir: string): Promise<void> => {
       try {
-        // 꾸러미 관리자(composer·go)가 받은 것이다. 그 안의 열쇠·문서는 남의 예시다
-        if (basename(top) === 'vendor' && dir === top && ['autoload.php', 'modules.txt'].some((f) => existsSync(join(at, top, f)))) return;
-        for (const x of await readdir(join(at, dir), { withFileTypes: true })) {
+        const all = await readdir(join(at, dir), { withFileTypes: true }), failed = all.some((x) => FAILED.test(x.name));
+        for (const x of all) {
           if (lost.length > 3 || unsure) return;
           const rel = join(dir, x.name);
           if (--seen < 0 || Date.now() > end) unsure = dir;
-          else if (basename(top) === 'test-results' && TESTED.test(x.name)) continue;
-          else if (x.isDirectory()) { if (rebuilt(rel, true)) made = true; else await into(rel); }
-          else if (PRECIOUS.test(x.name)) await see(rel);
-          else if (MADE.test(x.name)) made = true;
-          else if (KEPT.test(x.name)) kept.push(rel);
+          else if (x.isDirectory()) { if (x.name === '_next') made = true; if (!rebuilt(rel, true)) await into(rel); }
+          else if (KEY.test(x.name)) { if (!got || !SAMPLE.test(x.name)) await see(rel); }
+          else if (got || rebuilt(rel, false) || (name === 'test-results' && (TESTED.test(x.name) || (failed && SHOT.test(x.name))))) continue;
+          // 빌드는 이름에 한글이나 빈칸을 쓰지 않는다
+          else if (/[^!-~]/.test(x.name)) await see(rel);
+          else if (MADE.test(rel)) made = true;
+          // dist·build 의 js 는 표식이 없어도 컴파일한 것이다. out 에는 손으로 쓴 스크립트도 둔다
+          else if (/^(?:dist|build)$/.test(name) && /\.(?:[cm]?js|css)$/.test(x.name)) continue;
+          else if (SIDE.test(x.name)) kept.push(rel);
+          else await see(rel);
         }
       } catch { unsure = dir; }
     };
@@ -252,6 +263,21 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
   const env = (p: string) => Number(!/(^|\/)\.env[^/]*\/?$/.test(p));
   for (const p of rows.sort((a, b) => env(a) - env(b))) await enter(p.replace(/\/$/, ''), p.endsWith('/'));
   return { lost, unsure };
+}
+
+/** 이 작업 폴더만 붙들고 있는 커밋. HEAD 의 기록과 bisect·worktree·rewritten 아래 ref 는 폴더와 함께 사라진다 */
+async function stray(t: Tree): Promise<string> {
+  const mine = ['refs/bisect', 'refs/worktree', 'refs/rewritten'], tips = t.branch ? [] : ['HEAD'];
+  for (const l of (await git(t.path, 'for-each-ref', '--format=%(objecttype) %(objectname) %(refname)', ...mine)).split('\n').filter(Boolean)) {
+    const [type, sha, ref] = l.split(' ');
+    if (type !== 'commit') return `커밋이 아닌 것을 붙든 ref 가 여기에만 있습니다(${ref}). 다른 이름으로 옮기거나 지운 뒤 다시 하십시오`;
+    tips.push(sha);
+  }
+  // 떨어진 HEAD 를 떠난 자리만 본다. amend·rebase 가 남긴 옛 커밋까지 세면 거의 모든 폴더가 걸린다
+  for (const [, sha] of (await git(t.path, 'log', '-g', '--format=%gs', 'HEAD', '--')).matchAll(/^checkout: moving from ([\da-f]{40,64}) to /gm)) tips.push(sha);
+  if (!tips.length) return '';
+  const only = (await git(t.path, 'rev-list', '--topo-order', '--max-count=1', '--ignore-missing', ...new Set(tips), '--not', ...mine.map((r) => `--exclude=${r}/*`), '--glob=refs/*')).trim();
+  return only && `어느 브랜치에도 없는 커밋이 여기에만 있습니다(${only.slice(0, 10)}). git branch <이름> ${only.slice(0, 10)} 로 브랜치를 만들어 둔 뒤 다시 하십시오`;
 }
 
 /** 지우면 잃는 것. 없으면 '' */
@@ -270,9 +296,7 @@ export async function wouldLose(t: Tree): Promise<string> {
   const { lost, unsure } = await ignored(t);
   if (lost.length) return `git 이 무시하는 파일 가운데 여기에만 있는 것이 있습니다(${some(lost)}). 필요한 것은 옮기고 나머지는 치운 뒤 다시 하십시오`;
   if (unsure) return `git 이 무시하는 파일을 다 견주지 못했습니다(${unsure} 에서 멈춤). 그 폴더를 옮기거나 치운 뒤 다시 하십시오`;
-  // bisect·worktree·rewritten 아래 ref 는 작업 폴더와 함께 사라져 커밋을 붙들지 못한다
-  if (!t.branch && !(await git(t.path, 'for-each-ref', '--format=%(refname)', '--contains', 'HEAD')).split('\n').some((r) => r && !/^refs\/(bisect|worktree|rewritten)\//.test(r))) return '어느 브랜치에도 없는 커밋이 여기에만 있습니다. 브랜치를 만들어 둔 뒤 다시 하십시오';
-  return '';
+  return stray(t);
 }
 /** 이 폴더나 그 아래를 현재 폴더로 쓰는 프로세스와 Claude. 없으면 ''. 읽지 못하면 던진다 */
 export async function holders(t: Tree): Promise<string> {
