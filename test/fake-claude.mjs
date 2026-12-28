@@ -25,6 +25,8 @@ const print = (s) => { shown.push(s); if (!history) { wipe(); out.write(`${s}\r\
 const whole = () => { out.write('\x1b[2J\x1b[3J\x1b[H'); if (history) return out.write('Showing detailed transcript · ctrl+o to toggle'); for (const s of shown) out.write(`${s}\r\n`); box(); };
 function submit(t) {
   if (t === '/quit') { rmSync(reg, { force: true }); process.exit(0); }
+  // 등록을 지우고도 잠깐 더 앞에 남아 있는 Claude
+  if (t === '/quit 천천히') { rmSync(reg, { force: true }); setTimeout(() => process.exit(0), 1200); return; }
   if (t.startsWith('/effort ')) { effort = t.slice(8); return; }
   if (t === '/clear') { sid = randomUUID(); return mark('idle'); }
   if (t.startsWith('!')) return line({ type: 'user', message: { content: `<bash-input>${t.slice(1)}</bash-input>` } });

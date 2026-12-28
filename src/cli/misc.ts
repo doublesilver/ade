@@ -32,7 +32,7 @@ const INSTEAD: Record<string, string> = {
   account: '계정마다의 사용량은 ccr status 로 보십시오',
   serve: '앱은 orca open 으로 켭니다',
   plugin: '이 앱에는 플러그인이 없습니다',
-  bot: '봇은 앱의 봇 화면에서 다룹니다',
+  bot: '봇을 만들고 고치는 일은 앱의 봇 자리에서 합니다. 말은 orca orchestration send --to bot:<이름> 으로 겁니다',
   project: '저장소는 orca repo list, 작업 폴더는 orca worktree list 로 보십시오',
   diff: 'git diff 를 쓰십시오',
 };

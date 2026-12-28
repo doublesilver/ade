@@ -92,7 +92,13 @@ test('봇은 부를 때 뜨고, 한 봇에 터미널은 하나다. 닫아도 하
   await say(a, '/quit');
   await wait(() => ['shell', 'cut'].includes(row(a)!.state), '꺼짐');
   assert.equal(await bots.botTerm('응석'), a);
-  await wait(() => row(a)?.state === 'idle' && row(a)!.sid === sid, '같은 칸에서 이어짐');
+  // 맥이 바쁠 때 한 번 떨어진 적이 있다(2026-12-28, 60번에 1번쯤). 다시 떨어지면 까닭을 볼 수 있게 화면을 남긴다
+  await wait(() => row(a)?.state === 'idle' && row(a)!.sid === sid, '같은 칸에서 이어짐').catch(async (e) => { throw new Error(`${e.message}\n${JSON.stringify(row(a))}\n${await terms.text(a, 30)}`); });
+  // 꺼지는 중에 부르면 다 꺼지기를 기다렸다가 잇는다. 그냥 돌려주면 빈 셸이 봇인 줄 안다
+  await say(a, '/quit 천천히');
+  await wait(() => ['shell', 'cut', 'program'].includes(row(a)!.state), '꺼지는 중');
+  assert.equal(await bots.botTerm('응석'), a);
+  await wait(() => row(a)?.state === 'idle' && row(a)!.sid === sid, '꺼지는 중에 불러도 이어짐');
 
   // 칸을 닫아도 「닫은 세션」이 아니라 봇이 기억한다
   await hub.close(a, true);

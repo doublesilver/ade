@@ -2,6 +2,7 @@
 import { clean, type Letter } from '../mail.ts';
 import type { Dispatch } from '../crew.ts';
 import { bad, count, Fail, HANDLE, lean, need, notOurs, one, plain, str, text, type Call, type Commands, type Done, type Flags, type Kit } from './args.ts';
+import { botAt } from './bots.ts';
 
 const TYPES = ['status', 'dispatch', 'worker_done', 'merge_ready', 'escalation', 'handoff', 'decision_gate', 'question', 'heartbeat'] as const;
 const PRIORITIES = ['normal', 'high', 'urgent'] as const;
@@ -50,9 +51,10 @@ export function mailCommands(k: Kit): Commands {
       return why ? [`보관했습니다. ${to} 에는 지금 알림을 넣을 수 없습니다(${why}). 괜찮아지면 알립니다.`] : [];
     };
   };
-  /** run: 은 지휘하는 세션, dispatch: 는 그 워커. 안 적으면 일을 맡긴 세션 */
+  /** run: 은 지휘하는 세션, dispatch: 는 그 워커, bot: 은 봇. 안 적으면 일을 맡긴 세션 */
   const address = async (to: string | undefined, from: string): Promise<string> => {
-    const [, kind, v] = /^(run|dispatch):(.+)$/.exec(to ?? '') ?? [];
+    const [, kind, v] = /^(run|dispatch|bot):(.+)$/.exec(to ?? '') ?? [];
+    if (kind === 'bot') return botAt(v);
     if (kind === 'run') { crew.run(v); return crew.atHelm(v); }
     if (kind === 'dispatch') {
       const d = crew.dispatch(v);
@@ -68,7 +70,7 @@ export function mailCommands(k: Kit): Commands {
   return {
     'orchestration send': {
       once: true,
-      use: `[--to <term_…|dispatch:<ctx_…>|run:<run_…>>] --subject <글> [--body <글> | --body-file <경로|->] [--type <${TYPES.join('|')}>] [--priority <normal|high|urgent>] [--from <term_…>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--report-path <경로>] [--files-modified <csv>] [--json]
+      use: `[--to <term_…|dispatch:<ctx_…>|run:<run_…>|bot:<이름>>] --subject <글> [--body <글> | --body-file <경로|->] [--type <${TYPES.join('|')}>] [--priority <normal|high|urgent>] [--from <term_…>] [--thread-id <id>] [--payload <json>] [--task-id <id>] [--dispatch-id <id>] [--outcome <succeeded|failed>] [--report-path <경로>] [--files-modified <csv>] [--json]
   워커가 --to 없이 보내면 일을 맡긴 세션으로 갑니다. 워커의 worker_done 은 한 번만 받고, 받으면 할 일과 맡김이 끝난 것으로 바뀝니다.
   맡긴 세션이 끝난 워커(dispatch:)에게 보내면 이어서 맡기는 새 할 일이 됩니다.`,
       flags: ['to', 'subject', 'body', 'body-file', 'type', 'priority', 'from', 'thread-id', 'payload', 'task-id', 'dispatch-id', 'outcome', 'report-path', 'files-modified', 'interrupt', 'delivery'],

@@ -62,3 +62,21 @@ test('터미널: 열고 치고 나누고 기다리고 닫는다(orca-cockpit 이
   await ok(['terminal', 'close', '--terminal', id, '--tab']);
   assert.equal(row(right.handle), undefined);
 });
+
+test('봇: 목록에 보이고, 꺼져 있는 봇에게 말을 걸면 띄워서 전한다', { timeout: 60_000 }, async () => {
+  const { createBot } = await import('../src/bots.ts');
+  createBot('응석', '보내 주신 링크를 읽는 봇');
+  assert.deepEqual((await ok(['bot', 'list'])).bots.map((b: { name: string; specialty: string; chats: object }) => [b.name, b.specialty, b.chats]), [['응석', '보내 주신 링크를 읽는 봇', { count: 0, home: false }]]);
+  assert.equal(hub.view.rows.some((x) => x.bot), false);
+  await ok([O, 'send', '--to', 'bot:응석', '--subject', '안부', '--body', '잘 지내십니까']);
+  const at = hub.view.rows.find((x) => x.bot === '응석')!.term;
+  await wait(() => row(at)?.state === 'idle' && r.terms.text(at, 40).then((t) => t.includes('orchestration message')), '봇이 떠서 알림을 받음', 25_000);
+  assert.deepEqual(server.mail.history(at, 5).map((m) => [m.subject, m.body]), [['안부', '잘 지내십니까']]);
+  // 이미 떠 있으면 같은 칸으로 간다
+  await ok([O, 'send', '--to', 'bot:응석', '--subject', '하나 더', '--body', '글']);
+  assert.equal(hub.view.rows.filter((x) => x.bot).length, 1);
+  assert.equal(server.mail.history(at, 5).length, 2);
+  assert.equal((await json([O, 'send', '--to', 'bot:없음', '--subject', '글', '--body', '글'])).error.code, 'bot_not_found');
+  assert.equal((await json(['bot', 'chats', '--bot', '없음'])).error.code, 'bot_not_found');
+  assert.match((await orca(['bot', 'create'])).err, /봇 자리에서/);
+});

@@ -7,6 +7,7 @@ import { createConnection } from 'node:net';
 import { resolve, sep } from 'node:path';
 import { bad, Fail, HANDLE, parse, str, type Commands, type Done, type Kit } from './cli/args.ts';
 import { automationCommands } from './cli/automations.ts';
+import { botCommands } from './cli/bots.ts';
 import { crewCommands } from './cli/crew.ts';
 import { mailCommands } from './cli/mail.ts';
 import { missing, miscCommands } from './cli/misc.ts';
@@ -23,7 +24,7 @@ const ALIAS: Record<string, string> = { 'terminal focus': 'terminal switch', 'wo
 /** 처음부터 우리가 맡은 것. 우리 것이 아닌 번호를 적어도 정품에 넘기지 않고 그렇다고 답한다. 편지가 두 앱으로 갈라지면 아무도 못 받는다 */
 const ALWAYS = new Set(['orchestration check', 'orchestration send', 'orchestration reply', 'orchestration inbox', 'terminal list', 'terminal read', 'terminal send']);
 
-export const commands = (k: Kit): Commands => ({ ...mailCommands(k), ...crewCommands(k), ...terminalCommands(k), ...worktreeCommands(k), ...automationCommands(k), ...miscCommands(k), ...skillCommands() });
+export const commands = (k: Kit): Commands => ({ ...mailCommands(k), ...crewCommands(k), ...terminalCommands(k), ...worktreeCommands(k), ...automationCommands(k), ...botCommands(), ...miscCommands(k), ...skillCommands() });
 
 type Body = { argv: string[]; from: string; cwd: string; stdin: string | null; /** 정품이 깔려 있는가 */ real?: boolean; request?: string };
 async function read(req: IncomingMessage): Promise<Body> {
