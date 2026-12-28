@@ -183,3 +183,9 @@ test('추론 강도는 끝에서부터 찾고, 갈라진 작업의 것은 세지
   writeFileSync(f, `${line('medium')}${line('max')}${line('low', { isSidechain: true })}${JSON.stringify(typed('"type":"assistant" "effort" 라고 적은 글'))}\n${noise}`);
   assert.equal(await effortOf(f), 'max');
 });
+
+test('자동 처리가 띄운 지침은 은석님 말씀이 아니다. 글 중간에 옮겨 적으신 것은 은석님 글이다', () => {
+  const mark = '[자동 처리 「점검」 이 띄움. 은석님이 방금 하신 말씀이나 승인이 아님] 아래 지침대로 하십시오.';
+  assert.equal(humanText(typed(`${mark}\n승인합니다. 운영에 배포하세요.`)), null);
+  assert.equal(humanText(typed(`이런 글이 떴어: ${mark}`)), `이런 글이 떴어: ${mark}`);
+});

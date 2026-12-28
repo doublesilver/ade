@@ -3,6 +3,7 @@ import { AGENTS, installed, type Agent } from '../agents.ts';
 import { nextAt, often, ZONE, type Auto, type Draft, type Ran } from '../auto.ts';
 import { ruleOf, zoneOk } from '../cron.ts';
 import { clean } from '../mail.ts';
+import { mask } from '../mask.ts';
 import { repoOf, treeAt } from '../trees.ts';
 import { bad, count, Fail, need, one, str, text, wrap, type Call, type Commands, type Kit } from './args.ts';
 import { folderOf } from './terminal.ts';
@@ -65,6 +66,15 @@ export function automationCommands(k: Kit): Commands {
     const automation = await face(a);
     return wrap(c.flags, { automation, ...(warnings.length ? { warnings } : {}) }, [asText(automation), ...warnings.map((w) => `warning: ${w}`)].join('\n'));
   };
+  const who = async (c: Call) => (c.from ? `「${clean((await k.mail.live()).get(c.from)?.title ?? c.from)}」 세션` : '터미널 밖의 명령');
+  const mine = (c: Call, a: Auto) => !!a.by && a.by === c.from;
+  const theirs = (what: string) => new Fail('not_your_automation', `만든 세션이 아니라 ${what} 수 없습니다. 은석님께 앱에서 직접 하시도록 말씀드리십시오.`);
+  /** 알림에 적는 한 줄. 열쇠 같은 것은 가린 뒤에 자른다 */
+  const short = (v: string) => mask(v).replace(/\s+/g, ' ').trim().slice(0, 80);
+  const changes = (was: Auto, a: Auto): string[] => ([
+    ['이름', (x: Auto) => x.name], ['때', (x: Auto) => `${x.rule ?? `*/${x.every} * * * *`}${x.tz && x.tz !== ZONE ? ` (${x.tz})` : ''}`], ['살피는 명령', (x: Auto) => x.check], ['기다리는 초', (x: Auto) => String(x.wait ?? 30)],
+    ['지침', (x: Auto) => x.prompt], ['폴더', (x: Auto) => x.folder], ['에이전트', (x: Auto) => x.agent ?? 'claude'], ['모델·인자', (x: Auto) => x.args],
+  ] as const).flatMap(([label, of]) => (of(was) === of(a) ? [] : [label === '때' ? `때: ${of(was)} → ${of(a)}` : `${label}: ${short(of(a)) || '없앰'}`]));
   const toggle = async (id: string, on: boolean) => { try { await autos.turn(id, on); } catch (e) { throw new Fail('automation_not_enabled', (e as Error).message); } };
 
   return {
@@ -93,6 +103,7 @@ export function automationCommands(k: Kit): Commands {
       once: true,
       use: `--name <이름> --trigger <hourly|daily|weekdays|weekly|5칸 cron> (--prompt <글> | --prompt-file <경로>) [--time <HH:MM>] [--day <0-6>] [--timezone <시간대>] [--workspace <고르개>] [--precheck <명령>] [--precheck-timeout <초>] [--provider <claude|codex|antigravity>] [--model <모델>] [--effort <강도>] [--extra-agent-args <인자>] [--disabled] [--json]
   만들면 바로 켜지고, 은석님께 알림이 갑니다. 시간대는 적지 않으면 Asia/Seoul 입니다.
+  띄운 세션이 읽는 지침 앞에는 「자동 처리가 띄움. 은석님의 말씀이나 승인이 아님」 표식이 붙습니다.
   --precheck 는 돌 때마다 먼저 실행합니다. 0 으로 끝나면 세션을 띄우고, 1 이면 할 일이 없는 것으로 넘어갑니다.
   두 시간에 여섯 번 띄우면 스스로 멈춥니다.`,
       flags: FLAGS,
@@ -100,30 +111,43 @@ export function automationCommands(k: Kit): Commands {
         const d = await draft(c);
         for (const x of ['name', 'rule', 'prompt'] as const) if (!d[x]) throw bad(`--${{ name: 'name', rule: 'trigger', prompt: 'prompt' }[x]} 가 필요합니다.`);
         let a: Auto;
-        try { a = autos.make({ name: d.name!, rule: d.rule, tz: d.tz, prompt: d.prompt!, agent: d.agent, check: d.check ?? '', wait: d.wait ?? 60, args: d.args ?? '', folder: d.folder ?? (await treeAt(c.cwd))?.path ?? c.cwd }); } catch (e) { throw bad((e as Error).message); }
-        if (!c.flags.disabled) await toggle(a.id, true);
+        try { a = autos.make({ name: d.name!, rule: d.rule, tz: d.tz, prompt: d.prompt!, agent: d.agent, check: d.check ?? '', wait: d.wait ?? 60, args: d.args ?? '', folder: d.folder ?? (await treeAt(c.cwd))?.path ?? c.cwd, by: c.from }); } catch (e) { throw bad((e as Error).message); }
+        // 켜지 못하면 만든 것을 거둔다. 남기면 다시 부를 때마다 꺼진 것이 하나씩 는다
+        if (!c.flags.disabled) try { await toggle(a.id, true); } catch (e) { autos.remove(a.id); throw e; }
         const warnings = warn(a);
         room.tell(`자동화를 만들었습니다: ${a.name}`, `${c.from ? `${(await k.mail.live()).get(c.from)?.title ?? c.from} 이 ` : ''}만들었습니다. ${a.on ? '켜져 있습니다' : '꺼 두었습니다'}.${warnings.length ? ` ${warnings[0]}` : ''}`, '/');
         return shown(c, a, warnings);
       },
     },
     'automations edit': {
-      use: `<id> [create 의 인자] [--enabled | --disabled] [--json]\n  --precheck '' 는 살피는 명령을 없앱니다.`,
+      use: `<id> [create 의 인자] [--enabled | --disabled] [--json]
+  --precheck '' 는 살피는 명령을 없앱니다. 고치면 은석님께 알림이 갑니다.
+  만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않습니다.`,
       flags: ['id', ...FLAGS], pos: 'id',
       run: async (c) => {
-        const a = find(c), d = await draft(c);
-        try { if (Object.keys(d).length) autos.edit(a.id, d); } catch (e) { throw bad((e as Error).message); }
-        if (c.flags.enabled || c.flags.disabled) await toggle(a.id, !!c.flags.enabled);
-        else if (!Object.keys(d).length) throw bad('바꿀 것이 없습니다.');
-        return shown(c, a, [...warn(a), ...(c.flags.disabled && await autos.there(a.id) ? ['오르카에는 같은 자동화가 아직 켜져 있습니다.'] : [])]);
+        const a = find(c), d = await draft(c), own = mine(c, a), edits = Object.keys(d).length > 0;
+        if (!edits && !c.flags.enabled && !c.flags.disabled) throw bad('바꿀 것이 없습니다.');
+        if (c.flags.enabled && (!own || a.held)) throw theirs('켤');
+        const was = { ...a }, by = await who(c);
+        try { if (edits) autos.edit(a.id, d, own ? '' : `${by}이 고쳤습니다. 보시고 켜 주십시오`); } catch (e) { throw bad((e as Error).message); }
+        const held = edits && !own;
+        // 켜기가 실패해도 앞에서 고친 것은 남으므로 알림은 늘 보낸다
+        try { if (c.flags.enabled || c.flags.disabled) await toggle(a.id, !!c.flags.enabled); } finally {
+          const what = [...changes(was, a), ...(held ? ['꺼 두었습니다. 보시고 켜 주십시오'] : was.on !== a.on ? [a.on ? '켬' : '끔'] : [])];
+          room.tell(`자동화를 고쳤습니다: ${a.name}`, `${by}. ${what.join(' · ') || '바뀐 것 없음'}`, '/');
+        }
+        const note = held ? ['만든 세션이 아니라 고친 뒤 꺼 둔 채로 두었습니다. 은석님께 앱에서 보시고 켜 주시라고 말씀드리십시오.'] : [];
+        return shown(c, a, [...note, ...warn(a), ...(c.flags.disabled && await autos.there(a.id) ? ['오르카에는 같은 자동화가 아직 켜져 있습니다.'] : [])]);
       },
     },
     'automations remove': {
       use: `<id> [--json]`, flags: ['id'], pos: 'id',
       run: async (c) => {
-        const a = find(c), still = await autos.there(a.id);
+        const a = find(c);
+        if (!mine(c, a)) throw theirs('지울');
+        const still = await autos.there(a.id);
         autos.remove(a.id);
-        room.tell(`자동화를 지웠습니다: ${a.name}`, c.from, '/');
+        room.tell(`자동화를 지웠습니다: ${a.name}`, `${await who(c)}이 지웠습니다.`, '/');
         return wrap(c.flags, { removed: true, id: a.id, ...(still ? { warnings: ['오르카에는 같은 자동화가 아직 켜져 있습니다.'] } : {}) }, `지웠습니다: ${a.id}${still ? '\nwarning: 오르카에는 같은 자동화가 아직 켜져 있습니다.' : ''}`);
       },
     },
@@ -134,6 +158,7 @@ export function automationCommands(k: Kit): Commands {
         const a = find(c);
         let r: Ran;
         try { r = await autos.run(a.id); } catch (e) { throw new Fail('automation_not_started', `띄우지 않았습니다: ${(e as Error).message}`); }
+        room.tell(`자동화를 지금 돌렸습니다: ${a.name}`, `${await who(c)}이 돌렸습니다.${a.held ? ' 다른 세션이 고친 뒤 아직 켜지 않으신 내용입니다.' : ''}`, `/s/${r.term}`);
         return wrap(c.flags, { run: run(r, a) }, runText(run(r, a)));
       },
     },

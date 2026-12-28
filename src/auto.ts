@@ -2,7 +2,7 @@
 // 세션은 다른 세션과 똑같이 목록에 보이고, 물을 것이 있으면 결재함에 올라온다.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { line, type Agent } from './agents.ts';
@@ -10,6 +10,7 @@ import { next } from './cron.ts';
 import { mask } from './mask.ts';
 import { orca, ORCA_CLI } from './orca.ts';
 import { keep, log, readState, stateDir } from './state.ts';
+import { autoMark } from './words.ts';
 
 export type Auto = {
   id: string; name: string; on: boolean;
@@ -31,6 +32,10 @@ export type Auto = {
   /** 켠 때. 정해진 시각에 도는 것은 이 뒤의 첫 때를 기다린다 */
   since?: number;
   made?: number; edited?: number;
+  /** 만든 세션의 터미널 번호. 은석님이 옮겨 오신 것과 예전 것은 비어 있고, 어느 세션의 것도 아니다 */
+  by?: string;
+  /** 만든 세션이 아닌 곳에서 고쳤다. 은석님이 앱에서 켜셔야 풀린다 */
+  held?: boolean;
   /** 잇달아 살피지 못한 횟수와, 살피지 못했거나 스스로 멈춘 까닭 */
   bad: number; why: string;
   /** 띄운 세션. 최근 것이 앞이다 */
@@ -56,19 +61,30 @@ const MANY = 6, WITHIN = 2 * 3600_000;
 /** 맥이 자느라 지나친 때는 이 안에 깨면 한 번 한다. 정품과 같은 12시간 */
 const LATE = 12 * 3600_000;
 const KEEP_RUNS = 100;
+const HOUR = 3600_000;
+/** 60을 나누는 간격. 나머지는 매시 처음부터 다시 세는 cron 과 어긋난다(*\/7 은 56분 다음이 정각) */
+const EVEN = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30];
 
 /** 「*\/5 * * * *」 처럼 n분마다 도는 규칙이면 n, 아니면 0 */
-const minutes = (rule = '') => Number(/^\*\/(\d+) \* \* \* \*$/.exec(rule)?.[1] ?? (rule ? 0 : NaN));
+const minutes = (rule = '') => { const n = Number(/^\*\/(\d+) \* \* \* \*$/.exec(rule)?.[1]); return EVEN.includes(n) ? n : rule ? 0 : NaN; };
 export const nextAt = (a: Pick<Auto, 'every' | 'rule' | 'tz' | 'at' | 'since'>): number | null => (minutes(a.rule) === 0 ? next(a.rule!, a.tz ?? ZONE, Math.max(a.at, a.since ?? 0)) : a.at + a.every * 60_000);
 export const ZONE = 'Asia/Seoul';
 /** 언제 도는지 한 마디 */
 export function spoken(every: number, rule = ''): string {
   if (minutes(rule) !== 0) return `${every}분마다`;
   const [m, h, d, mo, w] = rule.split(' '), at = `${h.padStart(2, '0')}:${m.padStart(2, '0')}에`;
+  const step = h === '*' && d === '*' && mo === '*' && w === '*' && Number(/^\*\/(\d+)$/.exec(m)?.[1]);
+  if (step) return step < 60 ? `매시 0분부터 ${step}분마다` : '매시 0분에';
   if (!/^\d+$/.test(m) || d !== '*' || mo !== '*') return `정해진 때(${rule})마다`;
   if (h === '*' && w === '*') return `매시 ${m}분에`;
   const day = w === '*' ? '매일' : w === '1-5' ? '평일' : /^[0-7]$/.test(w) ? `매주 ${'일월화수목금토일'[Number(w)]}요일` : '';
   return /^\d+$/.test(h) && day ? `${day} ${at}` : `정해진 때(${rule})마다`;
+}
+/** 그때 앞뒤로 도는 사이가 한 시간 이상인가. 하루의 마지막 회차 하나만 보고 드문 것으로 치지 않게 두 사이를 본다 */
+function rare(a: Auto, slot: number): boolean {
+  if (minutes(a.rule) !== 0) return a.every >= 60;
+  const one = next(a.rule!, a.tz ?? ZONE, slot), two = one && next(a.rule!, a.tz ?? ZONE, one);
+  return !!two && Math.min(one! - slot, two - one!) >= HOUR;
 }
 /** 이 규칙이면 두 시간에 몇 번을 도는가 */
 export function often(rule: string, zone: string, now = Date.now()): number {
@@ -114,17 +130,23 @@ export class Autos {
       this.#looking.add(a.id);
       a.at = now;
       try {
-        if (a.rule && minutes(a.rule) === 0 && now - due > LATE) return this.#note(a, 'skipped_missed', due, 'scheduled', { error: '맥이 꺼져 있거나 자는 사이에 12시간 넘게 지났습니다' });
+        // 가장 오래 밀린 때가 아니라 12시간 안에 지나간 때가 있는지를 본다. 있으면 몇 번을 놓쳤든 한 번 한다
+        let slot = due;
+        if (a.rule && minutes(a.rule) === 0 && now - due > LATE) {
+          const recent = next(a.rule, a.tz ?? ZONE, now - LATE - 1);
+          if (recent === null || recent > now) return this.#note(a, 'skipped_missed', due, 'scheduled', { error: '맥이 꺼져 있거나 자는 사이에 12시간 넘게 지났습니다' });
+          slot = recent;
+        }
         const from = Date.now(), r = a.check ? await look(a.check, a.folder, a.wait ?? 30) : { code: 0, why: '', late: false };
         const check = a.check ? { command: a.check, exitCode: r.code, timedOut: r.late, durationMs: Date.now() - from } : null;
         let why = r.why, what = '살피지';
-        if (r.code !== 0) this.#note(a, 'skipped_precheck', due, 'scheduled', { error: why, check });
-        else if (a.on) try { await this.#start(a, now, 'scheduled', check); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', due, 'scheduled', { error: why, check }); }
+        if (r.code !== 0) this.#note(a, 'skipped_precheck', slot, 'scheduled', { error: why, check });
+        else if (a.on) try { await this.#start(a, now, 'scheduled', check); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
         if (a.on) {
           a.bad = why ? a.bad + 1 : 0;
           a.why = why;
-          // 한두 번은 잠깐 끊긴 것일 수 있다. 잇달아 못 하면 할 일이 쌓여도 모르므로 한 번 알린다
-          if (a.bad === 3) this.#do.tell(`「${a.name}」을 ${what} 못하고 있습니다`, why);
+          // 잦은 것의 한두 번은 잠깐 끊긴 것일 수 있다. 띄엄띄엄 도는 것은 세 번을 기다리면 며칠이 간다
+          if (why && a.bad === (rare(a, slot) ? 1 : 3)) this.#do.tell(`「${a.name}」을 ${what} 못하고 있습니다`, why);
         }
       } finally {
         this.#looking.delete(a.id);
@@ -147,18 +169,21 @@ export class Autos {
   there = async (id: string): Promise<boolean> => this.orca() && (await inOrca().catch(() => [])).some((x) => x.id === id && x.enabled);
   async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null): Promise<Ran | null> {
     const { wait, halt } = await this.#block(a, now);
+    // 묻는 사이에 꺼졌으면(다른 세션이 고친 때) 새 지침으로 띄우지 않는다
+    if (trigger === 'scheduled' && !a.on) return null;
     // 손으로 돌리는 것은 부른 쪽에 까닭을 말하면 되고, 켜 둔 것까지 끌 일은 아니다
     if (trigger === 'manual' && (wait || halt)) throw new Error(wait ?? halt);
     if (wait) { this.#note(a, 'skipped_unavailable', now, trigger, { error: wait, check }); return null; }
     if (halt) { this.#halt(a, halt); return null; }
-    const file = join(stateDir('autos'), `${a.id.replace(/[^\w-]/g, '')}.txt`);
-    writeFileSync(file, a.prompt, { mode: 0o600 });
+    const file = this.#file(a.id);
+    writeFileSync(file, `${autoMark(a.name)}\n${a.prompt}`, { mode: 0o600 });
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다
     const term = await this.#do.open(a, line(a.agent ?? 'claude', { args: a.args }, file));
     a.ran = [{ term, at: now }, ...a.ran].slice(0, 20);
     log('자동 처리', '');
     return this.#note(a, 'dispatched', now, trigger, { term, check });
   }
+  #file = (id: string): string => join(stateDir('autos'), `${id.replace(/[^\w-]/g, '')}.txt`);
   /** 잇달아 넘어간 것은 앞줄에 더한다. 5분마다 도는 것이 하루에 288줄씩 쌓이면 볼 수가 없다 */
   #note(a: Auto, status: Ran['status'], at: number, trigger: Ran['trigger'], more: Partial<Ran> = {}): Ran {
     const mine = this.#ran.filter((r) => r.auto === a.id), was = mine[0];
@@ -191,16 +216,18 @@ export class Autos {
     try { return (await this.#start(a, Date.now(), 'manual'))!; } finally { this.#looking.delete(id); this.#save(); }
   }
   /** 새로 만든다. 꺼진 채로 적고, 켜는 것은 turn 이 한다 */
-  make(d: Draft): Auto {
+  make(d: Draft & { by?: string }): Auto {
     const now = Date.now(), a: Auto = { ...d, id: randomUUID(), on: false, every: this.#every(d), at: 0, made: now, edited: now, bad: 0, why: '', ran: [] };
     this.#all.push(a);
     this.#save();
     return a;
   }
-  edit(id: string, patch: Partial<Draft>): Auto {
+  /** hold 는 만든 세션이 아닌 곳에서 고친 까닭. 있으면 고치면서 끈다 */
+  edit(id: string, patch: Partial<Draft>, hold = ''): Auto {
     const a = this.#find(id), now = Date.now();
-    Object.assign(a, patch, { edited: now });
-    if (patch.rule || patch.tz) Object.assign(a, { every: this.#every(a), since: now });
+    // 규칙이 틀려 던질 수 있는 셈을 먼저 한다. 반만 고쳐진 채 남지 않게
+    const again = patch.rule || patch.tz ? { every: this.#every({ ...a, ...patch }), since: now } : {};
+    Object.assign(a, patch, again, { edited: now }, hold ? { on: false, held: true, bad: 0, why: hold } : {});
     this.#save();
     return a;
   }
@@ -215,6 +242,7 @@ export class Autos {
     this.#find(id);
     this.#all = this.#all.filter((a) => a.id !== id);
     this.#ran = this.#ran.filter((r) => r.auto !== id);
+    rmSync(this.#file(id), { force: true });
     keep('auto-runs.json', this.#ran);
     this.#save();
   }
@@ -227,7 +255,7 @@ export class Autos {
       if (await theirs()) await orca('automations', 'edit', '--id', id, '--disabled').catch(() => null);
       if (await theirs()) throw new Error('오르카 쪽이 꺼지지 않아 켜지 않았습니다. 오르카에서 먼저 꺼 주세요');
     }
-    Object.assign(a, { on, bad: 0, why: '' }, on ? { at: a.check ? 0 : Date.now(), since: Date.now(), ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - WITHIN) })) } : {});
+    Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now(), ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - WITHIN) })) } : {});
     log(on ? '자동 처리 켬' : '자동 처리 끔', '');
     this.#save();
     if (on) void this.tick();
