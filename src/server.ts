@@ -82,7 +82,7 @@ export function app(port: number, hub: Hub, token: string): App {
     ticket: () => ({ url: url() }),
     ...botActs(hub),
     web: (b: { term: string; go: string; page?: string; text?: string }) => steer(listed(b.term), String(b.go), String(b.page ?? ''), String(b.text ?? '')),
-    hand: async (b: { term: string; page: string; acts: Act[] }) => { await hand(listed(b.term), String(b.page), Array.isArray(b.acts) ? b.acts.slice(0, 200) : []); return {}; },
+    hand: (b: { term: string; page: string; acts: Act[] }) => hand(listed(b.term), String(b.page), Array.isArray(b.acts) ? b.acts.slice(0, 200) : []),
     phone: (b: { on: boolean }) => (b.on === true ? phone.on() : phone.off()),
     'phone-ticket': (b: { off?: boolean }) => (b.off ? phone.forget() : phone.ticket()),
     'phone-answer': (b: { id: string; ok: boolean }) => phone.answer(b.id, b.ok === true),

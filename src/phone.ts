@@ -351,7 +351,12 @@ export class Phone {
   async #screen(term: string): Promise<object> {
     const r = this.#row(term), cols = (await this.#hub.terms.list()).find((i) => i.id === r.term)?.cols;
     if (!cols) throw new Error('꺼진 터미널입니다');
-    return { text: screenText(await this.#hub.terms.text(r.term, 200), cols) };
+    // 넉넉히 읽어 가린 뒤에 자른다. 먼저 자르면 개인키의 머리줄이 잘려 나가 본문이 그대로 남는다.
+    // 터미널이 지닌 5000줄을 다 가리면 긴 값이 이어진 화면에서 서버가 1분 넘게 멈춘다. 가리는 것은 끝 300줄이고, 그 앞은 열린 채인 머리줄만 찾는다
+    const lines = (await this.#hub.terms.text(r.term, 6000)).split('\n'), tail = lines.slice(-300), before = lines.slice(0, -300).join('\n');
+    const head = [...before.matchAll(/-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----/g)].at(-1);
+    if (head && !before.includes('-----END ', head.index)) tail.unshift(head[0]);
+    return { text: screenText(tail.join('\n'), cols).split('\n').slice(-200).join('\n') };
   }
 
   // ── 화면에 알리기

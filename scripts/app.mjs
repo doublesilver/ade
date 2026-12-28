@@ -44,6 +44,8 @@ function check(path, id, identity) {
   run('/usr/bin/codesign', '--verify', '--deep', '--strict', path);
   const got = /^Identifier=(.*)$/m.exec(signature(path, '-d', '-v'))?.[1];
   if (got !== id) throw new Error(`${path}: 서명 식별자가 ${got} 입니다(${id} 여야 합니다)`);
+  // 하드닝이 빠진 도우미는 아무 프로그램이나 코드를 끼워 띄워 그 권한을 빌린다. ADE·Host 는 걸지 않는다
+  if (id === COMPUTER.id && !/flags=\S*[(,]runtime[,)]/.test(signature(path, '-d', '-v'))) throw new Error(`${path}: 하드닝(hardened runtime) 없이 서명되었습니다`);
   // ad-hoc 은 만들 때마다 신원이 바뀐다. 이름으로 서명했으면 신원이 내용 지문이 아니라 식별자와 인증서여야 한다
   const need = signature(path, '-d', '-r-');
   if (identity !== '-' && (!need.includes(`identifier "${id}"`) || !need.includes('anchor apple'))) throw new Error(`${path}: 서명 신원이 인증서에 묶이지 않았습니다`);

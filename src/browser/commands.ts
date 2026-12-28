@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve as absolute } from 'node:path';
 import { commandNames } from './args.ts';
 import { BrowserError } from './cdp.ts';
-import { ab, attach, close, current, ensureProfile, grant, hold, mine, open, owner, resolve, reveal, save, stopProfile, targets, sync, type Tab } from './tabs.ts';
+import { ab, attach, close, current, ensureProfile, grant, hold, downloads, mine, open, owner, resolve, reveal, save, stopProfile, targets, sync, type Tab } from './tabs.ts';
 import * as format from './format.ts';
-import { ade, dropPage, idleMs, pages, privateDir, profileLabel, profiles, root, safeProfile, saveProfiles } from './state.ts';
+import { ade, dropPage, handFile, idleMs, pages, privateDir, profileLabel, profiles, readJson, root, safeProfile, saveProfiles, wantDir, writeJson, type Want } from './state.ts';
 
 export type Context = { id: string; flags: Map<string, string | true>; stdin: () => Promise<string> };
 /** result 를 `--json` 으로 그대로 내고, 아니면 text 로 옮긴다. failed 면 끝난 코드 1 */
@@ -224,22 +224,25 @@ const screenshot = (full: boolean): Handler => async (c) => {
 };
 
 async function download(t: Tab, selector: string, path: string) {
-  const dir = privateDir(ade('downloads')), cdp = t.chrome.cdp;
-  let guid = '', state = '';
-  cdp.on((method, p) => {
-    if (method === 'Browser.downloadWillBegin' && p.frameId === t.target) guid = p.guid;
-    if (method === 'Browser.downloadProgress' && p.guid === guid && p.state !== 'inProgress') state = p.state;
-  });
-  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: dir, eventsEnabled: true });
-  await call(t, ['click', selector]);
-  for (const end = Date.now() + 10_000; !guid; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_not_started', `Clicking ${selector} did not start a download within 10s.`);
-  for (const end = Date.now() + 60_000; !state; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_in_progress', 'The download is still in progress.');
-  if (state !== 'completed') throw new BrowserError('browser_download_failed', `The download was ${state}.`);
-  userDir(dirname(path));
-  copyFileSync(join(dir, guid), path);
-  secret(path);
-  rmSync(join(dir, guid), { force: true });
-  return { path };
+  const dir = privateDir(ade('downloads')), mark = join(privateDir(wantDir(t.profile)), String(process.pid));
+  const want = () => readJson<Want>(mark)!;
+  writeJson(mark, { frame: t.target } satisfies Want);
+  try {
+    await downloads(t.profile, t.chrome.pid, (a) => a.want.includes(process.pid));
+    await call(t, ['click', selector]);
+    for (const end = Date.now() + 10_000; !want().guid; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_not_started', `Clicking ${selector} did not start a download within 10s.`);
+    for (const end = Date.now() + 60_000; !want().state; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_in_progress', 'The download is still in progress.');
+    const { guid, state } = want();
+    if (state !== 'completed') throw new BrowserError('browser_download_failed', `The download was ${state}.`);
+    userDir(dirname(path));
+    copyFileSync(join(dir, guid!), path);
+    secret(path);
+    rmSync(join(dir, guid!), { force: true });
+    return { path };
+  } finally {
+    rmSync(mark, { force: true });
+    await downloads(t.profile, t.chrome.pid, (a) => !a.want.includes(process.pid)).catch(() => {});
+  }
 }
 
 // exec: 오르카 v1.4.320 protocol/agent-browser-passthrough-arguments.ts
@@ -265,6 +268,7 @@ function guard(args: string[]) {
   if (!command) throw bad('exec does not run an empty command. Put the agent-browser command first.');
   if (REFUSED.has(command)) throw bad(`exec does not run \`${command}\`. Use the typed commands.`);
   if (command === 'cookies' && sub === 'clear') throw bad('exec does not run `cookies clear`. It signs you out everywhere. Use `orca cookie delete --name <name> --domain <domain>`.');
+  if (command === 'wait' && args.includes('--download')) throw bad('exec does not run `wait --download`. Use `orca download`.');
   if (command === 'click' && args.includes('--new-tab')) throw bad('exec does not run `click --new-tab`. Use the typed tab commands.');
   if (command === 'batch') for (const step of args.slice(1)) if (step !== '--bail') guard(words(step));
 }
@@ -537,6 +541,11 @@ export const handlers: Record<string, Handler> = {
     if (c.flags.has('focus')) {
       const chrome = await reveal(tab.profile), now = pages().find((p) => p.id === tab.id)!;
       await chrome.cdp.send('Target.activateTarget', { targetId: now.target });
+      // 받기는 은석님이 「창으로 열기」로 여신 창에서만. 세션이 --focus 로 띄운 창은 막은 채다
+      if (process.env.ADE_BROWSER_BY_HAND && chrome.headed) {
+        writeJson(handFile(tab.profile), now.target);
+        await downloads(tab.profile, chrome.pid, (a) => a.hand === now.target);
+      }
     }
     return { result: { switched: index, browserPageId: tab.id }, text: (r) => `Switched to tab ${r.switched} (${r.browserPageId})` };
   },

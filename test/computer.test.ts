@@ -2,7 +2,7 @@
 // dist/ 에 진짜 도우미가 있으면(node scripts/app.mjs computer) 토큰 검사와 스스로 꺼짐도 때려 본다.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -286,4 +286,26 @@ test('진짜 도우미에는 남의 라이브러리가 끼어들지 않는다', 
   const r = spawnSync(join(REAL, 'Contents/MacOS/ade-computer-use'), [], { env });
   assert.equal(r.status, 13);
   assert.equal(readFileSync(mark, 'utf8'), 'plain\n', '막지 않는 프로그램에는 들어가고 도우미에는 들어가지 않는다');
+});
+
+// 하드닝이 빠진 채로 만들어지면 위 시험은 도우미를 다시 만든 사람만 보게 된다. 만들 때 막는다
+test('만들기는 도우미에 하드닝이 빠졌으면 실패한다', () => {
+  const dir = scratch('app-'), swift = join(dir, 'swift'), src = new URL('..', import.meta.url).pathname;
+  execFileSync('/usr/bin/cc', ['-o', join(dir, 'orca-computer-use-macos'), '-x', 'c', '-'], { input: 'int main(void){return 0;}\n' });
+  writeFileSync(swift, `#!/bin/sh\ncase "$*" in *--show-bin-path*) echo "${dir}";; esac\n`, { mode: 0o755 });
+  const script = readFileSync(join(src, 'scripts/app.mjs'), 'utf8').replaceAll("'/usr/bin/swift'", JSON.stringify(swift));
+  const build = (name: string, code: string) => {
+    mkdirSync(join(dir, name, 'scripts'), { recursive: true });
+    mkdirSync(join(dir, name, 'shell'));
+    cpSync(join(src, 'shell/icon.icns'), join(dir, name, 'shell/icon.icns'));
+    writeFileSync(join(dir, name, 'scripts/app.mjs'), code);
+    return spawnSync(process.execPath, [join(dir, name, 'scripts/app.mjs'), 'computer'], { encoding: 'utf8' });
+  };
+  const ok = build('hard', script);
+  assert.equal(ok.status, 0, ok.stderr);
+  const soft = script.replace(", '--options', 'runtime')", ')');
+  assert.notEqual(soft, script);
+  const bad = build('soft', soft);
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(bad.stderr, /하드닝/);
 });
