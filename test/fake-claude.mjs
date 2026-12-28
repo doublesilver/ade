@@ -88,7 +88,7 @@ function submit(t) {
     mark('idle');
     // 진짜는 보고를 적고 0.3초는 지나야 다음 말씀을 적는다(2,327건에서 잰 가장 짧은 사이)
     if (queue.length) setTimeout(() => submit(queue.shift()), 300);
-  }, t.includes('천천히') ? 1500 : 60);
+  }, t.includes('아주 천천히') ? 5000 : t.includes('천천히') ? 1500 : 60);
 }
 /** 방금 붙여 넣은 글에서 그림 줄을 뗀다 */
 function attach() {

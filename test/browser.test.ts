@@ -411,12 +411,13 @@ test('페이지를 열기만 해서는 파일이 받아지지 않는다. 내려�
 
 test('안 쓰면 스스로 꺼지고 프로세스가 남지 않는다. 터미널이 사라져도 같다', async () => {
   await stopAll();
-  const idle = { ADE_BROWSER_IDLE_MS: '4000' };
+  // 맥이 바쁘면 여는 데만 몇 초가 걸린다. 여는 사이에 꺼지지 않을 만큼 둔다
+  const idle = { ADE_BROWSER_IDLE_MS: '15000' };
   // 시험이 끝나면 term_gone 은 다시 부르지 않는다
   const made = await run('term_gone', ['tab', 'create', '--url', base], idle);
   assert.equal(made.code, 0, made.err + made.out);
   assert.ok(processes().length > 0);
-  await until('안 쓰는데 남아 있다', () => processes().length === 0 && daemons().every((p) => before_.includes(p)), 30_000);
+  await until('안 쓰는데 남아 있다', () => processes().length === 0 && daemons().every((p) => before_.includes(p)), 60_000);
   assert.deepEqual(readdirSync(join(browser, '.ade', 'pages')), []);
   await json('term_gone', 'tab', 'create', '--url', base);
 });
