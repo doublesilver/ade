@@ -106,7 +106,7 @@ async function main() {
   const real = fs.existsSync(REAL);
   if (alone && fs.existsSync(alone)) return run(process.execPath, [alone, ...argv], real ? { ...env, ADE_REAL_THERE: '1' } : env, real && pass);
   if (group === 'open') return open();
-  const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null, real, request: crypto.randomUUID() };
+  const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', seal: env.ADE_SEAL || '', stdin: null, real, request: crypto.randomUUID() };
   // 글을 담은 파일은 부른 쪽의 폴더와 표준입력에서 읽어 함께 보낸다
   const FILE = /^--(?:body|spec|note|prompt|question)-file(?:=|$)/;
   const i = has('--help') ? -1 : argv.findIndex((a) => FILE.test(a));

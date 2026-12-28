@@ -2,6 +2,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { launching, speaks } from '../agents.ts';
 import type { DeskTerm } from '../desk.ts';
 import { clean } from '../mail.ts';
 import { inTurn, squeeze } from '../prompt.ts';
@@ -45,6 +46,12 @@ export function terminalCommands(k: Kit): Commands {
     if (r?.state === 'window' || r?.asks) throw held('은석님의 답을 기다리는 것이 있습니다');
     if (t.id !== c.from && (!r || ['working', 'background', 'starting'].includes(r.state))) throw held('아직 일하고 있습니다');
   };
+  /** 셸에 쳐서 세션을 띄운 터미널. 아직 뜨는 중이어도 그 뒤에 친 글은 그 세션이 읽는다 */
+  const summoned = new Set<string>();
+  const line = (cmd: string): string => {
+    if (launching(cmd)?.said) throw new Fail('use_agent_launch', '치지 않았습니다: 세션을 띄우면서 할 말까지 적으면 그 세션이 은석님 말씀으로 읽습니다. orca agent launch --prompt-file <파일> 이나 orca orchestration worker-start 를 쓰십시오.');
+    return cmd;
+  };
   const face = async (t: DeskTerm, tree: Tree | null) => ({
     handle: t.id, ptyId: t.id, incarnationId: t.id, orphaned: false, worktreeId: tree?.id ?? null, worktreePath: tree?.path ?? t.folder, branch: tree ? tree.branch : t.branch, tabId: t.tab, leafId: t.id.replace(/^term_/, ''), title: t.title,
     connected: true, writable: true, lastOutputAt: t.out, preview: await room.text(t.id, 6), executionHostId: 'local', agentIdentity: t.sid ? 'claude' : crew.lastAt(t.id)?.agent ?? null,
@@ -62,7 +69,8 @@ export function terminalCommands(k: Kit): Commands {
     return Buffer.byteLength(paste) + 1;
   };
   const start = async (c: Call, o: { folder: string; title?: string; near?: string; dir?: 'row' | 'col' }): Promise<DeskTerm> => {
-    const id = await room.open({ ...o, line: str(c.flags, 'command') });
+    const cmd = line(str(c.flags, 'command') ?? ''), id = await room.open({ ...o, line: cmd });
+    if (launching(cmd)) summoned.add(id);
     crew.opened(id, c.from);
     const t = (await mail.live()).get(id);
     if (!t) throw new Fail('terminal_not_found', '열었지만 바로 닫혔습니다.');
@@ -114,7 +122,7 @@ export function terminalCommands(k: Kit): Commands {
       use: `--terminal <term_…> [--text <글>] [--enter] [--wait-submit <초>] [--retry-request <번호>] [--json]
   확인창이나 쓰다 만 글이 있으면 넣지 않고 까닭을 알려 드립니다. 다른 세션에 말할 때는 orchestration send 를 쓰십시오.
   글 앞에는 「다른 세션이 보냄」 표식이 붙고, 보낸 곳은 ORCA_TERMINAL_HANDLE 에서 읽습니다. 비어 있으면 보내지 않습니다. --enter 만 부르면 이 명령으로 넣어 둔 글이 그대로일 때만 칩니다.
-  terminal create 나 split 으로 직접 연 셸에는 표식 없이 그대로 칩니다.
+  terminal create 나 split 으로 직접 연 셸에는 표식 없이 그대로 칩니다. 거기서 Codex 같은 세션을 띄웠으면 그 뒤의 글에는 표식이 붙습니다.
   --wait-submit 은 세션이 그 글을 받아 일을 시작하는지 그만큼 지켜봅니다. 시간이 지나도 다시 보내지 않습니다.
   --retry-request 에 앞서 받은 번호를 적으면 다시 보내지 않고, 그 글로 일을 시작했는지만 봅니다.`,
       flags: ['terminal', 'text', 'enter', 'wait-submit', 'interrupt'],
@@ -135,7 +143,11 @@ export function terminalCommands(k: Kit): Commands {
         };
         if (c.again) { const [n, at, was] = JSON.parse(c.again) as [number, number, boolean]; return at ? receipt(n, at, was) : { ...sent(n), keep: c.again }; }
         const typed = (n: number) => ({ ...sent(n), keep: JSON.stringify([n, 0, false]) });
-        if (!t.sid && crew.openedBy(id) === c.from && (st === 'shell' || st === 'program')) return typed(await inTurn(id, () => raw(t, text, enter, crew.lastAt(id) && text ? relay(sender(c)) : '')));
+        if (!t.sid && crew.openedBy(id) === c.from && (st === 'shell' || st === 'program')) {
+          const heard = st === 'program' ? !!crew.lastAt(id) || summoned.has(id) || speaks(room.row(id)!.line) : false;
+          if (st === 'shell' && launching(line(text))) summoned.add(id);
+          return typed(await inTurn(id, () => raw(t, text, enter, heard && text ? relay(sender(c)) : '')));
+        }
         // 붙여넣기 밖에 쳐야 입력칸에도 보인다
         const mark = relay(sender(c)), began = Date.now(), was = t.busy;
         const n = await inTurn(id, async () => {

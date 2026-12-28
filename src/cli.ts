@@ -5,7 +5,7 @@ import { chmodSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createConnection } from 'node:net';
 import { resolve, sep } from 'node:path';
-import { bad, Fail, HANDLE, parse, str, type Commands, type Done, type Kit } from './cli/args.ts';
+import { bad, BOOL, Fail, HANDLE, parse, str, type Command, type Commands, type Done, type Kit } from './cli/args.ts';
 import { automationCommands } from './cli/automations.ts';
 import { botCommands } from './cli/bots.ts';
 import { crewCommands } from './cli/crew.ts';
@@ -17,16 +17,29 @@ import { worktreeCommands } from './cli/worktree.ts';
 import { Crew, No } from './crew.ts';
 import type { Room } from './desk.ts';
 import { Mail } from './mail.ts';
-import { stateDir } from './state.ts';
+import { sealOf, stateDir } from './state.ts';
 import { NoTree } from './trees.ts';
 
 const ALIAS: Record<string, string> = { 'terminal focus': 'terminal switch', 'worktree remove': 'worktree rm', 'worktree delete': 'worktree rm', 'automations delete': 'automations remove', 'skills show': 'skills get' };
 /** 처음부터 우리가 맡은 것. 우리 것이 아닌 번호를 적어도 정품에 넘기지 않고 그렇다고 답한다. 편지가 두 앱으로 갈라지면 아무도 못 받는다 */
 const ALWAYS = new Set(['orchestration check', 'orchestration send', 'orchestration reply', 'orchestration inbox', 'terminal list', 'terminal read', 'terminal send']);
 
+/** 터미널 밖에서도 부르는 것. 제 세션을 깨우는 예약 작업은 환경변수 없이 --from 만 적는다 */
+const OUTSIDE = new Set(['orchestration send', 'orchestration reply', 'orchestration ask', 'orchestration check', 'orchestration inbox']);
+const REFS = new Set(['terminal', 'to', 'from', 'run', 'task', 'task-id', 'dispatch', 'dispatch-id', 'retry-of', 'id', 'parent', 'deps']);
+/** 번호가 들어가는 자리에 적힌 것만 고른다. 이름이나 본문도 term_ 으로 시작할 수 있다 */
+function named({ pos, pos2 }: Command, args: string[]): [string, string][] {
+  const out: [string, string][] = [], seats = [pos, pos2];
+  for (let i = 0; i < args.length; i++) {
+    const m = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(args[i]), key = m ? m[1] : seats.shift(), v = !m ? args[i] : BOOL.has(m[1]) ? undefined : m[2] ?? args[++i];
+    if (key && v && REFS.has(key)) for (const x of v.split(',')) out.push([key, x.replace(/[\s"[\]]/g, '').replace(/^(?:dispatch|run):/, '')]);
+  }
+  return out;
+}
+
 export const commands = (k: Kit): Commands => ({ ...mailCommands(k), ...crewCommands(k), ...terminalCommands(k), ...worktreeCommands(k), ...automationCommands(k), ...botCommands(), ...miscCommands(k), ...skillCommands() });
 
-type Body = { argv: string[]; from: string; cwd: string; stdin: string | null; /** 정품이 깔려 있는가 */ real?: boolean; request?: string };
+type Body = { argv: string[]; from: string; /** 부른 터미널의 표 */ seal?: string; cwd: string; stdin: string | null; /** 정품이 깔려 있는가 */ real?: boolean; request?: string };
 async function read(req: IncomingMessage): Promise<Body> {
   const parts: Buffer[] = [];
   let size = 0;
@@ -56,9 +69,9 @@ export async function serveCli(path: string, room: Room, opts: { keepaliveMs?: n
   /** 정품이 할 일인가: 정품의 번호를 가리켰거나, 정품의 터미널에서 불렀다 */
   async function theirs(name: string, argv: string[], from: string): Promise<boolean> {
     if (HANDLE.test(from) && !await ours(from)) return true;
-    for (const a of argv.slice(1).map((x) => x.replace(/^--[a-z-]+=/, '').replace(/^(?:dispatch|run):/, ''))) if (/^(?:term|run|task|ctx|gate)_[\w-]+$/.test(a) && !await ours(a)) return true;
-    const id = name.startsWith('automations ') && (argv.find((a, i) => argv[i - 1] === '--id') ?? argv.find((a) => a.startsWith('--id='))?.slice(5) ?? (argv[2]?.startsWith('--') ? undefined : argv[2]));
-    return !!id && !room.autos.all.some((a) => a.id === id);
+    const ids = named(all[name], argv.slice(name.split(' ').length));
+    for (const [, a] of ids) if (/^(?:term|run|task|ctx|gate)_[\w-]+$/.test(a) && !await ours(a)) return true;
+    return name.startsWith('automations ') && ids.some(([k, id]) => k === 'id' && !room.autos.all.some((a) => a.id === id));
   }
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -70,7 +83,7 @@ export async function serveCli(path: string, room: Room, opts: { keepaliveMs?: n
     // 편지·지휘 쪽은 정품도 한 겹이다
     const wrapError = (error: object, more: object = {}) => ({ ...(group === 'orchestration' || group === 'skills' ? {} : { id: randomUUID() }), ok: false, error, ...more });
     try {
-      const { argv, from, cwd, stdin, real = false, request = randomUUID() } = await read(req);
+      const { argv, from, seal = '', cwd, stdin, real = false, request = randomUUID() } = await read(req);
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       res.flushHeaders();
       json = argv.includes('--json');
@@ -88,7 +101,9 @@ export async function serveCli(path: string, room: Room, opts: { keepaliveMs?: n
       const rest = argv.slice(name.split(' ').length);
       if (rest.includes('--help')) return void res.end(line({ out: `${usage(name)}\n` }) + line({ code: 0 }));
       if (real && !ALWAYS.has(name) && group !== 'skills' && await theirs(name, argv, from)) return pass();
-      const cmd = all[name], flags = parse(cmd, rest), retry = str(flags, 'retry-request'), id = retry ?? request;
+      const cmd = all[name], flags = parse(cmd, rest), retry = str(flags, 'retry-request'), id = retry ?? request, as = str(flags, 'from') || from;
+      if (from && as !== from && HANDLE.test(as)) throw new Fail('not_this_terminal', `--from 에는 이 터미널의 주소만 적을 수 있습니다: ${from}`);
+      if (room.sealed(as) && seal !== sealOf(as) && (from || !OUTSIDE.has(name))) throw new Fail('not_this_terminal', `${as} 안에서 부른 것이 아닙니다. 번호는 ORCA_TERMINAL_HANDLE 에 있는 것을 그대로 쓰십시오.`);
       // 보는 방법만 바꾸는 인자는 같은 명령인지를 가를 때 뺀다
       const key = createHash('sha256').update(JSON.stringify([name, Object.entries(flags).filter(([k]) => !['retry-request', 'wait-submit'].includes(k)).sort(), from, stdin])).digest('hex');
       let again: string | null = null;

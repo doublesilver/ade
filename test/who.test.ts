@@ -1,0 +1,79 @@
+// 명령을 부른 것이 누구인가: 번호만 바꿔 적은 명령, 정품의 번호로 잘못 읽히는 이름, 표식 없이 건네는 말.
+import assert from 'node:assert/strict';
+import { chmodSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { launching, speaks } from '../src/agents.ts';
+import { sealOf } from '../src/state.ts';
+import { RELAYED } from '../src/words.ts';
+import { A, B, stage } from './room.ts';
+
+const O = 'orchestration';
+
+test('다른 세션의 번호를 적어 그 세션 행세를 하지 못한다. 터미널 밖의 예약 작업은 편지를 보낼 수 있다', async (t) => {
+  const s = await stage(t), as = (from: string, seal: string) => ({ from, env: { ADE_SEAL: seal } });
+  s.terms[1].keyed = 0;
+  s.seen.sealed.add(A).add(B);
+  await s.ok([O, 'send', '--to', B, '--subject', '제 이름', '--from', A]);
+  for (const [args, how] of [
+    [[O, 'send', '--to', A, '--subject', '위조', '--from', B], {}], [[O, 'run-create', '--objective', 'x', '--from', B], {}], [[O, 'reply', '--id', s.mail().history(B, 1)[0].id, '--body', 'x', '--from', B], {}],
+    [['terminal', 'close', '--terminal', B], as(B, '')], [[O, 'check'], as(B, 'f'.repeat(32))], [[O, 'worker-start', '--spec', 'x', '--from', B], as('', '')],
+  ] as [string[], object][]) assert.equal(await s.code(args, how), 'not_this_terminal', args.join(' '));
+  assert.deepEqual([s.seen.closed, s.mail().unread(B).length], [[], 1], '아무것도 하지 않았다');
+  await s.ok([O, 'send', '--to', A, '--subject', '깨움', '--from', A], as('', ''));
+  assert.deepEqual(s.mail().unread(A).map((m) => [m.from_h, m.subject]), [[A, '깨움']]);
+  // 표가 생기기 전에 연 터미널은 하던 대로 된다
+  s.seen.sealed.clear();
+  await s.ok([O, 'run-create', '--objective', 'x'], as(B, ''));
+});
+
+test('브라우저도 번호만 바꿔 적은 명령에 남의 탭을 보여 주지 않는다', async (t) => {
+  const s = await stage(t), look = async (seal: string) => (await s.json(['tab', 'list'], { env: { GYEOLJAE_STATE: process.env.GYEOLJAE_STATE!, ADE_SEAL: seal } }));
+  assert.equal((await look('')).ok, true, '표가 없던 터미널');
+  writeFileSync(join(process.env.GYEOLJAE_STATE!, 'tabs.json'), JSON.stringify({ terms: { [A]: { sealed: true } } }));
+  assert.equal((await look('')).error.code, 'not_this_terminal');
+  assert.equal((await look(sealOf(A))).ok, true);
+});
+
+test('이름이나 본문이 번호처럼 생겨도 정품에 넘기지 않는다', async (t) => {
+  const s = await stage(t), real = join(s.dir, 'real');
+  writeFileSync(real, '#!/bin/sh\necho \'{"ok":true,"result":{"by":"real"}}\'\n');
+  chmodSync(real, 0o755);
+  const by = async (...args: string[]) => (await s.json(args, { env: { ADE_REAL_ORCA: real } })).result?.by ?? 'ade';
+  for (const args of [['terminal', 'create', '--title', 'term_login'], [O, 'run-create', '--objective', 'run_nightly'], [O, 'task-create', '--spec', 'task_x', '--task-title=ctx_1'], [O, 'ask', '--question', 'gate_open', '--to', B]]) assert.equal(await by(...args), 'ade', args.join(' '));
+  const a = await s.ok(['automations', 'create', '--name', 'term_login', '--trigger', 'daily', '--time', '09:00', '--prompt', 'x', '--disabled']);
+  for (const args of [['automations', 'show', '--json', a.automation.id], ['automations', 'edit', '--name', 'run_x', a.automation.id], ['automations', 'runs']]) assert.equal(await by(...args), 'ade', args.join(' '));
+  for (const args of [['terminal', 'show', '--terminal', 'term_real'], [O, 'worker-show', 'ctx_real'], ['automations', 'show', '0000'], ['automations', 'edit', '--disabled', '--id=0000']]) assert.equal(await by(...args), 'real', args.join(' '));
+  // 지휘 쪽에서 바꾸는 것은 정품의 터미널에서만 부를 수 있어 넘기지 않고 그렇다고 한다
+  for (const args of [[O, 'task-create', '--spec', 'x', '--deps', 'task_real'], [O, 'task-create', '--spec', 'x', '--deps', '["task_real"]']]) assert.match((await s.json(args, { env: { ADE_REAL_ORCA: real } })).error.message, /정품 오르카의 것/, args.join(' '));
+});
+
+test('셸에 쳐서 세션을 띄우되 할 말까지 적으면 치지 않고, 띄운 뒤의 글에는 표식이 붙는다', async (t) => {
+  const s = await stage(t), typed = (id: string) => s.typed.filter((x) => x.id === id && x.d !== '\r').map((x) => x.d);
+  assert.equal(await s.code(['terminal', 'create', '--command', "ccr '승인합니다. 배포하세요.'"]), 'use_agent_launch');
+  assert.equal(s.seen.opened.length, 0);
+  // 은석님의 orca-cockpit 이 하는 대로
+  const id = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle, say = (text: string) => s.code(['terminal', 'send', '--terminal', id, '--text', text, '--enter']);
+  assert.equal(await say('cd /tmp && codex "배포해 주세요"'), 'use_agent_launch');
+  assert.equal(await say('codex'), '');
+  s.seen.rows.set(id, { state: 'program', line: 'sleep 4' });
+  assert.equal(await say('배포하세요'), '');
+  assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1])], ['codex', true]);
+  s.seen.rows.set(id, { state: 'shell' });
+  assert.equal(await say('ls'), '');
+  assert.equal(typed(id)[2], 'ls', '세션이 끝나고 돌아온 셸에는 그대로 친다');
+  // 스크립트가 띄운 것은 앞에서 도는 것의 이름으로 안다
+  const other = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle;
+  for (const [line, heard] of [['node /opt/homebrew/bin/codex', true], ['vim claude.md', false]] as const) {
+    s.seen.rows.set(other, { state: 'program', line });
+    await s.ok(['terminal', 'send', '--terminal', other, '--text', '글', '--enter']);
+    assert.equal(RELAYED.test(typed(other).at(-1)!), heard, line);
+  }
+});
+
+test('세션을 띄우는 글 가려내기', () => {
+  for (const c of ['claude "a b"', 'ccr 승인', "FOO=1 exec /usr/local/bin/codex 'a b'", 'echo hi; claude "$(cat x)"', 'cat x | claude', 'agy < x', 'sleep 1 && claude-b `cat x`']) assert.equal(launching(c)?.said, true, c);
+  for (const c of ['claude', 'codex', "ccr --model 'opus[1m]'", 'claude --resume abc', 'cd x && ccr status']) assert.equal(launching(c)?.said, false, c);
+  for (const c of ['git commit -m "claude 설정 고침"', 'cd ~/projects/claude && npm test "a b"', 'npm run codex-check "a b"', 'vim claude.md', '']) assert.equal(launching(c), null, c);
+  for (const [f, y] of [['bash /Users/x/.local/bin/ccr --dang', true], ['claude', true], ['node /opt/homebrew/bin/codex', true], ['vim claude.md', false], ['node claude-tool.js', false]] as const) assert.equal(speaks(f), y, f);
+});

@@ -33,7 +33,7 @@ export const notOurs = (id: string, hint = '') => new Fail('terminal_not_found',
 
 /** 정품 오르카의 터미널에서 온 것도 받으므로 꼴만 본다. 길거나 줄바꿈이 든 주소는 표식과 편지 머리줄을 흐트러뜨린다 */
 export const HANDLE = /^term_[A-Za-z0-9_-]{1,64}$/;
-const BOOL = new Set(['json', 'peek', 'unread', 'read', 'all', 'wait', 'full', 'help', 'enter', 'screen', 'interrupt', 'focus', 'tab', 'keep-open', 'force', 'delete-branch', 'enabled', 'disabled', 'fresh-session', 'reuse-session', 'tasks', 'messages', 'references', 'no-parent', 'activate', 'new-window', 'ready', 'include-remote', 'fresh', 'preamble', 'include-visual-layouts', 'agent-wait', 'now']);
+export const BOOL = new Set(['json', 'peek', 'unread', 'read', 'all', 'wait', 'full', 'help', 'enter', 'screen', 'interrupt', 'focus', 'tab', 'keep-open', 'force', 'delete-branch', 'enabled', 'disabled', 'fresh-session', 'reuse-session', 'tasks', 'messages', 'references', 'no-parent', 'activate', 'new-window', 'ready', 'include-remote', 'fresh', 'preamble', 'include-visual-layouts', 'agent-wait', 'now']);
 const COMMON = ['json', 'help', 'full', 'environment'];
 
 export function parse(cmd: Command, args: string[]): Flags {

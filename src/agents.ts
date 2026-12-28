@@ -15,6 +15,15 @@ const bin = (a: Agent) => ({ claude: shell.claude.split(' ')[0], codex: 'codex',
 const runs = (p: string) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
 export const installed = (a: Agent): boolean => { const b = bin(a); return b.startsWith('/') ? runs(b) : paths.dirs.some((d) => runs(join(d, b))); };
 
+const NAMES = '(?:claude(?:-b)?|ccr|codex|agy|antigravity|gemini)(?=\\s|$)';
+/** 앞에서 도는 이 프로그램이, 친 글을 말로 알아듣는 세션인가 */
+export const speaks = (front: string): boolean => new RegExp(`(?:^|[\\s/])${NAMES}`).test(front);
+/** 셸에 칠 이 글이 세션을 띄우는가. 할 말까지 건네면 said 다. 그 말에는 표식이 없어 은석님 말씀으로 읽힌다 */
+export function launching(cmd: string): { said: boolean } | null {
+  const m = new RegExp(`(?:^|[;&|(\\n])\\s*(?:(?:\\w+=\\S*|exec|env|nohup|command|time)\\s+)*(?:\\S*/)?${NAMES}`).exec(cmd);
+  return m && { said: m[0].startsWith('|') || /["'][^"']*\s|\$\(|`|<|[^\x00-\x7f]/.test(cmd.slice(m.index + m[0].length)) };
+}
+
 /** 모델 이름과 강도는 셸에 친다. 이 꼴을 벗어나면 명령이 섞일 수 있어 받지 않는다 */
 export const WORD = /^[A-Za-z0-9][\w.:/@[\]-]{0,80}$/;
 

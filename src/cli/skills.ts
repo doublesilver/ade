@@ -142,11 +142,20 @@ orca automations edit <id> --disabled
 - 브라우저는 \`orca skills get browser\`, 맥 앱 조작은 \`orca skills get computer-use\` 를 보십시오.
 `;
 
+const PER_WORKSPACE = `# 작업 폴더마다 따로 도는 환경
+
+이 앱에는 작업 폴더마다 클라우드 환경이나 VM 을 만드는 기능(\`orca vm recipe\`, \`orca.yaml\` 의 환경)이 없습니다. 만들려고 하지 말고 사용자에게 없다고 말씀드리십시오.
+
+- 파일을 갈라야 하면 \`orca worktree create --name <이름>\` 으로 작업 폴더를 따로 만듭니다(\`orca skills get orca-cli\`).
+- 포트나 데이터베이스가 부딪치면 그 폴더의 실행 명령에 다른 포트와 다른 데이터 폴더를 주십시오.
+`;
+
 type Topic = { name: string; say: string; aliases?: string[]; text?: string; refs?: Record<string, string>; /** 다른 묶음이 내보내는 안내. src/ 아래 자리 */ from?: string };
 const TOPICS: Topic[] = [
   { name: 'orchestration', say: '다른 세션에 편지를 보내고, 워커를 띄워 일을 맡기고 결과를 받습니다.', text: ORCHESTRATION, refs: { 'parallel-start': PARALLEL } },
   { name: 'orca-cli', say: '터미널·세션·작업 폴더·자동화를 명령으로 다룹니다.', text: CLI },
   { name: 'orca-computer-use', aliases: ['computer-use'], say: '맥 앱의 화면을 읽고 조작합니다.', from: 'computer' },
+  { name: 'orca-per-workspace-env', say: '작업 폴더마다 따로 도는 환경은 이 앱에 없습니다. 대신할 길입니다.', text: PER_WORKSPACE },
   { name: 'browser', aliases: ['orca-browser'], say: '브라우저로 웹 화면을 열고 조작합니다.', from: 'browser' },
 ];
 const guide = (t: Topic) => new URL(`../${t.from}/guide.ts`, import.meta.url);

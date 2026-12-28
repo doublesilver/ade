@@ -6,7 +6,7 @@ import { BrowserError } from './cdp.ts';
 import { handlers } from './commands.ts';
 import { formatEffects } from './format.ts';
 import { ade, ready } from './state.ts';
-import { disconnect } from './tabs.ts';
+import { disconnect, owner } from './tabs.ts';
 
 // `| head` 로 받는 쪽이 먼저 닫아도 조용히 끝낸다
 process.stdout.on('error', () => {});
@@ -33,6 +33,8 @@ try {
     ready();
     runtime = runtimeId();
     id = randomUUID();
+    // 남의 번호를 적은 것이면 크롬을 띄우기 전에 거절한다
+    owner();
     const out = await handlers[parsed.path]({ id, flags: parsed.flags, stdin });
     console.log(asJson ? JSON.stringify({ id, ok: true, result: out.result, _meta: { runtimeId: runtime } }, null, 2) : out.text(out.result) + formatEffects(out.result));
     if (out.failed) process.exitCode = 1;

@@ -1,11 +1,21 @@
 // 탭의 주인과 고르기. 터미널마다 제 탭만 보이고, 남의 --page 는 거절한다.
 import { createHash, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { sealOf, stateDir } from '../state.ts';
+import type { Meta } from '../tabs.ts';
 import { ab, bind, unbind } from './agent.ts';
 import { attach, BrowserError, type Cdp } from './cdp.ts';
 import { ade, alive, writeJson, dropPage, keeperFile, launch, locked, pageFile, pages, profiles, readJson, running, safeProfile, savePage, saveProfiles, touch, usedFile, type Keeper, type Page } from './state.ts';
 
-export const owner = () => process.env.ORCA_TERMINAL_HANDLE || `cwd:${process.cwd()}`;
+let me = '';
+/** 이 명령을 부른 터미널. 번호만 바꿔 적어 남의 탭을 쓰지 못하게 표를 맞춰 본다 */
+export function owner(): string {
+  if (me) return me;
+  const id = process.env.ORCA_TERMINAL_HANDLE;
+  if (id && process.env.ADE_SEAL !== sealOf(id) && readJson<{ terms: Record<string, Meta> }>(join(stateDir(), 'tabs.json'))?.terms[id]?.sealed) throw new BrowserError('not_this_terminal', `${id} 안에서 부른 것이 아닙니다. 번호는 ORCA_TERMINAL_HANDLE 에 있는 것을 그대로 쓰십시오.`);
+  return (me = id || `cwd:${process.cwd()}`);
+}
 export type Chrome = NonNullable<Awaited<ReturnType<typeof running>>>;
 export type Info = { targetId: string; type: string; url: string; title: string; openerId?: string };
 

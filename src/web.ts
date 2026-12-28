@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { screen } from './browser/stream.ts';
+import { sealOf } from './state.ts';
 
 /** 화면에 보일 것. 연 화면이 없으면 page 가 비어 있다 */
 export type Web = { page: string; url: string; title: string; tabs: { page: string; url: string; title: string }[]; wide: number; high: number; jpeg: string; dialog?: { type: string; message: string } | null };
@@ -24,7 +25,7 @@ export function steer(term: string, go: string, page: string, text: string): Pro
   if (!Object.hasOwn(GO, go)) throw new Error('없는 기능');
   const args = GO[go](page, text);
   return new Promise((ok, no) => {
-    execFile(process.execPath, [join(import.meta.dirname, 'browser', 'main.ts'), ...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term }, timeout: 90_000, maxBuffer: 4 << 20 }, (_e, out, err) => {
+    execFile(process.execPath, [join(import.meta.dirname, 'browser', 'main.ts'), ...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term, ADE_SEAL: sealOf(term) }, timeout: 90_000, maxBuffer: 4 << 20 }, (_e, out, err) => {
       let r: { ok?: boolean; result?: { browserPageId?: string }; error?: { code: string; message: string } } = {};
       try { r = JSON.parse(out); } catch { /* 아래에서 알린다 */ }
       if (!r.ok) return no(new Error(WHY[r.error?.code ?? ''] ?? r.error?.message ?? '브라우저가 답하지 않습니다'));

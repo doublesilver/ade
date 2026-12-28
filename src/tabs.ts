@@ -25,6 +25,8 @@ export type Meta = {
   half?: boolean;
   /** 은석님이 「닫은 세션」에서 되살리신 칸 */
   mine?: boolean;
+  /** 셸의 환경변수에 표(ADE_SEAL)가 있다. 예전에 연 터미널에는 없다 */
+  sealed?: boolean;
   /** 일하던 Claude 가 꺼진 때. 다시 뜨거나 은석님이 그 셸을 만지시면 지운다 */
   cut?: number;
   /** 오르카에서 옮겨 온 것이면 거기서의 칸 번호 */

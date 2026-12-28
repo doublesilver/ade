@@ -46,6 +46,8 @@ export type Room = Desk & {
   /** 목록을 지금 다시 읽는다. 제대로 읽었는가. 못 읽은 것을 「닫혔다」로 알면 도는 워커를 실패로 적는다 */
   sure(): Promise<boolean>;
   name(id: string, name: string): void;
+  /** 그 안에서 부른 명령이면 표를 함께 보내오는 터미널인가 */
+  sealed(id: string): boolean;
   tell(title: string, body: string, path: string): void;
   autos: Autos;
 };

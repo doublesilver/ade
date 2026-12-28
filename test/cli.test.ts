@@ -57,7 +57,8 @@ test('보내고 받는다. 한 번 읽으면 사라지고 --peek 는 남긴다',
   const id = JSON.parse(raw.out).result.messageId;
   const want = { ok: true, result: { messages: [{ id, type: 'status', from: A, subject: 's', body: 'b[31m둘째', priority: 'high' }] } };
   assert.deepEqual(await s.json(check(['--peek']), { from: B }), want);
-  assert.deepEqual(await s.json(check(['--terminal', B])), want);
+  assert.deepEqual(await s.json(check(['--terminal', B])), want, '남이 읽은 것은 읽은 것으로 치지 않는다');
+  assert.deepEqual(await s.json(check(['--terminal', B]), { from: B }), want);
   assert.deepEqual(await s.json(check(), { from: B }), { ok: true, result: { messages: [] } });
   assert.equal((await s.orca(check(), { from: B })).out, 'No messages.\n');
   assert.equal((await s.json(check(['--all']), { from: B })).result.messages.length, 1);

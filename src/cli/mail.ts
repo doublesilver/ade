@@ -129,7 +129,7 @@ export function mailCommands(k: Kit): Commands {
 
     'orchestration check': {
       use: `[--terminal <term_…>] [--run <run_…>] [--peek|--unread|--all] [--types <종류,…>] [--wait] [--timeout-ms <n>] [--json]
-  안 읽은 편지를 모두 보여 주고 읽은 것으로 칩니다. --peek 와 --all 은 읽음 처리를 하지 않습니다.
+  안 읽은 편지를 모두 보여 주고 읽은 것으로 칩니다. --peek 와 --all 은 읽음 처리를 하지 않습니다. 다른 세션에 온 편지는 보여만 주고 안 읽은 채로 둡니다.
   --types 를 적으면 그 종류의 편지만, --run 을 적으면 그 묶음의 워커가 보낸 편지만 꺼내거나 기다립니다. 나머지는 안 읽은 채로 남습니다.
   --wait 는 편지가 올 때까지 기다립니다(기본 120000ms). 15초마다 표준오류에 _keepalive 줄이 나옵니다.`,
       flags: ['terminal', 'peek', 'unread', 'all', 'types', 'wait', 'timeout-ms', 'ack', 'run'],
@@ -139,12 +139,12 @@ export function mailCommands(k: Kit): Commands {
         const ms = count(f, 'timeout-ms', 120_000), types = str(f, 'types')?.split(',').map((x) => x.trim()).filter(Boolean) ?? [], odd = types.find((x) => !(TYPES as readonly string[]).includes(x));
         if (odd) throw bad(`--types 에 모르는 종류가 있습니다: ${odd}. ${TYPES.join(', ')} 가운데서 고르십시오.`);
         const me = str(f, 'terminal') || c.from, rid = str(f, 'run');
-        if (!me || (!(await mail.live()).has(me) && !mail.knows(me))) throw new Fail('stable_pane_required', `${me || '(주소 없음)'}: 새 앱에서 연 세션이 아닙니다. --terminal 에 본인 주소를 적으십시오.`);
+        if (!me || (!(await mail.live()).has(me) && !mail.knows(me))) throw new Fail('stable_pane_required', `${me || '(주소 없음)'}: 새 앱에서 연 세션이 아닙니다. --terminal 에 본인 주소${me && c.from && me !== c.from ? `(${c.from})` : ''}를 적으십시오.`);
         if (rid) crew.mine(me, rid);
         // 기다리는 사이에 새로 띄운 워커의 편지도 받는다
         const want = (r: Letter) => (!types.length || types.includes(r.type)) && (!rid || crew.dispatches(rid).some((d) => d.term === r.from_h));
         // --full 은 정품에서 원래 꼴을 달라는 뜻이다. 우리는 늘 본문을 다 준다
-        const consume = !f.peek && !f.all;
+        const consume = !f.peek && !f.all && (!c.from || me === c.from);
         let rows = f.all ? mail.history(me, 100).reverse().filter(want) : consume ? mail.take(me, want) : mail.unread(me, want);
         if (!rows.length && f.wait) rows = await waiting(c, k, ms, () => mail.wait(me, consume, want, ms, c.signal));
         const messages = rows.map(view);

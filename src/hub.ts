@@ -434,6 +434,7 @@ export class Hub {
       this.#infos.set(id, info);
       if (o.claude) { this.#launch(id, o.sid); this.#held.set(id, []); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l)).catch(() => {}).then(() => this.#let(id)); }
       then();
+      this.tabs.set(id, { sealed: true });
     } catch (e) { this.#boot.delete(id); this.#tried.delete(id); throw e; } finally { this.#opening.delete(id); }
     void this.refresh();
     return note;
@@ -706,6 +707,7 @@ export class Hub {
     row: (id) => this.view.rows.find((r) => r.term === id),
     sure: async () => { await this.latest(); return !this.view.error; },
     name: (id, name) => this.name(id, name),
+    sealed: (id) => !!this.tabs.terms[id]?.sealed,
     tell: (title, body, path) => this.on({ ev: 'notify', id: `desk:${randomUUID()}`, title, body, path }),
     autos: this.autos,
   };

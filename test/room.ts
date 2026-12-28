@@ -9,6 +9,7 @@ import { serveCli } from '../src/cli.ts';
 import type { Desk, DeskTerm, NewTerm, Room } from '../src/desk.ts';
 import { shell } from '../src/launch.ts';
 import { sys } from '../src/live.ts';
+import { sealOf } from '../src/state.ts';
 import { scratch } from './scratch.ts';
 
 export const BIN = new URL('../bin/orca', import.meta.url).pathname;
@@ -16,7 +17,7 @@ export const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb
 type Row = NonNullable<ReturnType<Room['row']>>;
 
 export function fake(desk: Desk, terms: DeskTerm[]) {
-  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], told: [] as string[][], rows: new Map<string, Partial<Row>>(), sure: true, busy: false, fail: '' };
+  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], told: [] as string[][], rows: new Map<string, Partial<Row>>(), sealed: new Set<string>(), sure: true, busy: false, fail: '' };
   const autos = new Autos({ open: async (a, line) => room.open({ folder: a.folder, title: a.name, line, agent: true }), busy: () => seen.busy, tell: (...x) => { seen.told.push(x); }, changed() {} });
   autos.orca = () => false;
   const room: Room = {
@@ -34,17 +35,18 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
     sure: async () => seen.sure,
     name: (id, name) => { const t = terms.find((x) => x.id === id); if (t) t.title = name; },
     tell: (...x) => { seen.told.push(x); },
+    sealed: (id) => seen.sealed.has(id),
   };
   return { room, seen };
 }
 
 export type Ran = { child: ChildProcess; done: Promise<{ code: number | null; out: string; err: string }> };
 export type How = { from?: string; env?: Record<string, string>; stdin?: string; cwd?: string };
-/** PATH 를 비운 채 돌린다 */
+/** PATH 를 비운 채 돌린다. from 의 터미널 안에서 부른 것과 같게 그 표도 준다 */
 export function caller(base: { cwd: string; env: Record<string, string>; from: string }) {
   const kids: ChildProcess[] = [];
   const start = (args: string[], o: How = {}): Ran => {
-    const child = spawn(BIN, args, { cwd: o.cwd ?? base.cwd, env: { PATH: '', ...base.env, ORCA_TERMINAL_HANDLE: o.from ?? base.from, ORCA_PANE_KEY: 'x:y', ...o.env } });
+    const child = spawn(BIN, args, { cwd: o.cwd ?? base.cwd, env: { PATH: '', ...base.env, ORCA_TERMINAL_HANDLE: o.from ?? base.from, ADE_SEAL: sealOf(o.from ?? base.from), ORCA_PANE_KEY: 'x:y', ...o.env } });
     kids.push(child);
     let out = '', err = '';
     child.stdout!.setEncoding('utf8').on('data', (d) => { out += d; });

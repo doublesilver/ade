@@ -2,7 +2,7 @@
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import type { Spec } from './host.ts';
-import { stateDir } from './state.ts';
+import { sealOf, stateDir } from './state.ts';
 import type { Terms } from './terms.ts';
 
 const ROOT = new URL('..', import.meta.url).pathname;
@@ -22,7 +22,7 @@ export function spec(id: string, tab: string, cwd: string, size: { cols: number;
       TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'ADE', FORCE_HYPERLINK: '1',
       ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
       // 정품 orca 를 불러도 이 값을 보고 우리 명령으로 넘어온다
-      ORCA_CLI_COMMAND: ORCA, ORCA_TERMINAL_HANDLE: id, ORCA_PANE_KEY: `${tab}:${id.replace('term_', '')}`, ADE_SOCK: join(stateDir(), 'cli.sock'),
+      ORCA_CLI_COMMAND: ORCA, ORCA_TERMINAL_HANDLE: id, ORCA_PANE_KEY: `${tab}:${id.replace('term_', '')}`, ADE_SOCK: join(stateDir(), 'cli.sock'), ADE_SEAL: sealOf(id),
     },
   };
 }
