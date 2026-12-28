@@ -46,8 +46,10 @@
 | `talk.ts` | 폰에 보일 대화와 터미널 화면(글로만). 비밀값을 가린 뒤에 내보낸다 |
 | `push.ts` | 폰 알림(Web Push, RFC 8291·8292)을 node crypto 만으로 |
 | `http.ts` | 맥 문과 폰 문이 함께 쓰는 답하기·본문 읽기·그림 받기 |
+| `browser/*.ts` | 세션들의 브라우저. 서버 없이 돌고, 서버는 `web.ts` 로 그 화면을 보이기만 한다 |
+| `web.ts` | 세션이 보는 웹 화면을 은석님께 보이고, 누르고 치신 것을 넣는다 |
 
-`GET /api/` 가 주는 것: `folders` `theirs` `phone`. `POST /api/` 가 받는 것: `new` `close` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture` `phone` `phone-ticket` `phone-answer` `phone-drop`.
+`GET /api/` 가 주는 것: `folders` `theirs` `orcabots` `phone` `web`. `POST /api/` 가 받는 것: `new` `close` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture` `phone` `phone-ticket` `phone-answer` `phone-drop`.
 `/ws` 로 받는 것: `watch` `unwatch` `type` `size` `ack` `look`. 보내는 것: `hello` `view` `board` `snap` `out` `size` `exit` `gone` `phone`.
 
 ## 줄의 상태
@@ -141,6 +143,17 @@
 10분 동안 조용하면 스스로 꺼진다. 요소 번호는 도우미가, 트리 비교의 기준은 도우미 폴더의 파일(2분)이 잇는다.
 권한은 띄운 앱에 손쉬운 사용이 있으면 그것을 물려 쓰고, 없으면 도우미 자신의 것을 본다. 권한 창은 `permissions` 만 연다.
 정품 오르카가 아직 깔려 있고 도우미가 없거나 허락을 받기 전이면 정품이 대신한다(`src/computer/main.ts` 가 75 로 끝나면 `bin/orca` 가 정품을 부른다). 오르카를 걷어내면 저절로 우리 것만 남는다.
+
+## 브라우저 (`orca tab` `goto` `snapshot` …)
+
+서버를 거치지 않는다. `bin/orca` → `src/browser/main.ts` → 프로필마다 하나씩 뜨는 상주(`keeper.ts`)가 쥔 크롬. 은석님의 크롬 프로필은 쓰지 않는다.
+
+- 탭의 주인은 터미널이다(`ORCA_TERMINAL_HANDLE`). 남의 탭은 보이지도 않고 `--page` 로 짚어도 거절한다. 페이지가 스스로 연 새 창은 연 탭의 주인 것이다.
+- 로그인(쿠키)은 프로필 폴더에 남아 껐다 켜도 이어진다. 모든 세션이 `default` 프로필을 함께 쓰므로 한 번 로그인하시면 다 통한다.
+- 30분 동안 쓰지 않은 탭은 닫고, 탭이 없으면 크롬도 끈다. 보는 것은 쓰는 것으로 치지 않는다.
+- 요소를 찾고 누르는 일은 `agent-browser`(Apache-2.0)가 한다. 그것이 열어 두는 화면 방송은 열쇠가 없어 끈다.
+- 앱의 「웹 화면」 칸(`web/web.ts`)은 1.2초마다 크롬에서 그림 한 장을 받고(`stream.ts` 의 `screen`), 누르고 치신 것을 그 탭에 넣는다(`hand`). 한글은 맺은 글자만 보낸다. 주소·뒤로·창으로 열기는 세션과 같은 명령으로 시킨다(`web.ts` 의 `steer`).
+- 「창으로 열기」는 크롬을 창 있는 것으로 다시 띄우는 것이라, 다른 세션이 같은 프로필을 쓰고 있으면 하지 않는다.
 
 ## 서버와 맥 앱 (contract 1)
 

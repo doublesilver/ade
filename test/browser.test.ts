@@ -240,6 +240,8 @@ test('확인창', async () => {
   const opened = await refuse(who, 'browser_dialog_opened', 'click', '--element', '#ask');
   assert.match(opened.message, /"이름\?"/);
   await refuse(who, 'browser_dialog_open', 'snapshot');
+  const { screen } = await import('../src/browser/stream.ts'), stuck = await screen(who);
+  assert.deepEqual([stuck!.jpeg, stuck!.dialog], [null, { type: 'prompt', message: '이름?' }]);
   await orca(who, 'dialog', 'accept', '--text', '철수');
   assert.equal(await js(who, 'h.textContent'), '철수');
   await refuse(who, 'browser_dialog_opened', 'eval', '--expression', 'confirm("?")');
@@ -299,7 +301,8 @@ test('화면 한 장: 터미널 번호로 주소와 JPEG 를 준다', async () =
   const shot = await screen('term_b');
   assert.equal(shot!.page, b);
   assert.equal(shot!.url, `${base}/?b`);
-  assert.equal(shot!.jpeg.readUInt16BE(0), 0xffd8);
+  assert.equal(shot!.jpeg!.readUInt16BE(0), 0xffd8);
+  assert.ok(shot!.wide > 1000 && shot!.high > 500, `${shot!.wide}x${shot!.high}`);
   assert.equal(await screen('term_none'), null);
 });
 

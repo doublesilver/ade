@@ -13,6 +13,7 @@ import { heard, phones } from './pair.ts';
 import { Panes } from './panes.ts';
 import { sess } from './row.ts';
 import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, sweep, theirs } from './windows.ts';
+import { WebView } from './web.ts';
 import { Wire } from './wire.ts';
 import './app.css';
 
@@ -48,7 +49,7 @@ const panes = new Panes(wire, {
   ...files,
   link: (url, at) => menu(at, [['열기', () => (shell ? shell.openExternal(url) : void window.open(url, '_blank', 'noopener'))], ['주소 복사', () => void navigator.clipboard.writeText(url).then(() => note('주소를 복사했습니다.'))]]),
 }, {
-  focused: () => { endFind(); place(); head(); side(); look(); if (drawer) drawDrawer(); },
+  focused: () => { endFind(); place(); head(); side(); look(); if (drawer) drawDrawer(); follow(); },
   resize: (t, path, at) => void post('resize', { tab: t, path, at }),
   revive: (term) => void revive(term),
   close: (term) => void close(term, true),
@@ -67,6 +68,9 @@ const card = new CardView({
   revive: (t) => (broken(rowOf(t)) ? () => void revive(t) : null),
 });
 const dock = (id: string) => { if (card.el.parentElement?.id !== id) $(id).append(card.el); };
+/** 세션이 브라우저로 보는 화면. 카드와 같은 자리라 하나만 편다 */
+const web = new WebView($('web'), () => { if (web.term) openDrawer(false); head(); if (!web.term && tab) panes.view()?.focus(); });
+const openWeb = () => { if (web.term) return web.close(); if (tab) web.show(panes.focus); };
 $('stage').append(panes.el);
 dock('ask-card');
 
@@ -92,7 +96,10 @@ function go(id: string, focus = '', keep = false): void {
   head();
   look();
   if (drawer) drawDrawer();
+  follow();
 }
+/** 다른 세션으로 옮기시면 그 세션의 웹 화면으로 바뀌고, 없으면 접는다 */
+function follow(): void { if (web.term && web.term !== (tab && panes.focus)) { if (tab && here()?.web) web.show(panes.focus); else web.close(); } }
 /** 다시 읽어도 보던 칸으로 돌아오게 주소에 적어 둔다 */
 function place(): void { history.replaceState(null, '', tab ? `/s/${panes.focus}` : '/'); }
 function goTerm(term: string): void { const r = rowOf(term); if (r) go(r.tab, term); }
@@ -102,7 +109,7 @@ let coming = '';
 const come = (term: string | null | undefined) => { if (!term) return; if (rowOf(term)) goTerm(term); else coming = term; };
 const folder = () => (tab ? here()?.folder : board().find((c) => keyOf(c) === picked)?.folder) ?? S.view.rows.at(-1)?.folder ?? '~';
 async function open(run: 'shell' | 'claude', at = folder(), extra: object = {}): Promise<void> { come((await ask<{ term: string }>('new', { folder: at, run, ...extra }))?.term); }
-Object.assign(nav, { term: goTerm, come, open: (run: 'shell' | 'claude', at?: string) => void open(run, at), theirs: () => void theirs(side), folder,
+Object.assign(nav, { term: goTerm, come, open: (run: 'shell' | 'claude', at?: string) => void open(run, at), theirs: () => void theirs(side), folder, web: () => (tab ? web.show(panes.focus) : note('웹 화면은 세션을 여신 뒤에 보실 수 있습니다.')),
   // 카드에 쓰시다 여신 창이면 브라우저가 이미 쓰시던 칸으로 돌려놓았다
   back: () => { card.held &&= !!document.querySelector('dialog[open]'); if (tab && !card.el.contains(document.activeElement)) panes.view()?.focus(); renew(); },
   hold: () => { card.held = card.typing; } });
@@ -163,6 +170,7 @@ function head(): void {
   $('head').replaceChildren(...(r ? [
     el('button', { type: 'button', class: 'name', title: '이름 바꾸기 (⌘R)', onclick: () => rename(r.term) }, r.name),
     el('span', { class: 'where', title: r.folder }, [r.folder, S.view.branches[r.folder]].filter(Boolean).join(' · ')), el('span', { class: 'line' }, r.asks ? '' : r.line),
+    r.web || web.term === r.term ? el('button', { type: 'button', class: 'tool', 'aria-expanded': String(web.term === r.term), title: '이 세션이 브라우저로 보는 화면', onclick: openWeb }, '웹 화면') : null,
     r.state === 'shell' && r.sid ? el('button', { type: 'button', class: 'more', onclick: () => void revive(r.term) }, '하던 대화 잇기')
       : c && (c.order || c.report || c.items.length) ? el('button', { type: 'button', class: `more${r.asks ? ' asks' : ''}`, 'aria-expanded': String(drawer), onclick: () => openDrawer(!drawer) }, r.asks ? `물음 ${r.asks} · ${r.line}` : '보고 보기', el('kbd', {}, '⌘J')) : null,
   ].filter((x): x is HTMLButtonElement | HTMLSpanElement => !!x) : []));
@@ -180,7 +188,7 @@ function openDrawer(on: boolean): void {
   const c = tab ? cardOf(panes.focus) : undefined, at = document.activeElement, held = at === document.body || $('drawer').contains(at) || $('head').contains(at);
   drawer = on && !!c;
   $('drawer').hidden = !drawer;
-  if (drawer) { dock('drawer'); card.show(c!); card.el.focus({ preventScroll: true }); }
+  if (drawer) { web.close(); dock('drawer'); card.show(c!); card.el.focus({ preventScroll: true }); }
   else if (on) note('이 칸에는 볼 보고가 없습니다.');
   else if (held) panes.view()?.focus();
   head();
@@ -266,6 +274,7 @@ addEventListener('keydown', (e) => {
   // 그대로 두면 터미널에도 들어가, 일하던 Claude 가 멈춘다
   if (e.key === 'Escape' && pop) { pop.remove(); e.preventDefault(); return e.stopImmediatePropagation(); }
   if (box) { if (cmd(e, 'KeyW')) box.close(); if (cmd(e, 'KeyW') || cmd(e, 'KeyR')) e.preventDefault(); return; }
+  if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && $('web').contains(document.activeElement) && web.key(e.code)) { e.preventDefault(); return e.stopImmediatePropagation(); }
   const hit = KEYS.find(([on]) => on(e));
   const digit = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? /^Digit([1-9])$/.exec(e.code)?.[1] : undefined;
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Tab') {

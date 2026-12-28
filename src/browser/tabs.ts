@@ -1,5 +1,5 @@
 // 탭의 주인과 고르기. 터미널마다 제 탭만 보이고, 남의 --page 는 거절한다.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { ab, bind, unbind } from './agent.ts';
 import { attach, BrowserError, type Cdp } from './cdp.ts';
@@ -21,21 +21,27 @@ const newPage = (p: Pick<Page, 'owner' | 'profile' | 'target'> & Partial<Page>):
   return page;
 };
 
+/** 같은 탭을 두 명령이 함께 거두어도 파일은 하나다 */
+const idOf = (target: string) => createHash('sha256').update(target).digest('hex').slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 /** 페이지가 스스로 연 탭(새 창 링크·팝업)은 연 탭의 주인 것이다. 사라진 탭의 파일은 치운다 */
-export async function sync(profile: string): Promise<{ chrome: Chrome; infos: Map<string, Info> } | null> {
-  const up = await running(profile);
-  if (!up) return null;
-  const chrome = keep(up), infos = new Map((await targets(chrome)).map((t) => [t.targetId, t]));
+export async function adopt(profile: string, chrome: Chrome): Promise<Map<string, Info>> {
+  const infos = new Map((await targets(chrome)).map((t) => [t.targetId, t]));
   const known = new Map(pages().filter((p) => p.profile === profile).map((p) => [p.target, p]));
   for (const [target, p] of known) if (!infos.has(target)) { await unbind(p); dropPage(p.id); known.delete(target); }
   for (let found = true; found;) {
     found = false;
     for (const t of infos.values()) {
       const from = t.openerId && known.get(t.openerId);
-      if (from && !known.has(t.targetId)) { known.set(t.targetId, newPage({ owner: from.owner, profile, target: t.targetId, cwd: from.cwd })); found = true; }
+      if (from && !known.has(t.targetId)) { known.set(t.targetId, newPage({ id: idOf(t.targetId), owner: from.owner, profile, target: t.targetId, cwd: from.cwd })); found = true; }
     }
   }
-  return { chrome, infos };
+  return infos;
+}
+export async function sync(profile: string): Promise<{ chrome: Chrome; infos: Map<string, Info> } | null> {
+  const up = await running(profile);
+  if (!up) return null;
+  const chrome = keep(up);
+  return { chrome, infos: await adopt(profile, chrome) };
 }
 
 export type Tab = Page & { info: Info; chrome: Chrome };

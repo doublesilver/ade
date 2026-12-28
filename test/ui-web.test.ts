@@ -1,0 +1,138 @@
+// 세션이 브라우저로 보는 화면을 앱 안에서 보고, 직접 누르고 친다. 두 크롬 모두 진짜다: 하나는 ADE 화면, 하나는 세션이 쓰는 것.
+// WEB_SHOTS=<폴더> 를 주면 화면을 찍어 둔다
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { page, sleep } from './page.ts';
+import { BIN } from './room.ts';
+
+process.env.ADE_BROWSER_NO_WINDOW = '1';
+const p = await page(), { c, hub, wait, row, key, click } = p, ade = join(p.home, 'state/browser/.ade');
+const site = createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(req.url === '/new' ? '<title>새 창</title>새 창' : `<!doctype html><title>로그인 ${req.url}</title>
+<body style="margin:0;height:3000px"><h1 id=h style="margin:0;height:60px">처음</h1><input id=who style="position:absolute;left:100px;top:100px;width:300px;height:40px"><button id=go style="position:absolute;left:100px;top:200px;width:200px;height:50px" onclick="h.textContent='환영합니다 '+who.value">들어가기</button>
+<button style="position:absolute;left:100px;top:300px;width:200px;height:50px" onclick="h.textContent=confirm('지울까요?')?'지움':'그대로'">지우기</button><a href=/new target=_blank style="position:absolute;left:100px;top:400px;width:200px;height:50px">새 창</a>
+<script>who.onkeydown=(e)=>{if(e.key==='Enter')go.click()}</script>`));
+await new Promise<void>((ok) => site.listen(0, '127.0.0.1', ok));
+const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+after(async () => {
+  for (const f of existsSync(ade) ? readdirSync(ade).filter((x) => x.endsWith('.keeper.json')) : []) {
+    const { pid } = JSON.parse(readFileSync(join(ade, f), 'utf8'));
+    process.kill(pid, 'SIGTERM');
+    await wait(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, '크롬이 꺼짐', 20_000);
+  }
+  site.close();
+  await p.end();
+});
+/** 세션이 하듯 명령을 부른다 */
+const orca = (term: string, ...args: string[]) => new Promise<any>((ok, no) => { execFile(BIN, [...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term } }, (_e, out) => { const r = JSON.parse(out); if (r.ok) ok(r.result); else no(new Error(r.error.message)); }); });
+const head = (term: string) => orca(term, 'eval', '--expression', 'h.textContent').then((r) => r.result as string);
+const shown = `document.querySelector('.shot img')?.checkVisibility() && document.querySelector('.shot img').complete && document.querySelector('.shot img').naturalWidth > 0`;
+/** 웹 화면 속 자리(CSS px)를 누른다. 화면은 줄여서 보인다 */
+const tap = async (x: number, y: number) => {
+  const [left, top, by] = await c.js(`(() => { const i = document.querySelector('.shot img'), b = i.getBoundingClientRect(); return [b.left, b.top, b.width / i.naturalWidth]; })()`);
+  const at = [left + x * by * (await ratio()), top + y * by * (await ratio())];
+  await p.mouse('Pressed', at);
+  await p.mouse('Released', at);
+};
+/** 그림의 점과 CSS px 의 비 */
+let dpr = 0;
+const ratio = async () => (dpr ||= (await orca(a, 'eval', '--expression', 'devicePixelRatio')).result);
+const shot = async (name: string) => { if (process.env.WEB_SHOTS) { await sleep(400); writeFileSync(join(process.env.WEB_SHOTS, `${name}.png`), Buffer.from((await c.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64')); } };
+const a = await p.claude(p.folder), b = await p.claude(p.folder);
+const go = async (t: string) => { await click(`.sess[data-term="${t}"]`); await c.until(`location.pathname === '/s/${t}'`); };
+
+test('세션이 연 웹 화면이 보이고, 직접 눌러 로그인하면 세션도 그 상태를 본다', { timeout: 90_000 }, async () => {
+  await p.go();
+  await go(a);
+  assert.equal(await c.js(`!!document.querySelector('#head .tool')`), false, '연 것이 없으면 단추도 없다');
+  await orca(a, 'tab', 'create', '--url', `${base}/first`);
+  await hub.latest();
+  await click('#head .tool');
+  await c.until(shown, 15_000);
+  assert.equal(await c.js(`document.querySelector('.webbar input').value`), `${base}/first`);
+  await shot('01-open');
+  await tap(250, 120);
+  await p.type('철수');
+  await key('Enter');
+  await wait(async () => await head(a) === '환영합니다 철수', '세션이 보는 화면이 바뀜');
+  // 조합하는 동안에는 보내지 않고, 맺은 글자만 한 번 보낸다
+  await orca(a, 'eval', '--expression', "who.value=''");
+  await c.cmd('Input.imeSetComposition', { text: '하', selectionStart: 1, selectionEnd: 1 });
+  await c.cmd('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
+  await sleep(300);
+  assert.equal((await orca(a, 'eval', '--expression', 'who.value')).result, '');
+  await p.type('한');
+  await p.type('글');
+  await wait(async () => (await orca(a, 'eval', '--expression', 'who.value')).result === '한글', '한글이 한 번만 들어감');
+  await key('Backspace');
+  await wait(async () => (await orca(a, 'eval', '--expression', 'who.value')).result === '한', '지우기');
+  await key('KeyA', 'meta');
+  await p.type('다시');
+  await wait(async () => (await orca(a, 'eval', '--expression', 'who.value')).result === '다시', '모두 고르고 새로 씀');
+  // 굴리기
+  const [x, y] = await p.spot('.shot img');
+  await c.cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 500 });
+  await wait(async () => (await orca(a, 'eval', '--expression', 'scrollY')).result > 200, '굴러감');
+  await orca(a, 'eval', '--expression', 'scrollTo(0,0)');
+  await c.until(`document.querySelector('.webbar input').value.length > 0`);
+  assert.equal(await p.terms.text(a, 40).then((s) => /철수|다시/.test(s)), false, '터미널에는 들어가지 않는다');
+});
+
+test('확인창에 답하고, 새 창으로 열린 탭을 고르고, 주소를 넣어 옮긴다', { timeout: 90_000 }, async () => {
+  await sleep(1300);
+  await tap(200, 325);
+  await c.until(`document.querySelector('#web .empty').innerText.includes('이 페이지가 확인창을 띄웠습니다: 「지울까요?」')`, 15_000);
+  await shot('02-dialog');
+  await p.press('확인', '#web .empty');
+  await wait(async () => await head(a).catch(() => '') === '지움', '확인창에 답함', 15_000);
+  await c.until(`!document.querySelector('#web .empty').checkVisibility()`, 15_000);
+  await tap(150, 410);
+  await c.until(`document.querySelectorAll('.webtabs button').length === 2`, 15_000);
+  await p.press('새 창', '.webtabs');
+  await c.until(`document.querySelector('.webbar input').value === '${base}/new'`, 15_000);
+  await shot('03-tabs');
+  assert.match((await orca(a, 'tab', 'current')).tab.url, /first$/, '보시는 탭을 바꾸셔도 세션이 쓰는 탭은 그대로다');
+  await click('.webbar input');
+  await c.js(`document.querySelector('.webbar input').select()`);
+  await p.type(`${base}/second`);
+  await key('Enter');
+  await c.until(`document.querySelector('.webtabs [aria-selected="true"]').textContent.includes('/second')`, 15_000);
+  // 이 칸의 ⌘W 는 세션이 아니라 칸을 닫는다
+  await key('KeyW', 'meta');
+  assert.equal(await c.js(`document.querySelector('#web').hidden`), true);
+  assert.ok(row(a));
+  assert.equal((await orca(a, 'tab', 'list')).tabs.length, 2, '탭은 그대로 있다');
+});
+
+test('다른 세션의 화면은 섞이지 않는다. 없는 세션이나 남의 탭은 열리지 않는다', { timeout: 90_000 }, async () => {
+  await click('#head .tool');
+  await c.until(shown, 15_000);
+  await go(b);
+  assert.equal(await c.js(`document.querySelector('#web').hidden`), true, '연 것이 없는 세션으로 옮기면 접힌다');
+  // 찾아가기로 열어 주소를 넣으면 그 세션의 것이 된다
+  await key('KeyK', 'meta');
+  await p.type('웹 화면');
+  await key('Enter');
+  await c.until(`document.querySelector('#web').innerText.includes('열어 둔 웹 화면이 없습니다')`, 15_000);
+  await shot('04-empty');
+  await click('.webbar input');
+  await p.type(`${base}/mine`);
+  await key('Enter');
+  await c.until(`${shown} && document.querySelector('.webtabs').hidden`, 30_000);
+  await wait(async () => (await orca(b, 'tab', 'current')).tab.url === `${base}/mine`, '주소가 열림', 15_000);
+  assert.deepEqual((await orca(b, 'tab', 'list')).tabs.map((t: { url: string }) => t.url), [`${base}/mine`]);
+  const theirs = (await orca(a, 'tab', 'current')).tab.browserPageId, post = (what: string, body: object) => c.js(`fetch('/api/${what}', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + sessionStorage.getItem('key') }, body: ${JSON.stringify(JSON.stringify(body))} }).then((r) => r.status)`);
+  assert.equal(await post('hand', { term: b, page: theirs, acts: [{ kind: 'click', x: 1, y: 1, n: 1 }] }), 500);
+  assert.equal(await post('web', { term: b, go: 'goto', page: theirs, text: `${base}/stolen` }), 500);
+  assert.equal(await post('web', { term: 'term_none', go: 'open', page: '', text: base }), 404);
+  assert.equal(await post('web', { term: b, go: 'constructor', page: '', text: '' }), 500);
+  assert.match((await orca(a, 'tab', 'current')).tab.url, /first$/);
+  // 다른 세션이 같은 로그인을 쓰고 있으면 창으로 바꾸지 않고 까닭을 말한다
+  await p.press('창으로 열기', '.webbar');
+  await c.until(`document.querySelector('#toast').innerText.includes('다른 터미널이 같은 프로필을')`, 15_000);
+  assert.deepEqual(c.errors.filter((e) => !/status of (?:404|500)/.test(e)), []);
+});

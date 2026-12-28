@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Autos, spoken, type Auto } from './auto.ts';
 import { bindBots, listBots, readBot, remember } from './bots.ts';
+import { pages } from './browser/state.ts';
 import { board, putKeys, type Board, type Card } from './cards.ts';
 import type { DeskTerm, Room } from './desk.ts';
 import type { Info } from './host.ts';
@@ -37,6 +38,8 @@ export type Row = {
   /** 마지막으로 보신 뒤에 끝났다 */
   fresh: boolean;
   sid: string;
+  /** 이 세션이 브라우저로 연 화면이 있다 */
+  web: boolean;
   /** 꺼진 칸인데 같은 대화가 다른 곳에 열려 있다. 되살릴 것이 없다 */
   twin: boolean;
   /** 봇의 칸이면 그 봇의 이름 */
@@ -100,6 +103,8 @@ export class Hub {
   board: Board = { cards: [], error: '' };
   #infos = new Map<string, Info>();
   #lives: Live[] = [];
+  /** 브라우저로 연 화면이 있는 터미널 */
+  #webs = new Set<string>();
   #since = new Map<string, { state: RowState; at: number }>();
   /** 이때까지는 Claude 가 뜨는 중으로 본다. 등록부에 적히기까지 잠깐을 「빈 셸」로 보이지 않기 위해서다 */
   #boot = new Map<string, number>();
@@ -200,6 +205,7 @@ export class Hub {
         // 셸이 스스로 끝났으면(exit) 칸도 닫는다. 코드는 마지막 명령의 것이라 0 이 아닐 때도 많다. 뜨자마자 실패했거나 신호로 죽은 것(음수)은 까닭을 보실 수 있게 남긴다
         if (i.exit !== null && i.exit >= 0 && (i.exit === 0 || i.out - i.born > 5000) && this.tabs.terms[i.id]) { this.#boot.delete(i.id); this.#tried.delete(i.id); this.tabs.close(i.id); await this.terms.drop(i.id); this.#infos.delete(i.id); }
       }
+      this.#webs = new Set(pages().map((p) => p.owner));
       const terms = Object.keys(this.tabs.terms).filter((t) => !this.#closing.has(t)), rows = await Promise.all(terms.map((t) => this.#row(t, cards, now)));
       const cut = [...was.values()].filter((i) => i.exit === null && !this.#infos.has(i.id) && terms.includes(i.id)).length;
       if (cut) this.on({ ev: 'notify', id: `lost:${now}`, title: `세션 ${cut}개가 끊겼습니다`, body: '터미널을 붙들고 있던 프로세스가 꺼졌습니다. 앱에서 되살리시면 이어집니다', path: '/' });
@@ -294,7 +300,7 @@ export class Hub {
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.bot || m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '',
+      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '', web: this.#webs.has(term),
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */

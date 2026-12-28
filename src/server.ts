@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { probe, proof } from './boot.ts';
 import { botActs, orcaBots } from './bots.ts';
 import type { Card } from './cards.ts';
+import { hand, type Act } from './browser/stream.ts';
 import { serveCli } from './cli.ts';
 import { body, Refuse, replier, same, savePicture } from './http.ts';
 import { Hub, type Open, type Push } from './hub.ts';
@@ -16,6 +17,7 @@ import { Phone } from './phone.ts';
 import { folders } from './sources.ts';
 import { log, secret, stateDir, writeState, type Reason } from './state.ts';
 import { Terms, type Link } from './terms.ts';
+import { steer, web } from './web.ts';
 
 const file = (n: string) => readFileSync(new URL(`../public/${n}`, import.meta.url));
 const STATIC: Record<string, [string, string]> = {
@@ -54,6 +56,7 @@ export function app(port: number, hub: Hub, token: string): App {
     const { ev, ...rest } = p;
     shell({ type: ev, ...rest });
   };
+  const listed = (term: unknown): string => { if (!hub.view.rows.some((r) => r.term === term)) throw new Refuse(404, '목록에 없는 세션입니다'); return term as string; };
   const badge = () => ({ type: 'badge', count: hub.count });
 
   const DO: Record<string, (b: any) => unknown> = {
@@ -76,6 +79,8 @@ export function app(port: number, hub: Hub, token: string): App {
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
     ticket: () => ({ url: url() }),
     ...botActs(hub),
+    web: (b: { term: string; go: string; page?: string; text?: string }) => steer(listed(b.term), String(b.go), String(b.page ?? ''), String(b.text ?? '')),
+    hand: async (b: { term: string; page: string; acts: Act[] }) => { await hand(listed(b.term), String(b.page), Array.isArray(b.acts) ? b.acts.slice(0, 200) : []); return {}; },
     phone: (b: { on: boolean }) => (b.on === true ? phone.on() : phone.off()),
     'phone-ticket': (b: { off?: boolean }) => (b.off ? phone.forget() : phone.ticket()),
     'phone-answer': (b: { id: string; ok: boolean }) => phone.answer(b.id, b.ok === true),
@@ -119,6 +124,7 @@ export function app(port: number, hub: Hub, token: string): App {
         if (pathname === '/api/orcabots') return json(res, 200, { bots: orcaBots() });
         if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
         if (pathname === '/api/phone') return json(res, 200, phone.view);
+        if (pathname === '/api/web') return json(res, 200, await web(listed(searchParams.get('term')), searchParams.get('page') ?? ''));
         return plain(res, 404, '');
       }
       if (req.method !== 'POST') return json(res, 405, { error: '없는 기능' });

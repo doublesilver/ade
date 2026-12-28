@@ -74,6 +74,8 @@ export const nav = {
   /** 막 연 터미널로 간다. 아직 목록에 없으면 오는 대로 */
   come: (_: string | null | undefined): void => {},
   open: (_run: 'shell' | 'claude', _folder?: string): void => {},
+  /** 지금 보고 계신 세션의 웹 화면 */
+  web: (): void => {},
   /** 오르카에서 옮겨 오는 창 */
   theirs: (): void => {},
   /** 창을 띄우기 바로 전에. 치던 자리를 지켜 둔다 */

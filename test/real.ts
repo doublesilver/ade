@@ -1,6 +1,6 @@
-// 진짜 Claude 로 한 번 돌려 보는 확인. 가짜로는 Claude 판이 바뀐 것을 모른다. Claude Code 가 오르면 `node test/real.ts` 로 손수 돌린다(1~3분, 토큰을 조금 쓴다).
+// 진짜 Claude 로 한 번 돌려 보는 확인. 가짜로는 Claude 판이 바뀐 것을 모른다. Claude Code 가 오르면 `node test/real.ts` 로 손수 돌린다(3~5분, 토큰을 조금 쓴다).
 // 상태 폴더는 따로 쓰므로 켜져 있는 앱의 배치는 그대로다. 세션 등록부는 하나뿐이라, 도는 동안 켜져 있는 앱의 목록에도 이 세션이 보인다.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.ts';
@@ -38,7 +38,7 @@ const screen = (t: string) => terms.text(t, 40, true), look = async (t: string) 
 let bad = 0;
 const say = (ok: unknown, what: string, more = '') => { if (!ok) bad++; console.log(`${ok ? '됨  ' : '안 됨'} ${what}${more ? ` — ${more}` : ''}`); return !!ok; };
 
-let term = '';
+let term = '', cli: { close(): void } | null = null;
 try {
   hub.start();
   await hub.first();
@@ -100,7 +100,23 @@ try {
 
   const old = sid(), r8 = await asked('/clear');
   say(r8.how === 'sent' && await wait(() => sid() !== old && sid(), 15_000), '/clear 뒤 새 대화 번호를 따라감', r8.how);
+
+  // 워커 지휘. 지시서를 읽은 진짜 Claude 가 스스로 orca 를 불러 보고하는지 본다. 정품은 없는 셈 친다
+  const { serveCli } = await import('../src/cli.ts'), sock = join(home, 'state', 'cli.sock'), server = cli = await serveCli(sock, hub.desk, { watchMs: 500 });
+  const orca = (...args: string[]) => new Promise<any>((ok) => { execFile(new URL('../bin/orca', import.meta.url).pathname, ['orchestration', ...args, '--json'], { cwd: folder, env: { ...process.env, ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent', ORCA_TERMINAL_HANDLE: term } }, (_e, out) => ok(JSON.parse(out))); });
+  await wait(() => row(term)?.state === 'idle', 60_000);
+  const w = await orca('worker-start', '--worktree', 'current', '--agent', 'claude', '--model', 'sonnet', '--effort', 'low', '--task-title', '확인', '--spec', '이 폴더에 hello.txt 를 만들고 그 안에 「안녕」 한 줄만 적으십시오. 다른 일은 하지 마십시오.');
+  if (say(w.ok, '워커를 띄움', w.ok ? w.result.state : w.error.message)) {
+    const letter = await wait(() => server.mail.history(term, 9).find((m) => m.type === 'worker_done'), 180_000);
+    if (!say(letter, '워커가 일을 마치고 스스로 보고함', letter?.body.slice(0, 80))) console.log((await terms.text(w.result.terminal, 40)).replace(/^/gm, '      '));
+    say((() => { try { return readFileSync(join(folder, 'hello.txt'), 'utf8').includes('안녕'); } catch { return false; } })(), '시킨 파일이 생김');
+    say(await wait(() => !server.mail.unread(term).length, 120_000), '지휘한 세션이 알림을 받고 스스로 편지를 읽음');
+    await wait(() => row(w.result.terminal)?.state === 'idle', 60_000);
+    const freed = await orca('worker-release', '--dispatch', w.result.dispatchId);
+    say(freed.ok && !row(w.result.terminal), '끝난 워커를 닫음', freed.error?.message ?? freed.result.state);
+  }
 } catch (e) { bad++; console.log(`멈춤: ${(e as Error).stack}`); } finally {
+  cli?.close();
   hub.stop();
   for (const i of await terms.list().catch(() => [])) await terms.drop(i.id).catch(() => {});
   terms.close(true);
