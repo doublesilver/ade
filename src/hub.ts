@@ -14,8 +14,9 @@ import { command, spec, typeWhenReady } from './launch.ts';
 import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
+import { pick, type Choice } from './pick.ts';
 import { halfway, inTurn } from './prompt.ts';
-import { send, type Sent } from './send.ts';
+import { clean, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
@@ -644,12 +645,15 @@ export class Hub {
     await this.latest();
   }
   /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다. n 은 화면이 이 보내기에 붙인 번호다 */
-  answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> {
+  answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> { return this.#once(o, () => this.#answer(o)); }
+  /** 선택지 창에 카드에서 고르신 것을 넣는다. ask 는 보시던 창의 번호이고, picks 는 물음마다 하나씩이다 */
+  choose(o: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }): Promise<Sent> { return this.#once(o, () => this.#choose(o)); }
+  #once(o: { n?: string; term: string }, f: () => Promise<Sent>): Promise<Sent> {
     const n = o.n ?? '', going = this.#sends.get(n), before = n ? answered.get(`n|${n}`) : null;
     if (going) return going;
     if (before) return Promise.resolve({ how: before.how, why: before.why });
     // 두 화면에서 거의 동시에 답하셔도 하나씩 한다. 뒤엣것은 앞 답이 적힌 것을 보고 거절된다. 여기까지 온 뒤의 뜻밖의 오류는 글이 들어간 뒤일 수도 있다
-    const r = inTurn(`답|${o.term}`, () => this.#answer(o)).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
+    const r = inTurn(`답|${o.term}`, f).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
     if (n) this.#sends.set(n, r);
     if (this.#sends.size > 200) this.#sends.delete(this.#sends.keys().next().value!);
     return r;
@@ -662,22 +666,42 @@ export class Hub {
     const no = (why: string): Sent => ({ how: 'refused', why }), l = this.#liveOf(o.term), card = this.board.cards.find((c) => c.terminal === o.term);
     if (l?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 보내 주세요');
     const keys = o.ids.map((i) => `${o.sid}|${i}`), marks = [...keys, ...(o.n ? [`n|${o.n}`] : [])];
-    const at = Date.now();
     if (!o.ids.every((i) => card?.items.some((x) => x.id === i))) return no(card?.by === 'pending' ? '새 보고를 읽는 중이라 보내지 않았습니다. 몇 초 뒤에 다시 보내 주세요' : '그사이 물음이 바뀌었거나 이미 답하신 것입니다. 카드를 다시 보고 보내 주세요');
-    try {
-      // 보내는 사이에 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
-      if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t: at });
-    } catch (e) { return no(`디스크에 적지 못해 보내지 않았습니다. 남은 공간을 봐 주세요 (${(e as Error).message})`); }
-    const r = await send(o.term, o.sid, o.text, {
-      live: async () => (await live(this.#shells())).find((x) => x.term === o.term), type: (d) => this.terms.type(o.term, d), screen: () => this.terms.text(o.term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(o.term) ?? 0,
-    });
-    // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
-    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t: at }); } catch { /* 위에 적은 까닭 */ }
+    const at = Date.now(), r = await this.#put(o.term, marks, at, (door) => send(o.term, o.sid, o.text, door));
     if (r.queued) this.#queued.push({ term: o.term, pid: l.pid, keys, at, text: o.text });
-    if (r.how !== 'refused') this.#use(o.term, false);
     log(`답:${r.how}`, o.sid);
     // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다
     await this.latest();
+    return r;
+  }
+  async #choose(o: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }): Promise<Sent> {
+    const path = await transcriptOf(o.sid), d = path ? await digest(path).catch(() => null) : null;
+    await this.latest();
+    const no = (why: string): Sent => ({ how: 'refused', why }), qs = d?.ask?.questions ?? [];
+    if (this.#liveOf(o.term)?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 골라 주세요');
+    if (!path || !d?.ask || d.ask.id !== o.ask) return no('그사이 창이 바뀌었거나 이미 고르신 것입니다. 카드를 다시 보고 골라 주세요');
+    // 창은 한 줄로 받는다. 줄이 바뀌는 글자가 들어가면 거기서 제출된다
+    const picks = o.picks.map((p) => ({ at: [...new Set(p.at)].sort(), text: clean(p.text).replace(/\s+/g, ' ') }));
+    if (picks.length !== qs.length || !picks.every((p, i) => p.at.every((k) => Number.isInteger(k) && k >= 0 && k < qs[i].options.length) && (qs[i].multiSelect ? p.at.length > 0 || !!p.text : p.at.length + Number(!!p.text) === 1))) return no('아직 고르지 않으신 물음이 있어 보내지 않았습니다');
+    const r = await this.#put(o.term, [...qs.map((_, i) => `${o.sid}|${o.ask}|${i}`), ...(o.n ? [`n|${o.n}`] : [])], Date.now(), (door) => pick(o.term, o.sid, qs, picks, {
+      ...door, plain: () => this.terms.text(o.term, 200), got: async () => { const { picked } = await digest(path); return picked?.id === o.ask ? picked : null; },
+    }));
+    log(`고름:${r.how}`, o.sid);
+    await this.latest();
+    return r;
+  }
+  /** 터미널에 글이나 글쇠를 넣고 그 결과를 적는다 */
+  async #put(term: string, marks: string[], t: number, f: (door: Door) => Promise<Sent>): Promise<Sent> {
+    try {
+      // 보내는 사이에 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
+      if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t });
+    } catch (e) { return { how: 'refused', why: `디스크에 적지 못해 보내지 않았습니다. 남은 공간을 봐 주세요 (${(e as Error).message})` }; }
+    const r = await f({
+      live: async () => (await live(this.#shells())).find((x) => x.term === term), type: (d) => this.terms.type(term, d), screen: () => this.terms.text(term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(term) ?? 0,
+    });
+    // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
+    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t }); } catch { /* 위에 적은 까닭 */ }
+    if (r.how !== 'refused') this.#use(term, false);
     return r;
   }
 

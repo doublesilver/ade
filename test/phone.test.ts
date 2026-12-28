@@ -115,7 +115,7 @@ test('열쇠 없이는 껍데기 말고 아무것도 못 보고 못 시킨다. �
   for (const p of ['/', '/s/term_1', '/phone.js', '/phone.css', '/sw.js', '/phone.webmanifest', '/icon-192.png', '/icon-full.png', '/badge.png']) assert.equal((await call(p)).status, 200, p);
   for (const k of ['', r.token, 'ab'.repeat(32), key.slice(0, 63), key.slice(0, 16) + 'a'.repeat(48), key.replace(/^./, 'A')]) {
     for (const p of ['/api/me', '/api/folders', '/api/talk?term=x', '/api/screen?term=x', '/app.js', '/nope']) assert.equal((await call(p, { headers: k ? auth(k) : {} })).status, 401, p);
-    for (const p of ['new', 'close', 'send', 'push', 'phone', 'phone-drop']) assert.equal((await say(`/api/${p}`, {}, k ? auth(k) : {})).status, 401, p);
+    for (const p of ['new', 'close', 'send', 'pick', 'push', 'phone', 'phone-drop']) assert.equal((await say(`/api/${p}`, {}, k ? auth(k) : {})).status, 401, p);
     assert.equal(await dial(k), 403);
   }
   for (const h of [{ cookie: `device=${key}` }, { authorization: `Basic ${key}` }] as Heads[]) assert.equal((await call('/api/me', { headers: h })).status, 401);
@@ -317,6 +317,13 @@ test('대화 보기: 은석님 말씀과 세션의 글이 차례로 오고, 비�
   appendFileSync(file, 'age":{"content":[{"type":"text","text":"마저 쓴 줄"}]}}\n');
   assert.deepEqual((await get(`&sid=${sid}&after=${b.to}`)).items.map((x: any) => x.text), ['마저 쓴 줄'], '쓰는 도중이던 줄은 다 쓰인 뒤에 온다');
   assert.equal((await get(`&sid=${sid}&after=99999999`)).items[0].text, '첫 말씀입니다', '없는 자리를 대면 처음처럼');
+  // 고르는 창과 거기서 고르신 답
+  const ask = (q: string) => ({ question: q, options: [{ label: '가' }] });
+  line({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', input: { questions: [ask('어디에 둘까요?'), ask(`열쇠 ${secret} 을 쓸까요?`)] } }] } });
+  line({ type: 'user', message: { content: [{ type: 'tool_result', content: '답' }] }, toolUseResult: { questions: [], answers: { '어디에 둘까요?': '창가', [`열쇠 ${secret} 을 쓸까요?`]: `아니요, ${secret} 말고` } } });
+  const w = (await get(`&sid=${sid}&after=${b.to}`)).items.slice(-2);
+  assert.deepEqual([w[0].who, w[0].text.startsWith('고르는 창을 띄웠습니다: 어디에 둘까요? / 열쇠 '), w[1].who, w[1].text.split('\n')[0]], ['note', true, 'me', '어디에 둘까요? → 창가']);
+  assert.ok(!JSON.stringify(w).includes(secret));
   // 목록에 없는 세션이나 남의 파일은 못 읽는다
   for (const q of ['term_none', '../../etc/passwd', '']) assert.equal((await call(`/api/talk?term=${encodeURIComponent(q)}`, { headers: key })).status, 500, q);
 

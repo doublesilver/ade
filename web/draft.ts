@@ -1,5 +1,6 @@
 // 답 칸의 글. 칸에 보이는 글 하나만 진실이다. 단추는 그 글을 고쳐 쓸 뿐이고, 어느 단추가 눌렸는지도 글에서 거꾸로 읽는다.
 // 글과 따로 「고르신 것」을 들고 있으면, 고치신 조건이 빠진 허락이 되살아나거나 지우신 답이 다시 나간다.
+import type { Choice } from '../src/pick.ts';
 import { aged, asked, COMMANDS, head, HOLD, read, trim, type Ask } from '../src/words.ts';
 import { kst } from './dom.ts';
 
@@ -60,4 +61,15 @@ export const drafts = {
     const keys = Object.keys(localStorage).filter((k) => k.startsWith(KEY)).map((k) => k.slice(KEY.length));
     return keys.flatMap((k): [string, Draft][] => { const d = drafts.get(k); if (d && Date.now() - d.t < MONTH) return [[k, d]]; drafts.drop(k); return []; });
   },
+};
+
+const PICK = 'pick:';
+/** 선택지 창에서 고르다 두신 것. 창이 뜰 때마다 번호가 달라, 앞 창에서 고르신 것이 다음 창의 답이 되지 않는다 */
+export const picks = {
+  get(ask: string): Choice[] | null { try { return JSON.parse(localStorage.getItem(PICK + ask) ?? 'null')?.c ?? null; } catch { return null; } },
+  set(ask: string, c: Choice[]): void {
+    localStorage.setItem(PICK + ask, JSON.stringify({ c, t: Date.now() }));
+    for (const k of Object.keys(localStorage)) if (k.startsWith(PICK) && !(Date.now() - JSON.parse(localStorage.getItem(k)!).t < MONTH)) localStorage.removeItem(k);
+  },
+  drop(ask: string): void { localStorage.removeItem(PICK + ask); },
 };

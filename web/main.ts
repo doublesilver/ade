@@ -287,6 +287,8 @@ addEventListener('keydown', (e) => {
   else if (!tab && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName) && /^(Arrow(Up|Down)|Key[JK])$/.test(e.code)) {
     const keys = [...$('asks').querySelectorAll<HTMLElement>('.entry')].filter((x) => x.checkVisibility({ contentVisibilityAuto: true })).map((x) => x.dataset.key!), to = keys[keys.indexOf(picked) + (/Down|J/.test(e.code) ? 1 : -1)];
     if (to) { pick(to); $('asks').querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
+  } else if (/^Digit[1-9]$/.test(e.code) && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (!tab || card.el.contains(e.target as Node)) && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) {
+    if (!card.digit(Number(e.code.slice(5)))) return;
   } else return;
   e.preventDefault();
   e.stopImmediatePropagation();

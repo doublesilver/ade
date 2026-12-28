@@ -75,12 +75,15 @@ try {
   say(r4.how === 'sent', '일하는 동안 보낸 답이 줄을 섬', `${r4.how}${r4.queued ? ' (줄 섬)' : ''}`);
   await rested(120_000);
 
-  const r5 = await asked('AskUserQuestion 도구로 「어느 쪽인가요?」를 가/나 두 선택지로 물어봐 주세요.');
+  const r5 = await asked('AskUserQuestion 도구를 한 번만 불러 두 가지를 함께 물어봐 주세요. 「어느 쪽인가요?」 는 가/나 가운데 하나를, 「무엇을 넣을까요?」 는 소금/설탕/후추에서 여러 개를 고르게 하세요. 답을 받으면 「넷」이라고만 하세요.');
   say(r5.how === 'sent', '고르는 창을 띄우게 함', r5.how);
   if (say(await wait(() => row(term)?.state === 'window', 60_000), '고르는 창을 알아봄', row(term)?.line)) {
     const r6 = await asked('이 글은 들어가면 안 됩니다');
     say(r6.how === 'refused', '창이 떠 있으면 글을 넣지 않음', r6.why);
-    await terms.type(term, '\x1b');
+    // 카드에서 고른 것이 진짜 창에 들어가는지. Claude 가 창의 모양을 바꾸면 여기서 드러난다
+    const c = await wait(() => { const c = card(term); return c?.key.startsWith('window:') && c.items.length === 2 ? c : null; }, 20_000), nth = (i: number, ...ls: string[]) => ls.map((l) => c!.items[i].options.findIndex((o) => o.includes(l)));
+    const r9 = c && await hub.choose({ term, sid: sid(), ask: c.key.slice('window:'.length), picks: [{ at: nth(0, '나'), text: '' }, { at: nth(1, '소금', '후추'), text: '식초도 조금' }] });
+    if (!say(r9?.how === 'sent', '카드에서 고른 것이 창에 들어감', r9 ? `${r9.how} ${r9.why}` : '카드에 두 물음이 뜨지 않음')) { console.log((await terms.text(term, 40)).replace(/^/gm, '      ')); await terms.type(term, '\x1b'); }
   }
   await wait(() => row(term)?.state === 'idle', 60_000);
 
@@ -102,8 +105,8 @@ try {
   say(r8.how === 'sent' && await wait(() => sid() !== old && sid(), 15_000), '/clear 뒤 새 대화 번호를 따라감', r8.how);
 
   // 워커 지휘. 지시서를 읽은 진짜 Claude 가 스스로 orca 를 불러 보고하는지 본다. 정품은 없는 셈 친다
-  const { serveCli } = await import('../src/cli.ts'), sock = join(home, 'state', 'cli.sock'), server = cli = await serveCli(sock, hub.desk, { watchMs: 500 });
-  const orca = (...args: string[]) => new Promise<any>((ok) => { execFile(new URL('../bin/orca', import.meta.url).pathname, ['orchestration', ...args, '--json'], { cwd: folder, env: { ...process.env, ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent', ORCA_TERMINAL_HANDLE: term } }, (_e, out) => ok(JSON.parse(out))); });
+  const { serveCli } = await import('../src/cli.ts'), { sealOf } = await import('../src/state.ts'), sock = join(home, 'state', 'cli.sock'), server = cli = await serveCli(sock, hub.desk, { watchMs: 500 });
+  const orca = (...args: string[]) => new Promise<any>((ok) => { execFile(new URL('../bin/orca', import.meta.url).pathname, ['orchestration', ...args, '--json'], { cwd: folder, env: { ...process.env, ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent', ORCA_TERMINAL_HANDLE: term, ADE_SEAL: sealOf(term) } }, (_e, out) => ok(JSON.parse(out))); });
   await wait(() => row(term)?.state === 'idle', 60_000);
   const w = await orca('worker-start', '--worktree', 'current', '--agent', 'claude', '--model', 'sonnet', '--effort', 'low', '--task-title', '확인', '--spec', '이 폴더에 hello.txt 를 만들고 그 안에 「안녕」 한 줄만 적으십시오. 다른 일은 하지 마십시오.');
   if (say(w.ok, '워커를 띄움', w.ok ? w.result.state : w.error.message)) {

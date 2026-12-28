@@ -19,6 +19,8 @@ export type Digest = {
   /** 마지막 사람 글 앞의 보고들. 뒤 보고가 「그대로 확인을 기다립니다」처럼 줄여 말할 때 온전한 문장을 찾고, 읽기 전에 다른 말씀을 하신 보고를 뒤늦게 읽는다 */
   before: Report[];
   ask: { id: string; at: number; questions: Question[] } | null;
+  /** 마지막으로 닫힌 선택지 창과 거기 전해진 답(물음 글 → 답). 고르지 않고 닫으셨으면 answers 가 null 이다 */
+  picked: { id: string; at: number; answers: Record<string, string> | null } | null;
   /** 사용량 한도나 API 오류로 멈춘 글. 세션이 다시 움직이면 지운다 */
   stuck: Report | null;
   /** 턴이 열려 있는가. 쉬는 중인데 열려 있으면 하던 일이 끊긴 것이다 */
@@ -40,7 +42,7 @@ type Entry = {
   begun: boolean;
 };
 
-export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, stuck: null, open: false, halted: false, link: '', first: '' });
+export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, picked: null, stuck: null, open: false, halted: false, link: '', first: '' });
 const KEEP = 200, KEEP_BEFORE = 40, KEEP_HUMANS = 12;
 
 type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
@@ -50,6 +52,7 @@ export type Line = {
   promptSource?: string; origin?: { kind?: string } | string; effort?: string;
   message?: { content?: string | Block[]; stop_reason?: string };
   attachment?: { type?: string; prompt?: string | Block[]; origin?: { kind?: string } | null; humanTurn?: boolean };
+  toolUseResult?: { questions?: unknown; answers?: Record<string, string> } | string;
 };
 
 /** 계정 전환과 우편 알림. 은석님이 치시던 글과 한 덩어리로 기록되기도 해서, 이 말만 떼어 내고 나머지를 본다 */
@@ -114,7 +117,10 @@ export function apply(d: Digest, o: Line): void {
     }
   } else if (o.type === 'user' || o.type === 'attachment' || o.subtype === 'local_command') {
     if (/^\s*\[Request interrupted by user/.test(textOf(c))) { d.halted = true; d.open = false; d.ask = null; return; }
-    if (Array.isArray(c) && d.ask && c.some((b) => b?.type === 'tool_result' && b.tool_use_id === d.ask?.id)) d.ask = null;
+    if (Array.isArray(c) && d.ask && c.some((b) => b?.type === 'tool_result' && b.tool_use_id === d.ask?.id)) {
+      d.picked = { id: d.ask.id, at, answers: (typeof o.toolUseResult === 'object' && o.toolUseResult?.answers) || null };
+      d.ask = null;
+    }
     const text = humanText(o);
     if (text !== null || (o.type !== 'system' && opens(o, textOf(c)))) { d.open = true; d.halted = false; }
     if (text !== null) {

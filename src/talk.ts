@@ -10,6 +10,8 @@ export type Said = { at: number; who: 'me' | 'claude' | 'tool' | 'note'; text: s
 export type Talk = { from: number; to: number; items: Said[] };
 
 const line = (s: string, n: number) => { const t = mask(s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
+/** 고르는 창의 물음들 */
+const asks = (i: Record<string, unknown> = {}) => (Array.isArray(i.questions) ? i.questions : []).map((q) => line(String(q?.question ?? ''), 300)).filter(Boolean).join(' / ');
 type Block = { type?: string; text?: string; name?: string; input?: Record<string, unknown> };
 /** 도구가 하는 일을 알 만한 칸 하나 */
 const doing = (i: Record<string, unknown> = {}) => String(['description', 'command', 'file_path', 'pattern', 'query', 'url', 'prompt', 'skill'].map((k) => i[k]).find((v) => typeof v === 'string' && v) ?? '');
@@ -19,10 +21,13 @@ export function said(o: Line): Said[] {
   const at = Date.parse(o.timestamp ?? '') || 0, c = o.message?.content, text = typeof c === 'string' ? c : '';
   if (o.subtype === 'compact_boundary') return [{ at, who: 'note', text: '여기서 앞 대화를 줄여 이어 갔습니다' }];
   if (o.type === 'assistant') return (Array.isArray(c) ? c as Block[] : []).flatMap((b): Said[] => {
-    if (b.type === 'tool_use') return b.name === 'AskUserQuestion' ? [{ at, who: 'note', text: '고르는 창을 띄웠습니다' }] : [{ at, who: 'tool', text: line(`${b.name}: ${doing(b.input)}`, 140).replace(/: ?$/, '') }];
+    if (b.type === 'tool_use') return b.name === 'AskUserQuestion' ? [{ at, who: 'note', text: ['고르는 창을 띄웠습니다', asks(b.input)].filter(Boolean).join(': ') }] : [{ at, who: 'tool', text: line(`${b.name}: ${doing(b.input)}`, 140).replace(/: ?$/, '') }];
     if (b.type !== 'text' || !b.text?.trim() || /^\s*No response requested\.?\s*$/i.test(b.text)) return [];
     return [{ at, who: o.isApiErrorMessage ? 'note' : 'claude', text: mask(b.text.trim()) }];
   });
+  // 창에서 고르신 것도 은석님 말씀이다
+  const got = o.type === 'user' && typeof o.toolUseResult === 'object' && o.toolUseResult && 'questions' in o.toolUseResult ? Object.entries(o.toolUseResult.answers ?? {}) : [];
+  if (got.length) return [{ at, who: 'me', text: got.map(([q, a]) => (got.length > 1 ? `${line(q, 80)} → ${mask(String(a))}` : mask(String(a)))).join('\n') }];
   const mine = humanText(o);
   if (mine !== null) { const t = mine.replace(PASTED, '\n').trim(); return [{ at, who: 'me', text: mask((t.startsWith(LEAD.trim()) ? t.slice(LEAD.trim().length) : t).replace(/\n{3,}/g, '\n\n').trim()) }]; }
   // 다른 세션이나 자동 처리가 대신 친 글을 은석님 말씀처럼 보이면 안 된다

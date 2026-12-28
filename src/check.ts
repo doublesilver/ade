@@ -18,6 +18,9 @@ export type Item = Omit<RawItem, 'options'> & {
   dropped: boolean;
   /** 앞에서 물었는데 아직 정하지 않으신 물음인가 */
   left?: boolean;
+  /** 선택지 창의 물음에만 있다: 여러 개를 고르는가, 선택지마다의 설명 */
+  multi?: boolean;
+  about?: string[];
   /** 앞에서 남은 물음을 다시 물은 것이면, 그 앞 물음의 이름 */
   was?: string;
   /** 문장만으로는 무엇을 묻는지 가를 수 없는 물음인가(「이대로 진행할까요?」). 답에 hint 도 함께 적는다 */

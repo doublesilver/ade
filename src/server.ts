@@ -14,6 +14,7 @@ import { body, Refuse, replier, same, savePicture } from './http.ts';
 import { Hub, type Open, type Push } from './hub.ts';
 import { openInOrca } from './orca.ts';
 import { Phone } from './phone.ts';
+import type { Choice } from './pick.ts';
 import { folders } from './sources.ts';
 import { log, secret, stateDir, writeState, type Reason } from './state.ts';
 import { Terms, type Link } from './terms.ts';
@@ -68,6 +69,7 @@ export function app(port: number, hub: Hub, token: string): App {
     resize: (b: { tab: string; path: number[]; at: number }) => hub.resize(b.tab, b.path, b.at),
     order: (b: { tabs: string[] }) => hub.order(b.tabs),
     send: (b: { n?: string; term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
+    pick: (b: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }) => hub.choose(b),
     put: (b: { id: string; key: string; why: Reason | null }) => hub.clear(b.id, b.key, b.why),
     orca: async (b: { pid: number }) => {
       const c = hub.board.cards.find((x) => x.pid === b.pid && !x.terminal);

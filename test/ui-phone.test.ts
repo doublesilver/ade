@@ -226,6 +226,26 @@ test('창이 떠 있는 세션은 맥에서 고르시라고 알린다', async ()
   await see('이 창은 맥에서 직접 골라 주세요');
 });
 
+test('선택지 창은 폰에서도 고르신다', async () => {
+  const x = await p.rested(), opts = (ls: string[]) => ls.map((label) => ({ label, description: `${label} 을 고르면 그렇게 합니다` }));
+  await p.terms.type(x, `\x1b[200~골라 ${JSON.stringify([{ question: '어느 쪽으로 할까요?', header: '방향', multiSelect: false, options: opts(['왼쪽', '오른쪽']) }, { question: '무엇을 넣을까요?', header: '재료', multiSelect: true, options: opts(['소금', '설탕']) }])}\x1b[201~\r`);
+  await wait(() => card(x)?.items.length === 2, '창');
+  await open(x);
+  await see('고르는 창을 띄웠습니다: 어느 쪽으로 할까요? / 무엇을 넣을까요?');
+  await tap('.picks button', '오른쪽');
+  await see('아직 고르지 않으신 물음이 1개 있습니다');
+  await tap('.picks button', '소금');
+  await tap('.picks button', '설탕');
+  // 맥에 닿은 뒤 답만 끊겨도 두 번 고르지 않는다
+  line.deaf = '/api/pick';
+  await tap('.out .go');
+  await see('맥과 끊겼습니다. 이어지면 한 번만 보냅니다');
+  line.deaf = '';
+  await see('답을 보냈습니다');
+  await w.until(`[...document.querySelectorAll('.me')].at(-1)?.innerText.includes('무엇을 넣을까요? → 소금, 설탕')`, 10_000);
+  assert.equal(readFileSync(join(p.home, '.claude/projects/x', `${row(x)!.sid}.jsonl`), 'utf8').split('"toolUseResult"').length - 1, 1);
+});
+
 test('알림을 켜면 맥에 받을 자리를 알리고, 누르시면 그 세션이 열린다', async () => {
   await c.cmd('Browser.grantPermissions', { origin: `https://${HOST}`, permissions: ['notifications'] });
   if (await at() !== '/') await tap('.back');
@@ -236,8 +256,8 @@ test('알림을 켜면 맥에 받을 자리를 알리고, 누르시면 그 세�
     Notification.requestPermission = async () => 'granted'; Object.defineProperty(Notification, 'permission', { get: () => 'granted' }); })()`);
   await tap('#bell');
   await tap('dialog .go');
-  await see('이 폰으로 알립니다');
-  assert.equal(phone.view.devices[0].push, true);
+  // 「이 폰으로 알립니다」 는 창의 설명에도 있어, 화면의 글로는 켜졌는지 모른다
+  await wait(() => phone.view.devices[0].push, '켜짐');
   assert.equal(JSON.parse(readFileSync(join(p.home, 'state/phone.json'), 'utf8')).devices[0].push.endpoint, 'https://fcm.googleapis.com/fcm/send/test');
   await tap('#bell');
   await tap('dialog button', '알림 끄기');

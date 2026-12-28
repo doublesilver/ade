@@ -253,7 +253,7 @@ const WINDOW: Record<string, string> = { 'permission prompt': '허락을 묻는 
 const askItems = (a: NonNullable<Digest['ask']>): Item[] => a.questions.map((q, n) => raise({
   ask: mask([q.header, q.question].filter(Boolean).join(': ')), quote: mask(q.question), kind: '선택', recommend: '', options: q.options.map((o) => mask(o.label)),
   notes: q.options.filter((o) => o.description).map((o) => mask(`${o.label}: ${o.description}`)), deadline: '', verified: true, vague: false, dropped: false, at: a.at,
-  id: `${a.id}|${n}`, said: mask(q.question),
+  id: `${a.id}|${n}`, said: mask(q.question), multi: !!q.multiSelect, about: q.options.map((o) => mask(o.description ?? '')),
 }));
 
 /** late: 상태가 바뀐 뒤의 기록을 아직 다 읽지 못했다. d 가 있어도 조금 전의 것이다 */
@@ -276,7 +276,7 @@ export function toCard(s: Session, d: Digest | null, now = Date.now(), late = fa
   };
   /** 멈춘 때. 마지막 보고는 그보다 훨씬 앞일 수 있다 */
   const stopped = Math.max(base.at, d?.stuck?.at ?? s.since);
-  if (s.state === 'window' && d?.ask) return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at: d.ask.at, items: askItems(d.ask) };
+  if (s.state === 'window' && d?.ask) { const items = askItems(d.ask); return { ...base, key: `window:${d.ask.id}`, lane: '답할 것', by: 'window', at: d.ask.at, items, sent: items.map(told).findLast(Boolean) ?? null }; }
   // 무엇을 고르라는지 모르는 창은 한도 안내처럼 저절로 닫히는 것일 수 있다. 허락 창만은 바로 알린다
   if (s.state === 'window' && s.waitingFor !== 'permission prompt' && now - s.since <= HANDOVER) return { ...base, lane: '도는 중', by: 'window' };
   if (s.state === 'window') { const now = `${WINDOW[s.waitingFor] ?? '고르는 창'}이 떠 있습니다`; return { ...base, at: s.since, lane: '손이 필요한 것', by: 'window', now, title: `${name}: ${now}` }; }

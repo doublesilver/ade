@@ -48,6 +48,8 @@ async function attach(url: string) {
 type Tab = { id: string; type: string; webSocketDebuggerUrl: string };
 export async function chrome(args: string[] = []) {
   const p = spawn(binary(), ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${scratch('cr-')}`, ...args, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  // 시험이 도중에 끊겨 close 까지 못 가도 크롬이 남아 돌지 않게 한다
+  process.on('exit', () => p.kill());
   const ws = await new Promise<string>((ok, no) => {
     let s = '';
     p.stderr.on('data', (d) => { s += d; const m = /ws:\/\/\S+/.exec(s); if (m) ok(m[0]); });

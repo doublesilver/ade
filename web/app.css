@@ -175,9 +175,18 @@ body.inbox #work, body:not(.inbox) #inbox { display: none; }
 .picks button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--on); font-weight: 600; }
 .picks input, .out textarea, dialog input[type="text"] { border: 1px solid var(--edge); border-radius: var(--r); background: var(--well); padding: 6px 11px; }
 .picks input { flex: 1 1 200px; min-width: 0; }
+.picks.tall { flex-direction: column; }
+.picks.tall button { display: grid; gap: 1px; padding: 8px 13px; text-align: left; }
+.picks.tall small { color: var(--soft); font-size: .92em; line-height: 1.5; }
+.picks.tall [aria-pressed="true"] small { color: inherit; opacity: .8; }
+.picks.tall input { flex: none; }
+.asked { margin: 0 0 10px; white-space: pre-line; }
 ::placeholder { color: var(--dim); opacity: 1; }
 .out { margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--line); }
 .out textarea { display: block; width: 100%; min-height: 78px; max-height: calc(50vh / var(--scale, 1)); field-sizing: content; resize: vertical; line-height: 1.55; }
+.out.low { position: sticky; bottom: -60px; padding: 6px 0 14px; background: var(--back); }
+#drawer .out.low { bottom: -40px; }
+:is(.card, #scroll):has(.out.low) { scroll-padding-bottom: 110px; }
 .lead { margin: 6px 0 0; font-size: 12.5px; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 10px 0 0; }
 .bar .go { background: var(--ink); border-color: var(--ink); color: var(--on); font-weight: 600; }
@@ -230,7 +239,10 @@ dialog .facts { margin-top: 8px; }
 .menu { position: fixed; z-index: 9; padding: 4px; border: 1px solid var(--edge); border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; }
 .menu button { display: block; width: 100%; padding: 6px 14px; border: 0; border-radius: 4px; background: none; text-align: left; }
 .menu button:hover { background: var(--pick); }
-#toast { position: fixed; inset: auto auto 22px 50%; color: var(--ink); max-width: min(640px, 90vw); margin: 0; padding: 9px 16px; border: 1px solid var(--edge); border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; transform: translateX(-50%); }
+#toast { position: fixed; inset: auto auto 22px 50%; color: var(--ink); max-width: min(640px, 90vw); margin: 0; padding: 9px 16px; border: 1px solid var(--edge); border-radius: 8px; background: var(--side); box-shadow: 0 8px 24px #0008; transform: translateX(-50%); pointer-events: none; }
+/* 결재함에서는 가운데 아래에 카드의 보내기 줄이 있다. 목록 위에 뜨는 동안에도 그 줄을 누르실 수 있다 */
+body.inbox #toast { left: 276px; max-width: min(calc(380px * var(--scale, 1) - 28px), 36vw); transform: none; }
+body.inbox.narrow #toast { left: 14px; }
 
 @media (max-width: 860px) {
   body { grid-template-columns: 200px minmax(0, 1fr); }

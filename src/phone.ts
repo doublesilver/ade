@@ -9,6 +9,7 @@ import { body, Refuse, replier, same, savePicture } from './http.ts';
 import type { Hub, Push } from './hub.ts';
 import { sys, untilde } from './live.ts';
 import { mask } from './mask.ts';
+import type { Choice } from './pick.ts';
 import { inTurn } from './prompt.ts';
 import { checked, push, vapid, type Sub, type Vapid } from './push.ts';
 import type { Sent } from './send.ts';
@@ -325,6 +326,12 @@ export class Phone {
       // 눈에 안 보이는 것: 빈칸, 제어·서식 글자, 조합 표시, 한글 채움 글자 같은 것, 점자 빈칸
       if (/^[\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]*[!！]/u.test(say.normalize('NFC'))) return no(NO_SHELL);
       return this.#hub.answer({ n, term, sid: text(b.sid, 100) || '없음', ids, text: say });
+    },
+    // 보내는 것은 고르신 자리와 직접 쓰신 글뿐이다. 창이 그 물음의 창인지는 맥이 화면과 기록으로 다시 본다
+    pick: (b): Promise<Sent> | Sent => {
+      const n = text(b.n, 100), picks = (Array.isArray(b.picks) ? b.picks.slice(0, 20) : []).map((p: { at?: unknown; text?: unknown } | null): Choice => ({ at: Array.isArray(p?.at) ? p.at.filter((k: unknown): k is number => typeof k === 'number').slice(0, 20) : [], text: text(p?.text, 20_000) }));
+      if (!/^[\w-]{8,100}$/.test(n)) return { how: 'refused', why: '보내기 번호가 없어 보내지 않았습니다' };
+      return this.#hub.choose({ n, term: text(b.term, 100), sid: text(b.sid, 100) || '없음', ask: text(b.ask, 200), picks });
     },
     push: (b, d) => {
       if (b.sub === null) delete d.push; else d.push = checked(b.sub);

@@ -67,8 +67,15 @@ test('선택지 창은 답할 때까지만 열려 있다', () => {
   const d = empty();
   apply(d, { type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', name: 'AskUserQuestion', id: 't1', input: { questions: [{ question: '어느 색?', options: [{ label: '빨강' }] }] } }] } });
   assert.equal(d.ask?.questions[0].question, '어느 색?');
-  apply(d, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } });
-  assert.equal(d.ask, null);
+  apply(d, { type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] }, toolUseResult: { questions: [], answers: { '어느 색?': '빨강' } } });
+  assert.deepEqual([d.ask, d.picked], [null, { id: 't1', at: Date.parse(ts), answers: { '어느 색?': '빨강' } }]);
+});
+
+test('고르지 않고 닫으신 창에는 답이 없다', () => {
+  const d = empty(), ask = { type: 'tool_use', name: 'AskUserQuestion', id: 't2', input: { questions: [{ question: '어느 색?', options: [{ label: '빨강' }] }] } };
+  apply(d, { type: 'assistant', timestamp: ts, message: { content: [ask] } });
+  apply(d, { type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: 't2' }] }, toolUseResult: 'User rejected tool use' });
+  assert.deepEqual([d.ask, d.picked?.id, d.picked?.answers], [null, 't2', null]);
 });
 
 test('늘어난 부분만 이어 읽어도 한글과 줄이 깨지지 않고, 파일이 다시 쓰이면 처음부터 읽는다', async () => {

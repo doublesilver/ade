@@ -47,11 +47,11 @@ export async function post<T extends object = object>(what: string, body: object
   try { r = await request(`/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(onPhone ? 45_000 : 600_000) }); } catch { return none('서버와 끊겼습니다', true); }
   try { return await r.json() as Reply<T>; } catch { return none(r.status === 401 ? '열쇠가 맞지 않습니다. 앱을 껐다 켜 주세요' : `서버가 이상한 답을 했습니다(${r.status})`, r.ok || (r.status >= 502 && r.status <= 504)); } // 폰 앞에는 Tailscale 이 서 있다. 말을 넘긴 뒤에 맥과 끊겨도 502 를 준다
 }
-/** 답을 보낸다. 연결이 끊기면 같은 번호(n)로 다시 묻는다. 서버는 같은 번호를 두 번 보내지 않고 처음 결과를 준다.
+/** 답(send)이나 창에서 고르신 것(pick)을 보낸다. 연결이 끊기면 같은 번호(n)로 다시 묻는다. 서버는 같은 번호를 두 번 보내지 않고 처음 결과를 준다.
  *  폰은 지하철에서 몇 분씩 끊긴다. 그때 「모름」으로 끝내면 글이 사라지거나 다시 보내시게 되므로, 이어질 때까지 묻고 그동안 off 로 알린다 */
-export async function deliver(body: { n: string; term: string; sid: string; ids: string[]; text: string }, off?: () => void): Promise<Sent> {
+export async function deliver(what: 'send' | 'pick', body: { n: string; term: string; sid: string } & Record<string, unknown>, off?: () => void): Promise<Sent> {
   for (let end = Date.now() + 30_000, cut = false; ; await new Promise((ok) => setTimeout(ok, 1000))) {
-    const r = await post<Sent>('send', body);
+    const r = await post<Sent>(what, body);
     if (r.how) return r;
     // 앞서 끊긴 말이 이미 닿았을 수 있다. 그 뒤의 거절을 「못 보냄」이라 하면 두 번 보내시게 된다
     if (!r.cut) return cut ? { how: 'unknown', why: `보내다 끊겨 갔는지 모릅니다. 대화에서 확인해 주세요 (${r.error})` } : { how: 'refused', why: r.error ?? '보내지 못했습니다' };
