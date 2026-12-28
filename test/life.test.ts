@@ -293,6 +293,18 @@ test('되살린 Claude 가 모르는 까닭으로 앞에 매달려 있으면 결
   await hub.close(t, true);
 });
 
+test('칸이 먼저 사라져 Claude 가 뒷정리하는 동안은 다른 앱에 열린 대화로 보지 않고, 꺼지기를 기다려 되살린다', async () => {
+  const { t, sid } = await talked('늦게 꺼지는 일'), old = pidOf(sid);
+  process.kill(await host(), 'SIGKILL');
+  await wait(() => row(t)?.state === 'lost', '끊김');
+  assert.ok(sys.alive(old), '아직 꺼지는 중이다');
+  assert.deepEqual([row(t)!.twin, hub.count, hub.board.cards.filter((c) => !c.terminal).length], [false, -1, 0]);
+  await hub.revive(t);
+  await wait(() => row(t)?.state === 'idle', '되살아남');
+  assert.deepEqual([sys.alive(old), count(sid)], [false, 1]);
+  await hub.close(t, true);
+});
+
 test('말을 나눈 적 없는 세션은 새로 띄우고, 꺼졌다고 하지 않는다', async () => {
   const t = await r.claude(), from = told.length;
   process.kill(await host(), 'SIGKILL');

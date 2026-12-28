@@ -131,6 +131,9 @@ export class Hub {
   /** 닫는 중인 터미널과, 거기서 꺼지고 있는 Claude */
   #closing = new Set<string>();
   #ending = new Set<number>();
+  /** 칸이 먼저 사라진 Claude 와 그때. 뒷정리를 하고 곧 꺼지므로 그동안은 다른 앱에 열린 것으로 보지 않는다 */
+  #lost = new Map<number, number>();
+  #dying = (pid: number): boolean => this.#ending.has(pid) || Date.now() - (this.#lost.get(pid) ?? 0) < 10_000;
   /** 되살리는 중인 것. 두 번 누르셔도 한 번만 한다 */
   #reviving = new Map<string, Promise<{ note: string }>>();
   #reopening = new Set<string>();
@@ -204,7 +207,9 @@ export class Hub {
       for (const t of this.#closing) if (!this.#infos.has(t)) this.#closing.delete(t);
       const all = await live(this.#shells());
       for (const p of this.#ending) if (!all.some((l) => l.pid === p)) this.#ending.delete(p);
-      const lives = all.filter((l) => !this.#ending.has(l.pid));
+      for (const p of this.#lost.keys()) if (!all.some((l) => l.pid === p)) this.#lost.delete(p);
+      for (const l of all) if (!l.term && this.#lives.some((x) => x.pid === l.pid && x.term)) this.#lost.set(l.pid, now);
+      const lives = all.filter((l) => !this.#dying(l.pid));
       await this.#front(infos.filter((i) => i.exit === null && !lives.some((l) => l.term === i.id)));
       for (const old of this.#lives) this.#vanished(old, lives, now);
       this.#lives = lives;
@@ -513,7 +518,7 @@ export class Hub {
     for (const end = Date.now() + 8000; ; await sleep(200)) {
       const l = (await live(this.#shells())).find((x) => x.sid === sid);
       if (!l) break;
-      if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
+      if (!this.#dying(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
       if (Date.now() > end) throw new Error('방금 닫으신 대화가 아직 꺼지는 중입니다. 잠시 뒤 다시 눌러 주세요');
     }
     // Claude 는 뜬 지 몇 초가 지나야 등록부에 적히고, 계정이나 신뢰를 묻는 창에 멈춰 있으면 몇 분이고 적히지 않는다. 확인하고 적는 사이에 기다리는 것이 없어야 한다

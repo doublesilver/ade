@@ -59,7 +59,8 @@ function submit(t) {
   // 일하는 중에 온 말은 줄만 세우고, 하던 일이 끝나면 읽는다. 꺼지면 줄은 사라진다
   if (status === 'busy') { line({ type: 'queue-operation', operation: 'enqueue', content: t }); queue.push(t); return; }
   // 닫혀도 잠깐 더 살아 있는 Claude
-  if (t.includes('늦게 꺼')) process.on('SIGHUP', () => setTimeout(() => process.exit(0), 1200));
+  // 칸이 먼저 사라지면 읽기도 쓰기도 실패한다. 그래도 뒷정리는 마친다
+  if (t.includes('늦게 꺼')) { const bye = () => setTimeout(() => process.exit(0), 1200); process.on('SIGHUP', bye); process.stdin.on('error', bye).on('close', bye); process.stdout.on('error', () => {}); }
   // 여러 줄을 붙여 넣으면 진짜는 그 부분을 꼬리표로 감싸 적는다
   const long = pasted.split('\n').length > 3 || pasted.length > 800 ? pasted : '';
   pasted = '';
