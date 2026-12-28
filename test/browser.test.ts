@@ -437,5 +437,6 @@ test('안 쓰면 스스로 꺼지고 프로세스가 남지 않는다. 터미널
 test('상주가 죽으면 크롬도 죽는다', async () => {
   const k = JSON.parse(readFileSync(join(browser, '.ade', 'default.keeper.json'), 'utf8'));
   process.kill(k.pid, 'SIGKILL');
-  await until('크롬이 남았다', () => processes().filter((l) => l.includes('user-data-dir')).length === 0, 15_000);
+  // 파이프가 끊긴 것을 알고 크롬이 스스로 정리하고 꺼진다. 보통 1초, 맥이 아주 바쁘면(부하 219) 15초를 넘긴 적이 있다
+  await until('크롬이 남았다', () => processes().filter((l) => l.includes('user-data-dir')).length === 0, 60_000);
 });

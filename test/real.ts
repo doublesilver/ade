@@ -1,7 +1,8 @@
 // 진짜 Claude 로 한 번 돌려 보는 확인. 가짜로는 Claude 판이 바뀐 것을 모른다. Claude Code 가 오르면 `node test/real.ts` 로 손수 돌린다(4~7분, 토큰을 조금 쓴다).
 // 상태 폴더는 따로 쓰므로 켜져 있는 앱의 배치는 그대로다. 세션 등록부는 하나뿐이라, 도는 동안 켜져 있는 앱의 목록에도 이 세션이 보인다.
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -166,6 +167,9 @@ try {
   terms.close(true);
   await sleep(500);
   rmSync(home, { recursive: true, force: true });
+  // Claude 는 대화 기록을 진짜 집에 남긴다. 하루치 대화를 세는 도구가 시험을 일로 알지 않게, 이 시험의 폴더(이름 끝이 매번 다르다)에서 나눈 것만 거둔다
+  const past = join(homedir(), '.claude/projects'), ours = `${home.replace(/[^a-zA-Z0-9]/g, '-')}-`;
+  for (const d of readdirSync(past)) if (d.startsWith(ours)) rmSync(join(past, d), { recursive: true, force: true });
 }
 console.log(bad ? `\n${bad}가지가 안 됩니다.` : '\n모두 됩니다.');
 process.exit(bad ? 1 : 0);
