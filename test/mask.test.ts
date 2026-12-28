@@ -125,6 +125,20 @@ const LEAK: [string, string, string][] = [
   ['다음 줄의 세 자리 pass', 'pass\n482', '482'],
   ['값이 다음 줄로 접힌 sshpass', 'sshpass -p\nzebrafish ssh a@b.example', 'zebrafish'],
   ['날짜 뒤의 계좌', '계좌 이체 2026-12-28 110-234-567890', '567890'],
+  ['PHP 배열', "'password' => 'zebrafish',", 'zebrafish'],
+  ['PHP 배열, 붙여 쓴 이름', '"db_pass"=>"fake horse", "host" => "db"', 'horse'],
+  ['PHP 배열, 다른 따옴표가 든 값', `'userPw' => "it's zebrafish",`, 'zebrafish'],
+  ['PHP 상수', "define('DB_PASSWORD', 'zebrafish');", 'zebrafish'],
+  ['PHP 상수, 키', `define( "AUTH_KEY", 'fake horse battery' );`, 'battery'],
+  ['Go 대입', 'dbToken := "zebrafish"', 'zebrafish'],
+  ['글자와 견줌', "if ($user_pw === 'zebrafish') {", 'zebrafish'],
+  ['XML', '<password>zebrafish</password>', 'zebrafish'],
+  ['XML 속성과 앞이름', '<db:dbPassword encrypted="false">fake horse</db:dbPassword>', 'horse'],
+  ['SQL 의 PASSWORD()', "SET PASSWORD FOR 'shop'@'%' = PASSWORD('zebrafish');", 'zebrafish'],
+  ['passcode', 'passcode: zebrafish', 'zebrafish'],
+  ['signingKey', 'signingKey: zebrafish', 'zebrafish'],
+  ['mongosh -p', 'mongosh -u shop -p zebrafish --host db.example', 'zebrafish'],
+  ['podman login', 'podman login -u deploy -p zebrafish registry.example', 'zebrafish'],
 ];
 for (const [name, text, secret] of LEAK) test(`가린다: ${name}`, () => { const m = mask(text); assert.ok(!m.includes(secret), m); assert.ok(m.includes(MASKED), m); });
 for (const p of ['010-1234-5678', '010.1234.5678', '+82 10-1234-5678', '01012345678']) test(`전화번호 가운데를 가린다: ${p}`, () => assert.equal(mask(`점주 ${p}`), '점주 010-****-5678'));
@@ -143,6 +157,8 @@ const KEEP = [
   'password: z.string().min(8).max(64),\nemail: z.string()', 'token: process.env.TOKEN', 'dbPass: string', '계좌 이체 2026-12-28', '계좌 이체 2026-12-01 - 2026-12-28 내역', 'bypass: enabled', 'BYPASS=enabled', 'mysql -port=3306 main', 'password: "", name: "zebra fish"', 'the row is identified by its id',
   'const loginPw = row.login_pw;', 'save({ userPw: body?.userPw, id })', 'password: req.body.password,', `grep -E '^DB_SECRET=' "$F" | cut -d= -f2- | tr -d "'"`, 'mariadb -h db.example -uroot -p"$PW" -e "select 1"', String.raw`"{\"token\": null, \"pin\": false, \"id\": 1}"`,
   'mariadb -h db.example -p"$(cat "$F")" main',
+  `'password' => 'required|string|min:8',`, `'password' => 'hashed',`, `'password' => env('DB_PASSWORD', ''),`, `'token' => '토큰',`, `'type' => 'password',`, 'tokens.map(token => verify(token))', 'password === confirmPassword', `$pw == ''`, 'if (r.pass === "yes" && r.pass !== "skip")', `if (token === 'null') {`,
+  '<password></password>', '<password>${db.password}</password>', `define('DB_PASSWORD', getenv('DB_PASSWORD'));`, `define('PASSWORD_BCRYPT', '2y');`, 'mongosh -u shop --host db.example',
   '20261228:nightly-report-for-every-store-in-seoul', 'hf_hub_download_with_retry 를 부릅니다', j('token', ': "비밀번호를 다시 입력해 주세요"'),
 ];
 for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.equal(mask(k), k));
@@ -151,7 +167,7 @@ test('두 번 가려도 같다', () => { for (const [, text] of LEAK) assert.equ
 test('같은 꼴이 길게 이어지는 글에도 앱이 멎지 않는다', () => {
   // 되풀이에 한도가 없던 때는 이 가운데 하나가 몇십 초에서 몇 분까지 걸렸다
   const N = 200_000, long = (pre: string, unit: string, post = '') => pre + unit.repeat(N / unit.length) + post;
-  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', '비번='), long('', '비번=가나다라 '), long('', '비밀번호: '), long('비밀번호', ' ', '#12'), long('', '계정 '), long('계정', ' ', 'a@b'), long('', 'docker login '), long('', 'redis-cli '), long('', 'mysql '), long('', 'password' + ' '.repeat(300)), long('', 'mysql '), long('', 'redis-cli '), long('', 'mysql \\\n'), long('', 'curl -u'), long('curl ', ' -ua'), long('', 'password:"'), long('password: "', 'a '), long('', 'identified with '), long('', '1234567:'), long('', '계좌 2026-12-28 '), long('', 'dbPass'), long('', 'pass 1 ')]) {
+  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', '비번='), long('', '비번=가나다라 '), long('', '비밀번호: '), long('비밀번호', ' ', '#12'), long('', '계정 '), long('계정', ' ', 'a@b'), long('', 'docker login '), long('', 'redis-cli '), long('', 'mysql '), long('', 'password' + ' '.repeat(300)), long('', 'mysql '), long('', 'redis-cli '), long('', 'mysql \\\n'), long('', 'curl -u'), long('curl ', ' -ua'), long('', 'password:"'), long('password: "', 'a '), long('', 'identified with '), long('', '1234567:'), long('', '계좌 2026-12-28 '), long('', 'dbPass'), long('', 'pass 1 '), long('', `'pw' => "`), long('', `'pw' `), long(`define('`, 'x'), long('', `define('pw', `), long('', 'pw := "'), long('', 'pw-'), long('pw', ' '), long('<', 'pw'), long('', '<pw '), long('', '<pw>a'), long('<pw>', 'a'), long('', 'PASSWORD('), long(`PASSWORD('`, 'a'), long('', 'mongosh ')]) {
     const at = performance.now();
     mask(s);
     assert.ok(performance.now() - at < 3000, `${JSON.stringify(s.slice(0, 20))}: ${Math.round(performance.now() - at)}ms`);

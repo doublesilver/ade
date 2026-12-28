@@ -31,12 +31,13 @@ const SHAPES: [RegExp, (...m: string[]) => string][] = [
   // 명령줄에 쓴 값: sshpass -p 값, redis-cli -a 값, docker login -p 값, mysql -p값, curl -u 이름:값
   [new RegExp(String.raw`(\bsshpass(?:\s|\\\r?\n){1,99}-p(?:\s|\\\r?\n){0,99})${NOVALUE}${VALUE}`, 'g'), (_, a) => a + MASKED],
   command('redis-cli', String.raw`\s(?:-a|--pass)${GAP}${NOVALUE}`),
-  command(String.raw`docker[\s\\]{1,99}login`, String.raw`\s(?:-p|--password)${GAP}${NOVALUE}`),
+  command(String.raw`(?:(?:docker|podman)[\s\\]{1,99}login|mongo(?:sh|dump|restore)?)`, String.raw`\s(?:-p|--password)${GAP}${NOVALUE}`),
   command('(?:mysql(?:dump|admin|import|check)?|mariadb(?:-dump|-admin)?)', String.raw`\s-p(?!\\\r?\n|(?:ort(?:=\d+)?|rint0?|ath|rune)(?:\s|$)|\\?"?\$(?:\(|(?:[A-Z_]+|\{[A-Z_]+\})\\?"?(?:\s|$)))`),
   command('curl', String.raw`\s(?:-[A-Za-z]{0,9}u|--user)${GAP}\\?["']?[\w.@+-]{1,200}:`, String.raw`(?:(?<="[\w.@+-]{1,200}:)[^"\n]+|(?<='[\w.@+-]{1,200}:)[^'\n]+|[^\s"']+)`),
   [/(\s(?:-u|--user)[ =]["']?[\w.@-]+:)[^\s"']+/g, (_, a) => a + MASKED],
   // 따옴표가 없으면 「identified by the team」 같은 글이다
   [/(\bIDENTIFIED\s{1,99}(?:WITH\s{1,99}[\w"'`]{1,99}\s{1,99})?(?:BY|AS)\s{1,99}(?:PASSWORD\s{1,99})?)\\?(?:"[^"\n]+"|'[^'\n]+')/gi, (_, a) => a + MASKED],
+  [/(\bPASSWORD\(\s{0,9})(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+')/g, (_, a) => a + MASKED],
   [/(?<!\d)\d{6}-[1-8]\d{6}(?!\d)/g, () => MASKED],
   // 붙여 쓴 주민번호. 1600000000000 ~ 1799999999999 는 시각(밀리초)이라 뺀다
   [/(?<!\d)(?!1[67]\d{11})\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[1-8]\d{6}(?!\d)/g, () => MASKED],
@@ -51,16 +52,22 @@ const SHAPES: [RegExp, (...m: string[]) => string][] = [
 const END = String.raw`(?![\w!@#$%^&+=~-]|\.\w)`;
 const PASSED = String.raw`(?!(?:[ \t]\d{1,3}|[ \t:=]{1,3}\d{1,6}(?=\/\d|\s{0,9}[,·/|]?\s{0,9}(?:ℹ\s)?(?:fail|skip|실패)))${END})`;
 const USED = String.raw`(?!(?:[ \t]\d{5}|[ \t]?:?[ \t]?\d{1,6}000)${END})`;
-const EN = `(?<![A-Za-z])(?:password|passwd|passphrase|pwd|pw|(?<=[_-])pass|pass${PASSED}|pin|secret(?:[_ -]?(?:access[_ -]?)?key)?|(?:api|access|private|service|account)[_ -]?key|credential|token${USED})(?![A-Za-z])`;
+const EN = `(?<![A-Za-z])(?:password|passwd|passphrase|passcode|pwd|pw|(?<=[_-])pass|pass${PASSED}|pin|secret(?:[_ -]?(?:access[_ -]?)?key)?|(?:api|access|private|service|account|signing|encryption)[_ -]?key|credential|token${USED})(?![A-Za-z])`;
 const KO = `(?:API|액세스|인증|접근|개인|서비스|배포)\\s*키|비밀\\s*(?:번호|키)|비번|패스워드|암호(?!화)|인증\\s*번호|접속\\s*번호|시크릿|토큰${USED}`;
 // 이름과 값 사이. JSON 을 글에 넣으면 따옴표 앞에 역슬래시가 붙고, 코드에는 꼴(: string =)이 낀다
 const EQ = String.raw`["'\x60*)\]\\]{0,99}\s{0,400}[:=]\s{0,400}(?:str(?:ing)?\s{0,9}=\s{0,99})?["'\x60*\\]{0,99}`;
 // 따옴표로 연 값은 빈칸이 있어도 닫는 따옴표까지. 빈 따옴표("")의 뒤쪽이나 grep 'PW=' 의 닫는 것을 여는 것으로 보면 다음 글이 가려진다
 const INSIDE = ['"', "'", '\\x60'].map((q) => String.raw`(?<=${q})(?<!${q}\\?${q})(?![가-힣〔\s,;)\]}]|\$[({]|\\?${q})[^${q}\n]{3,}(?=${q})`).join('|');
 // clientSecret, dbPassword, dbpass 처럼 붙여 쓴 이름. 대소문자를 가려야 해서 따로 본다. bypass·compass 는 낱말이다
-const CAMEL = new RegExp(String.raw`(\b[A-Za-z][A-Za-z0-9]*(?:(?<!(?:[Bb]y|[Cc]om|[Ss]ur|[Tt]res))[Pp]ass(?:word|wd|phrase)?|[Pp]wd|[Pp]w|[Ss]ecret|[Tt]oken|(?:[Aa]pi|[Ss]ecret|[Aa]ccess|[Pp]rivate|[Ss]ervice|[Aa]ccount)[Kk]ey)${EQ})(${INSIDE}|[^\s"'\x60*|,;〔〕]{4,})`, 'g');
+const CAMEL = new RegExp(String.raw`(\b[A-Za-z][A-Za-z0-9]*(?:(?<!(?:[Bb]y|[Cc]om|[Ss]ur|[Tt]res))[Pp]ass(?:word|wd|phrase|code)?|[Pp]wd|[Pp]w|[Ss]ecret|[Tt]oken|(?:[Aa]pi|[Ss]ecret|[Aa]ccess|[Pp]rivate|[Ss]ervice|[Aa]ccount|[Ss]igning|[Ee]ncryption)[Kk]ey)${EQ})(${INSIDE}|[^\s"'\x60*|,;〔〕]{4,})`, 'g');
 // PGPASSWORD, ENCRYPTION_KEY 처럼 붙여 쓴 대문자 이름. …_KEY 는 정렬 기준 같은 것도 있어 값처럼 생겼을 때만. DB_PASS 처럼 떨어진 것은 아래 ASSIGNED 가 쉼표까지 본다
 const UPPER = new RegExp(String.raw`(\b[A-Z][A-Z0-9_]*(PASSWORD|PASSWD|PASSPHRASE|(?<!_|BY|COM)PASS|(?<!_)(?:PWD|PW)|SECRET|TOKEN|(?:API|SECRET|ACCESS|PRIVATE|SERVICE|ACCOUNT)KEY|_AUTH|_KEY)${EQ})(?![$<{])(${INSIDE}|[^\s"'\x60*|,;가-힣〔〕]{4,})`, 'g');
+// 이름과 값이 둘 다 따옴표나 태그에 든 꼴: 'password' => '값', define('DB_PASS', '값'), token := "값", <password>값</password>
+const NAMED = String.raw`[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)?|pwd|pw|secret|token|(?:api|access|private|service|secret|account|auth|signing|encryption)[_-]?key)`;
+const LITERAL = new RegExp(String.raw`(\bdefine\(\s{0,9}["']${NAMED}["']\s{0,9},\s{0,9}|["']${NAMED}["']\s{0,9}=>\s{0,9}|(?<![\w.-])${NAMED}\s{0,9}(?::=|[!=]==?)\s{0,9})("[^"\n]{3,}"|'[^'\n]{3,}')`, 'gi');
+const TAGGED = new RegExp(String.raw`(<(?:\w{1,30}:)?${NAMED}(?:\s[^<>\n]{0,200})?>)([^<\n]{3,})(?=</)`, 'gi');
+/** 값 자리에 온 것이 값이 아니라 규칙·꼴 이름·변수·사람에게 보이는 글인가 */
+const meant = (v: string) => /^(?:[가-힣〔$%{]|(?:required|nullable|sometimes|confirmed|hashed|encrypted|hidden|text|password|passwd|pass|pw|token|secret)(?:$|[|:]))/i.test(v) || code(v);
 const LABEL = `(?:${EN}|${KO})`;
 const UNIT = '\\s?(?:개|건|원|번|년|월|일|분|초|시간|시|회|자|명|만|천|억|배|%|k\\b)';
 // 이름표 바로 뒤에 : 나 = 로 붙은 값은 모양을 따지지 않는다. 다만 한 낱말짜리 이름(지역·환경)은 뺀다
@@ -107,6 +114,9 @@ function table(rows: string[]): string[] {
 export function mask(text: string): string {
   let s = text;
   for (const [re, to] of SHAPES) s = s.replace(re, to);
+  // pass === "yes" 처럼 짧은 낱말과 견주는 것은 결과를 보는 코드다
+  s = s.replace(LITERAL, (all, a: string, v: string) => (meant(v.slice(1, -1)) || (/==?\s*$/.test(a) && /^.[a-z]{1,5}.$/i.test(v)) ? all : a + v[0] + MASKED + v[0]));
+  s = s.replace(TAGGED, (all, a: string, v: string) => (meant(v.trim()) ? all : a + MASKED));
   s = s.replace(CAMEL, (all, a: string, v: string) => (code(v) || /^(?:process\.|\$[{(]|\$[A-Z_]+[;)]*$)/.test(v) ? all : a + MASKED));
   s = s.replace(UPPER, (all, a: string, name: string, v: string) => (code(v) || /^(?:process\.|\/|\()/.test(v) || /^[\d,.]+$/.test(v) || (name === '_KEY' && !valueLike(v, true)) ? all : a + MASKED));
   s = s.replace(PAIR, (all, a: string, v: string) => (valueLike(v) ? a + MASKED : all));
