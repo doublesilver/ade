@@ -56,12 +56,19 @@ test('셸에 쳐서 세션을 띄우되 할 말까지 적으면 치지 않고, �
   const id = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle, say = (text: string) => s.code(['terminal', 'send', '--terminal', id, '--text', text, '--enter']);
   assert.equal(await say('cd /tmp && codex "배포해 주세요"'), 'use_agent_launch');
   assert.equal(await say('codex'), '');
-  s.seen.rows.set(id, { state: 'program', line: 'sleep 4' });
+  for (const line of ['sleep 4', 'bash /Users/x/.local/bin/ccr --dang']) {
+    s.seen.rows.set(id, { state: 'program', line });
+    assert.equal(await say('배포하세요'), 'terminal_held', '다 뜨기 전에 치면 표식의 앞이 잘린다');
+  }
+  s.seen.rows.set(id, { state: 'program', line: 'codex' });
   assert.equal(await say('배포하세요'), '');
   assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1])], ['codex', true]);
   s.seen.rows.set(id, { state: 'shell' });
   assert.equal(await say('ls'), '');
   assert.equal(typed(id)[2], 'ls', '세션이 끝나고 돌아온 셸에는 그대로 친다');
+  s.seen.rows.set(id, { state: 'program', line: 'python3' });
+  assert.equal(await say('print(1)'), '');
+  assert.equal(typed(id)[3], 'print(1)');
   // 스크립트가 띄운 것은 앞에서 도는 것의 이름으로 안다
   const other = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle;
   for (const [line, heard] of [['node /opt/homebrew/bin/codex', true], ['vim claude.md', false]] as const) {
@@ -75,5 +82,5 @@ test('세션을 띄우는 글 가려내기', () => {
   for (const c of ['claude "a b"', 'ccr 승인', "FOO=1 exec /usr/local/bin/codex 'a b'", 'echo hi; claude "$(cat x)"', 'cat x | claude', 'agy < x', 'sleep 1 && claude-b `cat x`']) assert.equal(launching(c)?.said, true, c);
   for (const c of ['claude', 'codex', "ccr --model 'opus[1m]'", 'claude --resume abc', 'cd x && ccr status']) assert.equal(launching(c)?.said, false, c);
   for (const c of ['git commit -m "claude 설정 고침"', 'cd ~/projects/claude && npm test "a b"', 'npm run codex-check "a b"', 'vim claude.md', '']) assert.equal(launching(c), null, c);
-  for (const [f, y] of [['bash /Users/x/.local/bin/ccr --dang', true], ['claude', true], ['node /opt/homebrew/bin/codex', true], ['vim claude.md', false], ['node claude-tool.js', false]] as const) assert.equal(speaks(f), y, f);
+  for (const [f, y] of [['bash /Users/x/.local/bin/ccr --dang', 'claude'], ['claude', 'claude'], ['node /opt/homebrew/bin/codex', 'other'], ['vim claude.md', ''], ['node claude-tool.js', '']] as const) assert.equal(speaks(f), y, f);
 });

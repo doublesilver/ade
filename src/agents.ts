@@ -15,9 +15,9 @@ const bin = (a: Agent) => ({ claude: shell.claude.split(' ')[0], codex: 'codex',
 const runs = (p: string) => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
 export const installed = (a: Agent): boolean => { const b = bin(a); return b.startsWith('/') ? runs(b) : paths.dirs.some((d) => runs(join(d, b))); };
 
-const NAMES = '(?:claude(?:-b)?|ccr|codex|agy|antigravity|gemini)(?=\\s|$)';
-/** 앞에서 도는 이 프로그램이, 친 글을 말로 알아듣는 세션인가 */
-export const speaks = (front: string): boolean => new RegExp(`(?:^|[\\s/])${NAMES}`).test(front);
+const NAMES = '(claude(?:-b)?|ccr|codex|agy|antigravity|gemini)(?=\\s|$)';
+/** 앞에서 도는 이 프로그램이, 친 글을 말로 알아듣는 세션인가. 다 뜬 Claude 는 등록부로 알므로 여기 오는 것은 아직 뜨는 중이다 */
+export const speaks = (front: string): 'claude' | 'other' | '' => { const n = new RegExp(`(?:^|[\\s/])${NAMES}`).exec(front)?.[1]; return !n ? '' : /^c(?:laude|cr)/.test(n) ? 'claude' : 'other'; };
 /** 셸에 칠 이 글이 세션을 띄우는가. 할 말까지 건네면 said 다. 그 말에는 표식이 없어 은석님 말씀으로 읽힌다 */
 export function launching(cmd: string): { said: boolean } | null {
   const m = new RegExp(`(?:^|[;&|(\\n])\\s*(?:(?:\\w+=\\S*|exec|env|nohup|command|time)\\s+)*(?:\\S*/)?${NAMES}`).exec(cmd);

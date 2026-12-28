@@ -50,7 +50,7 @@ function pass() {
   const guess = env.ADE_SOCK && !has('--help') && (
     (group === 'orchestration' && sub && !sub.startsWith('-') && !['worker-list', 'worker-show', 'worker-read', 'task-list', 'gate-list'].includes(sub) && !has('--from') && !has('--terminal'))
     || (group === 'terminal' && ['close', 'show', 'wait', 'switch', 'focus', 'rename', 'split', 'clear'].includes(sub) && !has('--terminal')));
-  if (guess) return fail('not_supported', `적으신 번호는 정품 오르카의 것입니다. 새 앱 터미널에서 정품에 '${name}' 을 시키려면 --from 이나 --terminal 에 정품 터미널을 적으십시오.`);
+  if (guess) return fail('not_supported', `적으신 번호나 명령은 정품 오르카의 것입니다. 새 앱 터미널에서 정품에 '${name}' 을 시키려면 --from 이나 --terminal 에 정품 터미널을 적으십시오.`);
   // 새 앱이 넣어 둔 값이면 정품이 제 터미널로 잘못 안다. 정품의 터미널에서 불렀으면 정품이 넣어 둔 값이라 그대로 둔다
   const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !env.ADE_SOCK || !k.startsWith('ORCA_')));
   clean.PATH = [clean.PATH, '/usr/bin:/bin'].filter(Boolean).join(':');

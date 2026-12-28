@@ -46,7 +46,7 @@ export function terminalCommands(k: Kit): Commands {
     if (r?.state === 'window' || r?.asks) throw held('은석님의 답을 기다리는 것이 있습니다');
     if (t.id !== c.from && (!r || ['working', 'background', 'starting'].includes(r.state))) throw held('아직 일하고 있습니다');
   };
-  /** 셸에 쳐서 세션을 띄운 터미널. 아직 뜨는 중이어도 그 뒤에 친 글은 그 세션이 읽는다 */
+  /** 셸에 쳐서 세션을 띄운 터미널. 아직 앞에 나서지 않았어도 그 뒤에 친 글은 그 세션이 읽는다 */
   const summoned = new Set<string>();
   const line = (cmd: string): string => {
     if (launching(cmd)?.said) throw new Fail('use_agent_launch', '치지 않았습니다: 세션을 띄우면서 할 말까지 적으면 그 세션이 은석님 말씀으로 읽습니다. orca agent launch --prompt-file <파일> 이나 orca orchestration worker-start 를 쓰십시오.');
@@ -144,9 +144,14 @@ export function terminalCommands(k: Kit): Commands {
         if (c.again) { const [n, at, was] = JSON.parse(c.again) as [number, number, boolean]; return at ? receipt(n, at, was) : { ...sent(n), keep: c.again }; }
         const typed = (n: number) => ({ ...sent(n), keep: JSON.stringify([n, 0, false]) });
         if (!t.sid && crew.openedBy(id) === c.from && (st === 'shell' || st === 'program')) {
-          const heard = st === 'program' ? !!crew.lastAt(id) || summoned.has(id) || speaks(room.row(id)!.line) : false;
-          if (st === 'shell' && launching(line(text))) summoned.add(id);
-          return typed(await inTurn(id, () => raw(t, text, enter, heard && text ? relay(sender(c)) : '')));
+          let mark = '';
+          if (text && st === 'shell') { if (launching(line(text))) summoned.add(id); else summoned.delete(id); } else if (text) {
+            const heard = speaks(room.row(id)!.line);
+            // 뜨는 중에 친 글은 앞이 잘린다. 표식이 잘리면 은석님 말씀으로 읽힌다
+            if (heard === 'claude' || (!heard && summoned.has(id))) throw new Fail('terminal_held', `넣지 않았습니다: 띄운 세션이 아직 다 뜨지 않았습니다. orca terminal wait --terminal ${id} --for tui-idle 로 기다린 뒤 다시 보내십시오.`);
+            if (heard || crew.lastAt(id)) mark = relay(sender(c));
+          }
+          return typed(await inTurn(id, () => raw(t, text, enter, mark)));
         }
         // 붙여넣기 밖에 쳐야 입력칸에도 보인다
         const mark = relay(sender(c)), began = Date.now(), was = t.busy;
