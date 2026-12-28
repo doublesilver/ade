@@ -104,6 +104,13 @@
 - 우리가 맡는 묶음: `orchestration`(check·send·reply·inbox), `terminal`(list·read·send), `skills get orchestration`.
   그 밖(`computer`·`automations`·`worktree` …)은 정품 오르카가 깔려 있는 동안 `ORCA_*` 를 지운 환경으로 정품을 부른다. 없으면 까닭을 적고 실패한다.
 
+## 화면 조작 (`orca computer`)
+
+서버를 거치지 않는다. `bin/orca` → `src/computer/main.ts` → 도우미 앱 `ADE Computer Use.app`(`vendor/orca/native`, Swift).
+인자·명령·출력 모양은 `vendor/orca/src` 그대로다. 도우미는 첫 명령이 띄우고 `/tmp/ade-computer-<uid>/`(0700)의 소켓을 다음 명령과 다른 세션이 이어 쓰며,
+10분 동안 조용하면 스스로 꺼진다. 요소 번호는 도우미가, 트리 비교의 기준은 도우미 폴더의 파일(2분)이 잇는다.
+권한은 띄운 앱에 손쉬운 사용이 있으면 그것을 물려 쓰고, 없으면 도우미 자신의 것을 본다. 권한 창은 `permissions` 만 연다.
+
 ## 서버와 맥 앱 (contract 1)
 
 - `conn.json` 0600: `{"url":"http://127.0.0.1:4417","token":"…"}`. 서버가 켜질 때 쓴다(다른 이름으로 쓴 뒤 rename).

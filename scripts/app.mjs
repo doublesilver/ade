@@ -1,5 +1,7 @@
-// 맥 앱 둘을 만든다. ADE.app 은 창, ADE Host.app 은 공식 node 실행 파일만 담아 맥의 권한이 붙는 자리다.
-//   node scripts/app.mjs build   [--out 폴더] [--sign "서명 이름"]   (서명 이름이 없으면 ad-hoc)
+// 맥 앱 셋을 만든다. ADE.app 은 창, ADE Host.app 은 공식 node 실행 파일만 담아 맥의 권한이 붙는 자리,
+// ADE Computer Use.app 은 `orca computer` 가 앱을 읽고 누를 때 쓰는 도우미(vendor/orca 의 Swift)다.
+//   node scripts/app.mjs build    [--out 폴더] [--sign "서명 이름"]   (서명 이름이 없으면 ad-hoc)
+//   node scripts/app.mjs computer [--out 폴더] [--sign "서명 이름"]   (도우미만. 기본 폴더는 dist/)
 //   node scripts/app.mjs install [--out 폴더]                        (~/Applications 로 바꿔 넣는다)
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -10,6 +12,7 @@ import { parseArgs } from 'node:util';
 
 const repo = resolve(import.meta.dirname, '..');
 const APP = { name: 'ADE', id: 'kr.ingstory.ade' }, HOST = { name: 'ADE Host', id: 'kr.ingstory.ade.host' };
+const COMPUTER = { name: 'ADE Computer Use', id: 'kr.ingstory.ade.computer' };
 const NODE = `node-v${process.versions.node}-darwin-arm64`;
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const clone = (from, to) => run('/bin/cp', '-Rc', from, to);
@@ -111,6 +114,38 @@ function windowBundle(to, identity) {
   sign(identity, to);
 }
 
+/** 도우미 앱. Swift 산출물은 dist/swift 에 남아 다음에는 고친 곳만 다시 만든다 */
+function computerBundle(to, identity) {
+  const source = join(repo, 'vendor/orca/native/computer-use-macos');
+  const flags = ['build', '-c', 'release', '--package-path', source, '--scratch-path', join(repo, 'dist/swift'), '-j', '4'];
+  run('/usr/bin/swift', ...flags);
+  const c = join(to, 'Contents'), bin = join(c, 'MacOS', 'ade-computer-use'), info = join(c, 'Info.plist');
+  mkdirSync(join(c, 'MacOS'), { recursive: true });
+  mkdirSync(join(c, 'Resources'));
+  cpSync(join(run('/usr/bin/swift', ...flags, '--show-bin-path').trim(), 'orca-computer-use-macos'), bin);
+  run('/usr/bin/strip', '-x', bin);
+  cpSync(join(repo, 'shell/icon.icns'), join(c, 'Resources', 'icon.icns'));
+  writeFileSync(info, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n');
+  plist(info, {
+    CFBundleIdentifier: COMPUTER.id, CFBundleExecutable: 'ade-computer-use', CFBundleName: COMPUTER.name, CFBundleDisplayName: COMPUTER.name,
+    CFBundleIconFile: 'icon.icns', CFBundlePackageType: 'APPL', CFBundleShortVersionString: '1.0', CFBundleVersion: '1', LSMinimumSystemVersion: '13.4', LSUIElement: true,
+    NSAccessibilityUsageDescription: '시키신 앱의 화면을 읽고 조작합니다', NSScreenCaptureUsageDescription: '시키신 앱 창의 모습을 찍습니다',
+  });
+  sign(identity, to);
+}
+
+function computer(out, identity) {
+  const work = mkdtempSync(join(tmpdir(), 'ade-build-'));
+  try {
+    const app = join(work, `${COMPUTER.name}.app`);
+    computerBundle(app, identity);
+    check(app, COMPUTER.id, identity);
+    mkdirSync(out, { recursive: true });
+    replace([{ ...COMPUTER, from: app, to: join(out, `${COMPUTER.name}.app`) }], identity, (path) => rmSync(path, { recursive: true, force: true }));
+    console.log(`만들었습니다: ${join(out, `${COMPUTER.name}.app`)}`);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
 async function build(out, identity) {
   const work = mkdtempSync(join(tmpdir(), 'ade-build-'));
   try {
@@ -118,19 +153,22 @@ async function build(out, identity) {
     const app = join(work, `${APP.name}.app`), host = join(work, `${HOST.name}.app`);
     hostBundle(host, node, identity);
     windowBundle(app, identity);
+    const helper = join(work, `${COMPUTER.name}.app`);
+    computerBundle(helper, identity);
+    check(helper, COMPUTER.id, identity);
     check(host, HOST.id, identity);
     check(app, APP.id, identity);
     // 다 되고 확인한 뒤에만 내놓는다
     mkdirSync(out, { recursive: true });
     const old = join(work, 'old');
     mkdirSync(old);
-    replace([[app, APP], [host, HOST]].map(([from, { name, id }]) => ({ name, id, from, to: join(out, `${name}.app`) })), identity, (path, name) => {
+    replace([[app, APP], [host, HOST], [helper, COMPUTER]].map(([from, { name, id }]) => ({ name, id, from, to: join(out, `${name}.app`) })), identity, (path, name) => {
       const back = `${path}.old`;
       rmSync(back, { recursive: true, force: true });
       renameSync(path, back);
       return back;
     });
-    for (const { name } of [APP, HOST]) rmSync(join(out, `${name}.app.old`), { recursive: true, force: true });
+    for (const { name } of [APP, HOST, COMPUTER]) rmSync(join(out, `${name}.app.old`), { recursive: true, force: true });
     console.log(`만들었습니다: ${out}`);
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
@@ -165,14 +203,16 @@ function replace(items, identity, discard) {
 
 function install(out) {
   const dest = join(homedir(), 'Applications');
-  const pairs = [APP, HOST].map(({ name, id }) => ({ name, id, from: join(out, `${name}.app`), to: join(dest, `${name}.app`) }));
+  const pairs = [APP, HOST, COMPUTER].map(({ name, id }) => ({ name, id, from: join(out, `${name}.app`), to: join(dest, `${name}.app`) }));
   for (const p of pairs) if (!existsSync(p.from)) throw new Error(`${p.from} 이(가) 없습니다. 먼저 build 를 돌려 주세요`);
-  const [app, host] = pairs;
+  const [app, host, helper] = pairs;
   if (running(app.to)) throw new Error('ADE 가 켜져 있습니다. 끄고 다시 해 주세요');
   // Host 는 세션을 붙들고 늘 돌 수 있다. 같은 것이면 건드리지 않고, 다를 때만 꺼져 있기를 요구한다
   const sameHost = existsSync(host.to) && cdhash(host.to) === cdhash(host.from);
   const keepHost = !sameHost && running(host.to);
-  const put = sameHost || keepHost ? [app] : pairs;
+  // 도우미는 돌고 있어도 바꾼다(다음 명령이 새 것을 띄운다). 같은 것이면 두어 권한이 유지되게 한다
+  const sameHelper = existsSync(helper.to) && cdhash(helper.to) === cdhash(helper.from);
+  const put = [app, ...(sameHost || keepHost ? [] : [host]), ...(sameHelper ? [] : [helper])];
   mkdirSync(dest, { recursive: true });
   // 넣을 때는 서명 이름을 모른다. 온전한지와 식별자만 본다
   replace(put, '-', trash);
@@ -186,8 +226,9 @@ try {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' }, sign: { type: 'string' } } });
   const out = resolve(values.out ?? join(homedir(), '.cache', 'ade', 'app'));
   if (positionals[0] === 'build') await build(out, values.sign ?? '-');
+  else if (positionals[0] === 'computer') computer(resolve(values.out ?? join(repo, 'dist')), values.sign ?? '-');
   else if (positionals[0] === 'install') install(out);
-  else throw new Error('쓰는 법: node scripts/app.mjs build [--out 폴더] [--sign "이름"] | install [--out 폴더]');
+  else throw new Error('쓰는 법: node scripts/app.mjs build|computer [--out 폴더] [--sign "이름"] | install [--out 폴더]');
 } catch (e) {
   console.error(e.stderr ? `${e.message.split('\n')[0]}\n${e.stderr}` : e.message);
   process.exit(1);

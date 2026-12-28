@@ -10,6 +10,10 @@
     node scripts/app.mjs build         # ~/.cache/ade/app 에 ADE.app 과 ADE Host.app 을 만든다
     node scripts/app.mjs install       # ~/Applications 에 넣는다. 켜져 있는 앱은 건드리지 않는다
 
+화면 조작(`orca computer`)의 도우미만 만들 때는 `node scripts/app.mjs computer`(`dist/` 에 생긴다. 쓰려면 `ADE_COMPUTER_APP` 로 가리킨다).
+`build` 와 `install` 에는 함께 들어간다. Xcode 의 swift 가 있어야 하고, 처음 쓰기 전에 시스템 설정에서 「ADE Computer Use」에
+손쉬운 사용과 화면 기록을 허락하셔야 한다(`orca computer permissions` 가 안내 창을 연다).
+
 서명은 `build --sign "Developer ID Application: …"` 로 한다. 이름을 안 주면 이 맥에서만 도는 서명이 붙고,
 그 상태로 다시 만들면 맥이 준 권한(파일·네트워크)을 새로 물을 수 있다.
 

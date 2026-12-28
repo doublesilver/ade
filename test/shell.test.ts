@@ -131,6 +131,8 @@ test('만든 앱: 식별자, 서명, 저장소와 node 자리, 그림, Host 의 
   for (const b of [app, host]) execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', b]);
   assert.equal(sign(app), 'kr.ingstory.ade');
   assert.equal(sign(host), 'kr.ingstory.ade.host');
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(out, 'ADE Computer Use.app')]);
+  assert.equal(sign(join(out, 'ADE Computer Use.app')), 'kr.ingstory.ade.computer');
   const where = JSON.parse(readFileSync(join(app, 'Contents/Resources/app/where.json'), 'utf8'));
   assert.equal(where.repo, repo);
   assert.ok(existsSync(where.node));
@@ -179,13 +181,13 @@ test('넣기: 복사나 확인이나 이름 바꾸기가 실패하면 쓰던 앱
   await script(['install', '--out', out], at);
   const intact = () => {
     verified(join(apps, 'ADE.app'));
-    assert.deepEqual(readdirSync(apps).sort(), ['ADE Host.app', 'ADE.app']);
+    assert.deepEqual(readdirSync(apps).sort(), ['ADE Computer Use.app', 'ADE Host.app', 'ADE.app']);
     assert.deepEqual(trash(), []);
   };
   const broken = (name: string, harm: (app: string) => void) => {
     const dir = join(tmp, name);
     mkdirSync(dir);
-    for (const b of ['ADE.app', 'ADE Host.app']) copy(join(out, b), join(dir, b));
+    for (const b of ['ADE.app', 'ADE Host.app', 'ADE Computer Use.app']) copy(join(out, b), join(dir, b));
     harm(join(dir, 'ADE.app'));
     return dir;
   };
@@ -209,7 +211,7 @@ test('넣기: 켜진 Host 가 다르면 Host 만 두고 창 앱은 바꾼다', a
   const h = join(tmp, 'home3'), at = { HOME: h }, apps = join(h, 'Applications'), newer = join(tmp, 'newer');
   await script(['install', '--out', out], at);
   mkdirSync(newer);
-  for (const b of ['ADE.app', 'ADE Host.app']) copy(join(out, b), join(newer, b));
+  for (const b of ['ADE.app', 'ADE Host.app', 'ADE Computer Use.app']) copy(join(out, b), join(newer, b));
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', '0.0.1', join(newer, 'ADE Host.app/Contents/Info.plist')]);
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', join(newer, 'ADE Host.app')], { stdio: 'ignore' });
   const host = spawn(join(apps, 'ADE Host.app/Contents/MacOS/ADE Host'), ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
