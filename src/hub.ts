@@ -17,7 +17,7 @@ import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './o
 import { pick, type Choice } from './pick.ts';
 import { carry, fresh, home, lend, lent, rushed, take } from './hands.ts';
 import { entered, halfway, inTurn, prompt } from './prompt.ts';
-import { clean, send, type Door, type Sent } from './send.ts';
+import { clean, isIt, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
@@ -139,7 +139,7 @@ export class Hub {
   /** 화면이 보내기마다 붙인 번호와 그 결과. 연결이 끊겨 다시 물어 와도 두 번 보내지 않는다 */
   #sends = new Map<string, Promise<Sent>>();
   /** 하던 일이 끝나기를 기다리며 Claude 안에 줄만 선 말 */
-  #queued: { term: string; pid: number; keys: string[]; at: number; text: string }[] = [];
+  #queued: { term: string; pid: number; keys: string[]; at: number; text: string; after?: number }[] = [];
   /** 끝났다고 알린 일(대화 번호 → 그 일을 시키신 때) */
   #finished = new Map<string, number>();
   #began: Promise<void> | null = null;
@@ -212,7 +212,7 @@ export class Hub {
       for (const l of lives) if (l.term) home(l.term, l.sid, l.born, this.tabs.terms[l.term]?.sid);
       await Promise.all(lives.filter((l) => l.term && fresh(l.sid)).map(async (l) => carry(l.sid, await sys.run('env', ['LC_ALL=en_US.UTF-8', 'ps', '-ww', '-o', 'args=', '-p', String(l.pid)]).catch(() => ''))));
       const cards = await board(await Promise.all(lives.map(toSession)), now);
-      this.#unread(cards, now);
+      await this.#unread(now);
       for (const i of infos) {
         if (this.#closing.has(i.id)) continue;
         // 배치 파일을 잃어도 돌고 있는 터미널은 반드시 목록에 있어야 한다
@@ -260,11 +260,26 @@ export class Hub {
     if (groups.length) for (const l of await ps('-o', 'pgid=,command=', '-g', groups.join(','))) { const [, g, cmd] = /^(\d+)\s+(.*)$/.exec(l) ?? []; if (g && !cmds.has(Number(g))) cmds.set(Number(g), cmd); }
     for (const i of ask) { const g = front.get(i.pid); this.#fronts.set(i.id, { at: now, cmd: g ? brief(cmds.get(g) ?? '') || '프로그램' : '' }); }
   }
-  /** 일하는 중에 보내신 말은 Claude 안에 줄만 서 있다. 읽기 전에 Claude 가 꺼지면 이어져도 그 말은 없다 */
-  #unread(cards: Card[], now: number): void {
+  /** 보내신 말과 이미 짝지은 기록의 말. 같은 말을 두 번 보내셔도 하나씩 셈한다 */
+  #paired = new WeakSet<object>();
+  /** 일하는 중에 보내신 말은 Claude 안에 줄만 서 있다. 기록에 올라온 것부터 하나씩 뺀다. 읽기 전에 Claude 가 꺼지면 이어져도 그 말은 없다 */
+  async #unread(now: number): Promise<void> {
+    const read = new Set<object>();
+    for (const term of new Set(this.#queued.map((q) => q.term))) {
+      const l = this.#liveOf(term), path = l ? await transcriptOf(l.sid).catch(() => null) : null, d = path ? (await within(path, 1000)).d : null;
+      for (const h of d?.humans ?? []) {
+        if (this.#paired.has(h)) continue;
+        const line = this.#queued.filter((q) => q.term === term && !read.has(q)), n = line.findIndex((q) => h.at >= q.at && isIt(h.text, clean(q.text)));
+        if (n < 0) continue;
+        this.#paired.add(h);
+        // 선 차례대로 읽으므로 그 앞엣것도 읽혔다
+        for (const [i, q] of line.entries()) if (i <= n) read.add(q); else q.after = h.at + 1;
+      }
+    }
     this.#queued = this.#queued.filter((q) => {
+      if (read.has(q)) return false;
       const l = this.#liveOf(q.term), name = this.view.rows.find((r) => r.term === q.term)?.name ?? '';
-      if (l?.pid === q.pid) return !(l.status === 'idle' && l.since > q.at) && !((cards.find((c) => c.pid === q.pid)?.orderAt ?? 0) >= q.at);
+      if (l?.pid === q.pid) return !(l.status === 'idle' && l.since > q.at);
       if (this.#closing.has(q.term) || !this.tabs.terms[q.term]) return false;
       if (q.keys.length) try { answered.set(q.keys, { how: 'unknown', why: '읽기 전에 Claude 가 꺼져 이 답이 전해지지 않았을 수 있습니다. 터미널에서 확인해 주세요', t: now }); } catch { /* 알림은 간다 */ }
       this.on({ ev: 'notify', id: `unread:${q.term}:${q.at}`, title: name, body: `보내신 말이 전해지지 않았을 수 있습니다: 「${mask(q.text).slice(0, 60)}」`, path: `/s/${q.term}` });
@@ -662,7 +677,7 @@ export class Hub {
     const r = this.view.rows.find((x) => x.term === term), sid = r?.sid ?? '', path = sid ? await transcriptOf(sid, untilde(r!.folder)) : null, at = (k: string) => (/^\d{1,15}$/.test(q.get(k) ?? '') ? Number(q.get(k)) : undefined);
     // 계정이 바뀌면 같은 터미널의 기록이 다른 파일이 된다. 앞서 읽은 자리는 그 파일에서 뜻이 없다
     // 일하는 중에 보내신 말은 읽힐 때까지 기록에 없다. 보이지 않으면 안 간 줄 알고 또 보내시게 된다
-    const waiting = this.#queued.filter((x) => x.term === term).map((x) => ({ at: x.at, text: mask(x.text.trim()) }));
+    const waiting = this.#queued.filter((x) => x.term === term).map((x) => ({ at: x.after ?? x.at, text: mask(x.text.trim()) }));
     return { sid, waiting, ...(path ? await talk(path, q.get('sid') === sid ? { after: at('after'), before: at('before') } : {}) : { from: 0, to: 0, items: [] }) };
   }
   /** 하던 일을 멈춘다. 터미널의 Esc 와 같다. 창이 떠 있을 때 누르면 그 물음이 답 없이 닫히므로 일하는 중에만 누른다 */

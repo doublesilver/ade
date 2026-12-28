@@ -39,6 +39,7 @@ export class TalkView {
     [this.term, this.#sid, this.#from, this.#to, this.#parts, this.#busy] = [term, '', 0, 0, [], null];
     this.#list.replaceChildren();
     this.#wait.replaceChildren();
+    delete this.#wait.dataset.key;
     this.#more.hidden = true;
     this.#state.hidden = !term;
     this.#state.textContent = '대화를 읽는 중입니다…';
@@ -86,7 +87,8 @@ export class TalkView {
   /** 막 읽혀 대화에 올라온 말은 뺀다. 새로 그렸으면 true */
   #hold(all: Waiting[]): boolean {
     const flat = (s: string) => s.replace(/\s+/g, ''), said = this.#parts.flatMap((p) => p.items).filter((s) => s.who === 'me');
-    const left = all.filter((w) => !said.some((s) => s.at >= w.at && flat(s.text) === flat(w.text))), key = JSON.stringify(left);
+    // 같은 말을 두 번 보내셨으면 하나씩 짝짓는다
+    const left = all.filter((w) => { const i = said.findIndex((s) => s.at >= w.at && flat(s.text) === flat(w.text)); return i < 0 || !said.splice(i, 1); }), key = JSON.stringify(left);
     if (key === (this.#wait.dataset.key ?? '[]')) return false;
     this.#wait.dataset.key = key;
     this.#wait.replaceChildren(...left.map((w) => el('div', { class: 'me waiting' }, el('p', {}, w.text), el('time', {}, '하던 일을 마치면 읽습니다'))));

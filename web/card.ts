@@ -24,6 +24,8 @@ export const mine = (c: Card) => c.lane === '답할 것' || c.lane === '손이 �
 export const kindTag = (k: string) => el('span', { class: `tag ${k}` }, k === '손' ? '직접' : k);
 /** 계정이 바뀌면 대화 번호는 달라져도 터미널 번호는 그대로다 */
 export const keyOf = (c: Card) => c.terminal || c.id;
+/** 어느 카드의 어느 창인가. 이것이 같으면 앞에 보신 것과 같은 자리에 답하신다 */
+export const faceOf = (c: Card | null) => (c ? `${keyOf(c)} ${c.by === 'window' ? c.key : ''}` : '');
 const idsOf = (items: { id: string }[]) => items.map((i) => i.id).join();
 /** 결재함의 두 묶음. 앞엣것은 펴 두고 뒤엣것은 접는다 */
 export const SHOWN = ['답할 것', '손이 필요한 것', '묵은 물음'], REST = ['읽는 중', '도는 중', '끝남'];
@@ -58,7 +60,7 @@ export class CardView {
   #drawn = '';
   /** 보내는 중인 카드와, 그동안 온 새 모양. 결과를 알고 나서 그린다 */
   #busy = new Map<string, Card | null>();
-  /** 스스로 넘어온 카드라 아직 손대지 않으셨다. 넘어온 때 */
+  /** 은석님이 여신 것이 아니라 스스로 바뀐 카드라 아직 손대지 않으셨다. 바뀐 때 */
   #strange = 0;
   /** 쓰시는 사이에 온 다른 물음. 새로 보시기 전에는 보내지 않는다 */
   #next: Card | null = null;
@@ -104,11 +106,13 @@ export class CardView {
     // 자판으로 고르시면 click 만 온다
     for (const ev of ['pointerdown', 'click']) this.el.addEventListener(ev, () => { if (Date.now() - this.#strange > 1000) this.#strange = 0; });
   }
-  /** 답을 보내면 다음 카드로 넘어온다. 한 번 더 누르신 ⌘⏎ 나 두 번 누르신 단추가 거기 쓰다 두신 글을 보내면 안 된다 */
+  /** 보시던 세션이 닫혀 다른 카드가 보인다 */
+  startle(): void { this.#strange = Date.now(); }
+  /** 답을 보내면 다음 카드로 넘어오고, 폰에서 답하시면 창이 다른 창으로 바뀐다. 앞의 것에 누르신 ⌘⏎ 나 단추가 여기 고르신 것이나 쓰다 두신 글을 보내면 안 된다 */
   #sure(): boolean {
     if (!this.#strange) return true;
     this.#strange = 0;
-    this.#say('방금 이 카드로 넘어왔습니다. 여기에 하시려던 것이 맞으면 한 번 더 눌러 주세요.');
+    this.#say('방금 바뀐 카드입니다. 여기에 하시려던 것이 맞으면 한 번 더 눌러 주세요.');
     return false;
   }
   get card(): Card | null { return this.#card; }
@@ -160,6 +164,7 @@ export class CardView {
     }
     const top = same ? this.el.scrollTop : 0, bare = this.#bare;
     if (!same) this.#strange = o.next ? Date.now() : 0;
+    else if (faceOf(was) !== faceOf(c)) this.startle();
     this.#card = c;
     this.#drawn = key;
     this.#draw(c);
@@ -185,7 +190,14 @@ export class CardView {
     this.#next = this.#away = null;
     this.#banner = el('p', { class: 'fresh', role: 'status', hidden: true });
     // 폰에서는 「보내기」 옆에 두면 잘못 누르시기 쉬워 「⋯」 안에 있다
-    this.#halt = onPhone || !c.terminal ? null : el('button', { type: 'button', title: '하던 일을 멈춥니다. 터미널의 Esc 와 같습니다', onclick: () => { const b = this.#halt!; b.disabled = true; void halt(c.terminal, c.sid).finally(() => { b.disabled = false; }); } }, '멈추기');
+    this.#halt = onPhone || !c.terminal ? null : el('button', { type: 'button', title: '하던 일을 멈춥니다. 터미널의 Esc 와 같습니다', onclick: () => {
+      const b = this.#halt!;
+      // 단추가 잠기거나 숨으면 초점도 사라져 이어 쓰시는 글이 아무 데도 들어가지 않는다
+      this.focus();
+      b.disabled = true;
+      // 쓰시는 동안에는 다시 그리지 않아, 그사이 /clear 로 바뀐 대화 번호를 이 카드는 모른다
+      void halt(c.terminal, rowOf(c.terminal)?.sid ?? c.sid).finally(() => { b.disabled = false; });
+    } }, '멈추기');
     this.#time();
     const text = this.#text = el('textarea', { 'aria-label': '보낼 글', rows: '3', placeholder: c.items.length ? '위에서 고르시면 여기에 답이 만들어집니다. 바로 쓰셔도 됩니다.' : '이 세션에 하실 말을 쓰세요.' });
     const go = el('button', { class: 'go', type: 'button' }), note = this.#note = el('span', { role: 'status' }), lead = el('p', { class: 'src lead', hidden: true }, `여러 줄이라 맨 앞에 「${LEAD.trim()}」 한 줄을 붙여 보냅니다. 없으면 Claude 가 남의 글로 읽습니다.`);

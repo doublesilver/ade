@@ -36,13 +36,19 @@ const bare = (s: string) => squeeze(s.replace(PASTED, '').replace(PICTURES, '').
 /** 화면에서 읽은 글은 테두리나 기호가 섞이므로 글자만 견준다 */
 const core = (s: string) => bare(s).replace(/[^\p{L}\p{N}]/gu, '');
 
+/** 기록에 적힌 글(all)이 보낸 글인가. 「네」 같은 짧은 답은 마침 온 작업 알림 속에도 같은 글자가 있을 수 있다. 그림만 보내셨으면 견줄 글이 없으므로, 글이 없는 도구 결과와 헷갈리지 않게 한다 */
+export function isIt(all: string, text: string): boolean {
+  const body = bare(all), want = bare(text);
+  return !!all.trim() && (want.length < 20 ? body === want : body.includes(want.slice(0, 80)) && body.includes(want.slice(-40)));
+}
+
 /** 기록에 새로 붙은 줄 가운데 보낸 글이 사람 글로 들어 있는지. 일하는 중이면 줄 선 글(queue-operation)로만 남는다 */
 async function arrived(path: string, from: number, text: string): Promise<'read' | 'queued' | null> {
   const f = await open(path, 'r');
   try {
     const size = (await f.stat()).size - from;
     if (size <= 0) return null;
-    const buf = Buffer.alloc(size), want = bare(text), head = want.slice(0, 80), tail = want.slice(-40);
+    const buf = Buffer.alloc(size);
     await f.read(buf, 0, size, from);
     let got: 'queued' | null = null;
     for (const l of buf.toString('utf8').split('\n')) {
@@ -50,9 +56,7 @@ async function arrived(path: string, from: number, text: string): Promise<'read'
       if (!read && !l.includes('"enqueue"')) continue;
       try {
         const o = JSON.parse(l) as { content?: unknown; message?: { content?: unknown } }, c = o.message?.content ?? o.content;
-        const all = Array.isArray(c) ? c.map((b: { text?: string }) => b.text ?? '').join('') : String(c ?? ''), body = bare(all);
-        // 「네」 같은 짧은 답은 마침 온 작업 알림 속에도 같은 글자가 있을 수 있다. 그림만 보내셨으면 견줄 글이 없으므로, 글이 없는 도구 결과와 헷갈리지 않게 한다
-        if (!all.trim() || (want.length < 20 ? body !== want : !body.includes(head) || !body.includes(tail))) continue;
+        if (!isIt(Array.isArray(c) ? c.map((b: { text?: string }) => b.text ?? '').join('') : String(c ?? ''), text)) continue;
         if (read) return 'read';
         got = 'queued';
       } catch { /* 깨진 줄 */ }

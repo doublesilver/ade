@@ -2,7 +2,7 @@
 import type { Card } from '../src/cards.ts';
 import type { Row } from '../src/hub.ts';
 import { botHead, pressBot, sleeping } from './bots.ts';
-import { CardView, entry, keyOf, mine, REST, SHOWN } from './card.ts';
+import { CardView, entry, faceOf, keyOf, mine, REST, SHOWN } from './card.ts';
 import { $, ago, el, fill, post } from './dom.ts';
 import { drafts } from './draft.ts';
 import { drag, moved } from './drag.ts';
@@ -70,6 +70,7 @@ const card = new CardView({
     if (r.how !== 'sent' || !here) note(r.how === 'sent' ? `「${c.name}」에 답을 보냈습니다.` : `「${c.name}」: ${r.why}`);
     if (r.how !== 'sent') return;
     if (here) { if (loose()) home(); talk.bottom(); void pull(); } else if (drawer === 'talk') return; else if (tab) { if (drawer && panes.focus === c.terminal) openDrawer(''); } else if (picked === keyOf(c) && mine(c)) next();
+    wary(faceOf(c));
   },
   empty: () => (S.view.rows.length ? [el('p', { class: 'empty' }, '왼쪽에서 고르시면 그 세션의 보고가 보입니다.')]
     : [el('div', { class: 'empty' }, el('p', {}, '열린 세션이 없습니다.'), el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: () => void palette('claude') }, '새 Claude 세션'), el('button', { type: 'button', onclick: () => void palette('shell') }, '새 터미널')))]),
@@ -112,8 +113,8 @@ function go(id: string, focus = '', keep = false): void {
 }
 /** 초점이 답 칸이나 대화에 있거나, 거기 있던 칸이 없어져 아무 데도 없다. 찾기 칸이나 터미널에 계시면 옮기지 않는다 */
 const loose = () => { const a = document.activeElement; return !a || a === document.body || $('drawer').contains(a); };
-/** 터미널에도 답 칸에도 치시지 않게 한다. 초점만 떼면 커서가 칸에 남아 입력기가 맺은 글이 그리로 들어간다. 떠 있는 창이나 왼쪽 목록에 쓰시는 중이면 그대로 둔다 */
-const adrift = () => { if (!loose() && !$('stage').contains(document.activeElement)) return; (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); };
+/** 치시던 글이 아무 데도 들어가지 않게 한다. 초점만 떼면 커서가 칸에 남아 입력기가 맺은 글이 그리로 들어간다. 떠 있는 창에 쓰시는 중이면 그대로 둔다 */
+const adrift = () => { if (document.querySelector('dialog[open]')) return; (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); };
 /** 이어 쓰실 자리로 */
 const home = () => { if (drawer !== 'talk') panes.enter(); else if (!card.focus()) $('drawer').focus({ preventScroll: true }); };
 /** 다른 세션으로 옮기시면 그 세션의 웹 화면으로 바뀌고, 없으면 접는다. 대화로 보시던 중이면 그 세션의 대화를 편다 */
@@ -199,17 +200,15 @@ function head(): void {
   ].filter((x): x is HTMLButtonElement | HTMLSpanElement => !!x) : []));
 }
 function drawDrawer(): void {
-  const c = cardOf(panes.focus), box = $('drawer'), low = talk.low, held = box.contains(document.activeElement);
+  const c = cardOf(panes.focus), box = $('drawer'), low = talk.low, at = document.activeElement, held = box.contains(at);
+  // 고르는 창에는 답 칸이 없어 대화 자신에 계신다. 창이 닫히면 답 칸으로 모셔야 바로 치시는 글이 들어간다
+  const waited = at === box && card.card?.by === 'window';
   if (c) {
     card.show(c);
     if (drawer !== 'talk') return;
     cover();
-    const same = talk.term === c.terminal;
-    if (!same) void pull(); else if (low) talk.bottom();
-    if (!held || box.contains(document.activeElement)) return;
-    home();
-    // 빈 답 칸에 막 치시려는데 고르는 창이 떴다. 이어 치시는 숫자가 그 창의 선택이 되면 안 된다
-    if (same && document.activeElement === box) hush = Date.now() + 1000;
+    if (talk.term !== c.terminal) void pull(); else if (low) talk.bottom();
+    if (held && ((waited && c.by !== 'window') || !box.contains(document.activeElement))) home();
     return;
   }
   // 카드가 없는 터미널로 옮기셨는데 앞 세션의 카드가 남아 있으면, 지금 보는 터미널에 하는 말인 줄 아신다
@@ -217,8 +216,14 @@ function drawDrawer(): void {
   if (!card.begun) return S.error ? undefined : openDrawer('', true);
   card.show(null, { lost: S.ready && !S.error });
 }
+/** 지금 보이는 카드와 창 */
+const facing = () => (tab && !drawer ? '' : faceOf(card.card));
+/** 글자를 쓰는 칸인가. 터미널도 그렇다 */
+const writes = (e: EventTarget | null) => /^(TEXTAREA|INPUT)$/.test((e as Element | null)?.tagName ?? '');
 /** 이때까지는 누르신 숫자를 창의 선택으로 치지 않는다 */
 let hush = 0;
+/** 은석님이 여신 것이 아니라 소식으로 다른 카드나 창이 되었다. 앞의 것을 보고 누르신 숫자나 쓰시던 글의 숫자가 이 창의 답이 되면 안 된다 */
+const wary = (was: string) => { if (facing() && facing() !== was) hush = Date.now() + 1000; };
 /** 대화는 그 세션의 칸만 덮는다. 나눠 두신 옆 칸은 그대로 보인다 */
 function cover(): void {
   const r = drawer === 'talk' ? panes.spot() : null, w = $('work').getBoundingClientRect(), at = r && { left: r.left - w.left, top: r.top - w.top, width: r.width, height: r.height };
@@ -267,7 +272,10 @@ async function pull(): Promise<void> {
 }
 /** 새로 뜬 세션의 터미널에 이미 치기 시작하셨으면, 대화로 보시던 중이라도 덮지 않는다. done: 마지막에 Enter 나 ⌃D 를 누르셨다. 셸을 스스로 끝내신 것일 수 있다 */
 let typed = '', done = false;
-$('stage').addEventListener('keydown', (e) => { typed = panes.focus; done = e.key === 'Enter' || (e.ctrlKey && e.code === 'KeyD'); });
+// xterm 이 Enter 와 ⌃D 를 위로 올려 보내지 않아 내려가는 길에서 듣는다
+$('stage').addEventListener('keydown', (e) => { if (/^(Shift|Control|Alt|Meta|CapsLock)$/.test(e.key)) return; typed = panes.focus; done = e.key === 'Enter' || (e.ctrlKey && e.code === 'KeyD'); }, true);
+// 답 칸으로 옮겨 쓰시는 동안 닫힌 것은 스스로 끝내신 것이 아니다
+addEventListener('focusin', (e) => { if (!$('stage').contains(e.target as Node)) done = false; });
 
 // ── 결재함
 const item = (c: Card) => entry(c, keyOf(c) === picked, () => pick(keyOf(c)));
@@ -351,6 +359,9 @@ addEventListener('keydown', (e) => {
   if (box) { if (cmd(e, 'KeyW')) box.close(); if (cmd(e, 'KeyW') || cmd(e, 'KeyR')) e.preventDefault(); return; }
   if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && $('web').contains(document.activeElement) && web.key(e.code)) { e.preventDefault(); return e.stopImmediatePropagation(); }
   const hit = KEYS.find(([on]) => on(e));
+  // 앞의 것을 보고 이어 쓰시는 글이면 다 쓰실 때까지 숫자를 받지 않는다. 숫자를 다시 누르시는 것은 오래 막지 않는다
+  const early = Date.now() < hush && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !writes(e.target);
+  if (early) hush = Math.max(hush, Date.now() + (/^Digit/.test(e.code) ? 500 : 1500));
   const digit = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? /^Digit([1-9])$/.exec(e.code)?.[1] : undefined;
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Tab') {
     const ids = ['', ...tabIds()], list = [...recent.filter((x) => ids.includes(x)), ...ids.filter((x) => !recent.includes(x))];
@@ -359,13 +370,11 @@ addEventListener('keydown', (e) => {
   } else if (digit) { const id = tabIds()[Number(digit) - 1]; if (id) go(id); }
   // 누르고 계시면 같은 키가 되풀이된다. 옮기기와 글자 크기만 되풀이한다
   else if (hit) { if (!e.repeat || /^(Bracket|Arrow|Equal|Minus)/.test(e.code)) hit[1](); }
-  else if (!tab && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName) && /^(Arrow(Up|Down)|Key[JK])$/.test(e.code)) {
+  else if (!tab && !e.metaKey && !e.ctrlKey && !e.altKey && !writes(e.target) && /^(Arrow(Up|Down)|Key[JK])$/.test(e.code)) {
     const keys = [...$('asks').querySelectorAll<HTMLElement>('.entry')].filter((x) => x.checkVisibility({ contentVisibilityAuto: true })).map((x) => x.dataset.key!), to = keys[keys.indexOf(picked) + (/Down|J/.test(e.code) ? 1 : -1)];
     if (to) { pick(to); $('asks').querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
-  } else if (Date.now() < hush && !e.metaKey && !e.ctrlKey && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) {
-    if (e.key.length > 1) return;
-    hush = Date.now() + 1500;
-  } else if (/^Digit[1-9]$/.test(e.code) && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (!tab || $('drawer').contains(e.target as Node)) && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) {
+  } else if (early) { if (/^Digit/.test(e.code) && card.card?.by === 'window') note('방금 바뀐 창이라 누르신 숫자를 받지 않았습니다. 보시고 다시 눌러 주세요.'); }
+  else if (/^Digit[1-9]$/.test(e.code) && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (!tab || $('drawer').contains(e.target as Node)) && !writes(e.target)) {
     if (!card.digit(Number(e.code.slice(5)))) return;
   } else return;
   e.preventDefault();
@@ -406,19 +415,22 @@ function goPath(path: string, withCard = true): void {
 }
 let first = true;
 function draw(): void {
+  // 글을 쓰시거나 창을 보시던 중이 아니면 앞의 것을 보고 누르실 숫자가 없다
+  const was = facing(), engaged = !first && (was.includes(' window:') || writes(document.activeElement));
   if (first) { first = false; goPath(location.pathname, false); shell?.onGoto((path) => goPath(path)); }
   else if (coming && rowOf(coming)) { const t = coming; coming = ''; goTerm(t); }
   else if (tab) {
-    const t = S.view.tabs.find((x) => x.id === tab), gone = !rowOf(panes.focus), own = shutting.delete(panes.focus) || (typed === panes.focus && done);
+    const t = S.view.tabs.find((x) => x.id === tab), gone = !rowOf(panes.focus), own = gone && (shutting.delete(panes.focus) || (typed === panes.focus && done));
     if (t) panes.show(t); else go(recent.slice(1).find((x) => S.view.tabs.some((y) => y.id === x)) ?? '');
     // 폰이나 다른 세션이 닫은 것이면, 쓰시던 글이 옮겨 간 칸의 세션으로 이어지지 않게 초점을 뗀다
-    if (gone && !own) adrift();
+    if (gone && !own) { adrift(); card.startle(); }
   }
   panes.label(S.view.rows);
   alert();
   side();
   head();
   if (!tab) drawInbox(); else if (drawer) drawDrawer(); else if (typed !== panes.focus) follow();
+  if (engaged) wary(was);
   card.resume(board());
   renew();
 }
