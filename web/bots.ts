@@ -54,7 +54,7 @@ function newBot(): void {
 
 async function bringBots(): Promise<void> {
   const list = el('div', { class: 'sweep' }, el('p', { class: 'empty' }, '오르카의 봇을 살피는 중입니다…'));
-  const d = dialog('오르카에서 봇 옮겨 오기', el('p', {}, '오르카의 것은 고치거나 지우지 않습니다. 지난 대화가 있는 봇은 그 폴더를 그대로 쓰고, 없는 봇은 복사해 옵니다.'), list);
+  const d = dialog('오르카에서 봇 옮겨 오기', el('p', {}, '봇의 기억과 지난 대화를 복사해 옵니다. 오르카의 것은 고치거나 지우지 않습니다.'), list);
   d.classList.add('wide');
   const r = await request('/api/orcabots').then((x) => x.json() as Promise<{ bots?: OrcaBot[]; error?: string }>).catch(() => ({ bots: undefined, error: '서버와 이어지지 않습니다' }));
   const line = (b: OrcaBot) => {

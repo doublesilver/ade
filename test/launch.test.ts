@@ -16,7 +16,7 @@ test('새 터미널은 부모의 환경을 하나도 물려받지 않는다', ()
   const want = ['ADE_SOCK', 'COLORTERM', 'FORCE_HYPERLINK', 'HOME', 'LANG', 'LOGNAME', 'ORCA_CLI_COMMAND', 'ORCA_PANE_KEY', 'ORCA_TERMINAL_HANDLE', 'PATH', 'SHELL', 'TERM', 'TERM_PROGRAM', 'TMPDIR', 'USER'];
   assert.deepEqual(Object.keys(s.env).filter((k) => k !== 'SSH_AUTH_SOCK').sort(), want);
   assert.equal(s.env.ORCA_PANE_KEY, 'tab-1:1234', 'danger-guard 는 <탭>:<터미널> 꼴만 알아본다');
-  assert.match(s.env.PATH.split(':')[0], /\/gyeoljae\/bin$/, '우리 orca 가 정품보다 먼저 잡힌다');
+  assert.equal(s.env.PATH.split(':')[0], join(import.meta.dirname, '..', 'bin'), '우리 orca 가 정품보다 먼저 잡힌다');
   assert.equal(s.env.ADE_SOCK, join(process.env.GYEOLJAE_STATE!, 'cli.sock'));
 });
 

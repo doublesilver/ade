@@ -1,6 +1,7 @@
 // ADE 의 봇. 봇 하나는 폴더 하나다: SOUL.md(어떤 봇인지), MEMORY.md(기억), memory/(긴 기억).
 // 읽히게 하는 일은 Claude Code 의 CLAUDE.md 불러오기가 하고, 여기는 폴더를 만들고 어느 대화를 이을지만 적는다.
-import { existsSync, cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sys } from './live.ts';
 import { digest, effortOf } from './transcript.ts';
@@ -8,16 +9,15 @@ import { digest, effortOf } from './transcript.ts';
 export const botsDir = () => join(sys.home, '.local', 'share', 'ade', 'bots');
 const orcaDir = () => join(sys.home, '.orca', 'bots');
 
-/** dir: ADE 가 적어 두는 자리. home: Claude 가 도는 폴더. 오르카에서 대화째 옮긴 봇만 둘이 다르다 */
-export type Bot = { name: string; dir: string; home: string; model: string; effort: string; sid: string; about: string; broken: string };
-type Saved = { name?: string; model?: string; effort?: string; sid?: string; home?: string };
+/** 폴더 이름(bot-…)은 영문·숫자로 따로 짓고 보이는 이름은 bot.json 에 둔다. Claude 는 폴더 경로의 영문·숫자 밖을 「-」로 뭉개 기록 자리를 짓기 때문에, 한글 이름을 폴더에 쓰면 글자 수가 같은 봇들의 자리가 겹친다 */
+export type Bot = { name: string; dir: string; model: string; effort: string; sid: string; about: string; broken: string };
+type Saved = { name?: string; model?: string; effort?: string; sid?: string };
 
-/** 폴더 이름이 되고 `bot:<이름>` 주소가 되는 것이라, 경로를 벗어나거나 주소를 헷갈리게 하는 글자는 받지 않는다 */
+/** `bot:<이름>` 주소가 되는 것이라, 경로처럼 보이거나 주소를 헷갈리게 하는 글자는 받지 않는다 */
 export function botName(raw: unknown): string {
   const name = String(raw ?? '').normalize('NFC').trim();
   if (!name) throw new Error('이름을 적어 주세요');
   if (name.startsWith('.') || /[/\\:\p{Cc}]/u.test(name)) throw new Error('이름에는 / \\ : 를 쓸 수 없고 점으로 시작할 수 없습니다');
-  // 파일 이름 한도(255바이트)
   if ([...name].length > 40 || Buffer.byteLength(name) > 200) throw new Error('이름은 40자까지입니다');
   return name;
 }
@@ -29,30 +29,32 @@ function save(path: string, v: Saved): void {
   renameSync(`${path}.tmp`, path);
 }
 
-function load(name: string): Bot {
-  const dir = join(botsDir(), name), s = parse<Saved>(join(dir, 'bot.json'));
-  const at = typeof s?.home === 'string' ? s.home : dir, soul = read(join(at, 'SOUL.md'));
-  // Claude 는 실제 경로로 폴더를 적는다. 링크를 거친 경로로 견주면 같은 폴더를 다른 곳으로 안다
-  const home = existsSync(at) ? realpathSync(at) : at;
+function load(folder: string): Bot {
+  const at = join(botsDir(), folder), s = parse<Saved>(join(at, 'bot.json')), soul = read(join(at, 'SOUL.md'));
+  const lines = soul?.split('\n').map((l) => l.trim()) ?? [];
+  // bot.json 이 깨져도 어느 봇인지는 알 수 있게 SOUL 의 머리말을 이름으로 쓴다
+  const name = (typeof s?.name === 'string' && s.name) || lines.find((l) => l.startsWith('# '))?.slice(2).trim() || folder;
   return {
-    name, dir, home, model: s?.model ?? '', effort: s?.effort ?? '', sid: s?.sid ?? '',
-    about: soul?.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'))?.slice(0, 100) ?? '',
+    // Claude 는 실제 경로로 폴더를 적는다. 링크를 거친 경로로 견주면 같은 폴더를 다른 곳으로 안다
+    name, dir: realpathSync(at), model: s?.model ?? '', effort: s?.effort ?? '', sid: s?.sid ?? '',
+    about: lines.find((l) => l && !l.startsWith('#'))?.slice(0, 100) ?? '',
     broken: !s ? 'bot.json 을 읽지 못했습니다' : soul === null ? `봇의 폴더에서 SOUL.md 를 읽지 못했습니다: ${at}` : '',
   };
 }
 export function listBots(): Bot[] {
-  let names: string[] = [];
-  try { names = readdirSync(botsDir(), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(botsDir(), d.name, 'bot.json'))).map((d) => d.name.normalize('NFC')); } catch { /* 아직 하나도 없다 */ }
-  return names.sort((a, b) => a.localeCompare(b, 'ko')).map(load);
+  let folders: string[] = [];
+  try { folders = readdirSync(botsDir(), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(botsDir(), d.name, 'bot.json'))).map((d) => d.name); } catch { /* 아직 하나도 없다 */ }
+  return folders.map(load).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 }
+const taken = (name: string) => listBots().some((b) => b.name.toLowerCase() === name.toLowerCase());
 export function readBot(name: unknown): Bot {
-  const n = botName(name);
-  if (!existsSync(join(botsDir(), n, 'bot.json'))) throw new Error(`없는 봇입니다: ${n}`);
-  return load(n);
+  const n = botName(name), bot = listBots().find((b) => b.name === n);
+  if (!bot) throw new Error(`없는 봇입니다: ${n}`);
+  return bot;
 }
 /** 이 봇의 대화 번호를 적는다. /clear 나 계정 전환으로 바뀐다 */
 export function remember(name: string, sid: string): void {
-  const p = join(botsDir(), name, 'bot.json'), s = parse<Saved>(p);
+  const p = join(readBot(name).dir, 'bot.json'), s = parse<Saved>(p);
   if (s && s.sid !== sid) save(p, { ...s, sid });
 }
 
@@ -78,7 +80,7 @@ fi
 mkdir -p "$dir" && printf %s "$now" > "$dir/$sid"
 `;
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-/** 봇 폴더의 Claude 설정. 자동 기억을 끄는 것은 기억이 두 벌이 되지 않게, 또 한글 이름의 폴더들이 Claude 쪽에서 같은 이름(「-」)이 되어 섞이지 않게 하기 위해서다 */
+/** 봇 폴더의 Claude 설정. 자동 기억을 끄는 것은 기억이 두 벌이 되지 않게 하기 위해서다 */
 function settings(dir: string): string {
   const hook = (when: string) => [{ hooks: [{ type: 'command', command: `sh ${quote(join(dir, 'changed.sh'))} ${when}` }] }];
   return `${JSON.stringify({ autoMemoryEnabled: false, hooks: { SessionStart: hook('start'), UserPromptSubmit: hook('prompt') } }, null, 2)}\n`;
@@ -88,14 +90,15 @@ function add(path: string, text: string): boolean {
   try { writeFileSync(path, text, { flag: 'wx', mode: 0o600 }); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false; throw e; }
 }
 function claim(name: string): string {
+  if (taken(name)) throw new Error(`같은 이름의 봇이 있습니다: ${name}`);
   mkdirSync(botsDir(), { recursive: true, mode: 0o700 });
-  const dir = join(botsDir(), name);
-  try { mkdirSync(dir, { mode: 0o700 }); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new Error(`같은 이름의 봇이 있습니다: ${name}`) : e; }
-  return dir;
+  const dir = join(botsDir(), `bot-${randomBytes(4).toString('hex')}`);
+  mkdirSync(dir, { mode: 0o700 });
+  return realpathSync(dir);
 }
 /** 새 폴더를 집으로 꾸민다. 이미 있는 것(옮겨 온 SOUL·MEMORY)은 그대로 둔다 */
-function furnish(dir: string, name: string, about: string): void {
-  add(join(dir, 'AGENTS.md'), `# ${name}\n\n당신은 ${name}, 은석님의 ADE 에서 일하는 봇입니다. 이 폴더가 당신의 집입니다.\n\n${RULES}\n`);
+function furnish(dir: string, name: string, about: string, note = ''): void {
+  add(join(dir, 'AGENTS.md'), `# ${name}\n\n당신은 ${name}, 은석님의 ADE 에서 일하는 봇입니다. 이 폴더가 당신의 집입니다.\n\n${RULES}\n${note}`);
   add(join(dir, 'CLAUDE.md'), '@AGENTS.md\n@SOUL.md\n@MEMORY.md\n');
   add(join(dir, 'SOUL.md'), `# ${name}\n\n${about}\n`);
   add(join(dir, 'MEMORY.md'), '# Memory\n\n');
@@ -109,91 +112,87 @@ export function createBot(rawName: unknown, rawAbout: unknown): Bot {
   const dir = claim(name);
   furnish(dir, name, about);
   save(join(dir, 'bot.json'), { name });
-  return load(name);
+  return readBot(name);
 }
 
 // ── 대화
 
 /** Claude Code 가 그 폴더의 대화 기록을 두는 자리 */
-const projectOf = (home: string) => join(sys.home, '.claude', 'projects', home.replace(/[^a-zA-Z0-9]/g, '-'));
+const projectOf = (dir: string) => join(sys.home, '.claude', 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'));
 export type Chat = { bot: string; id: string; title: string; lastActivityAt: number; home: boolean };
-/** 그 폴더에서 나눈 대화들, 새것부터. 한글 이름의 폴더는 기록 자리가 겹칠 수 있어 기록에 적힌 폴더도 본다 */
-async function chatsIn(home: string): Promise<{ id: string; path: string; at: number; title: string }[]> {
-  const root = projectOf(home);
+/** 그 폴더에서 나눈 대화들, 새것부터. 복사해 온 기록에는 옛 폴더가 적혀 있어 자리로만 가른다 */
+async function chatsIn(dir: string): Promise<{ id: string; path: string; at: number; title: string }[]> {
+  const root = projectOf(dir);
   let files: string[] = [];
   try { files = readdirSync(root).filter((f) => f.endsWith('.jsonl')); } catch { /* 아직 대화가 없다 */ }
   const all = await Promise.all(files.map(async (f) => {
-    const path = join(root, f), text = readFileSync(path, 'utf8'), cwd = /"cwd":("(?:[^"\\]|\\.)*")/.exec(text)?.[1];
+    const path = join(root, f);
     // 답한 적 없는 기록은 이을 것이 없다. 오르카의 봇에게 하신 말씀은 직접 치신 것으로 적히지 않아(promptSource sdk) 사람 글의 유무로는 가를 수 없다
-    if (!text.includes('"type":"assistant"') || (cwd && JSON.parse(cwd) !== home)) return null;
-    const d = await digest(path);
-    return { id: f.slice(0, -6), path, at: statSync(path).mtimeMs, title: d.first };
+    if (!readFileSync(path, 'utf8').includes('"type":"assistant"')) return null;
+    return { id: f.slice(0, -6), path, at: statSync(path).mtimeMs, title: (await digest(path)).first };
   }));
   return all.filter((x) => x !== null).sort((a, b) => b.at - a.at);
 }
 export async function botChats(name?: string): Promise<Chat[]> {
   const bots = name ? [readBot(name)] : listBots();
-  const all = await Promise.all(bots.map(async (b) => (await chatsIn(b.home)).map((c) => ({ bot: b.name, id: c.id, title: c.title, lastActivityAt: Math.round(c.at), home: c.id === b.sid }))));
+  const all = await Promise.all(bots.map(async (b) => (await chatsIn(b.dir)).map((c) => ({ bot: b.name, id: c.id, title: c.title, lastActivityAt: Math.round(c.at), home: c.id === b.sid }))));
   return all.flat();
 }
 
-/** 다른 앱이 지금 이 대화(또는 이 폴더의 대화)를 돌리고 있는가. 오르카의 봇은 등록부의 entrypoint 가 cli 가 아니라 live() 에는 보이지 않는다 */
-export function elsewhere(sid: string, home = '', cliToo = false): boolean {
+// ── 오르카에서 옮겨 오기. 오르카의 것은 읽어서 복사만 한다. 오르카를 걷어낸 뒤에는 이 아래를 지운다
+
+/** 그 폴더에서 Claude 가 지금 돌고 있는가. 오르카의 봇은 등록부의 entrypoint 가 cli 가 아니라 live() 에는 보이지 않는다 */
+function running(cwd: string): boolean {
   const dir = join(sys.home, '.claude', 'sessions');
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => /^\d+\.json$/.test(f)); } catch { return false; }
-  return files.some((f) => {
-    const e = parse<{ pid?: number; sessionId?: string; cwd?: string; entrypoint?: string }>(join(dir, f));
-    return !!e?.pid && (cliToo || e.entrypoint !== 'cli') && ((!!sid && e.sessionId === sid) || (!!home && e.cwd === home)) && sys.alive(e.pid);
-  });
+  return files.some((f) => { const e = parse<{ pid?: number; cwd?: string }>(join(dir, f)); return !!e?.pid && e.cwd === cwd && sys.alive(e.pid); });
 }
-
-// ── 오르카에서 옮겨 오기. 오르카의 것은 읽기만 하고 고치지 않는다. 오르카를 걷어낸 뒤에는 이 아래를 지운다
+const BUSY = '지금 돌고 있습니다. 오르카를 끄신 뒤에 옮겨 주세요. 돌고 있는 대화를 복사하면 뒤의 말이 빠집니다';
 
 export type OrcaBot = { id: string; name: string; about: string; /** 옮길 수 없는 까닭 */ why: string };
 export function orcaBots(): OrcaBot[] {
   let ids: string[] = [];
   try { ids = readdirSync(orcaDir(), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return []; }
-  const here = listBots();
   return ids.sort().flatMap((id) => {
     const at = join(orcaDir(), id), s = parse<{ name?: string; agent?: string }>(join(at, 'bot.json'));
     if (!s?.name) return [];
-    const home = realpathSync(at), name = s.name.normalize('NFC').trim();
+    const name = s.name.normalize('NFC').trim();
     let why = '';
     try { botName(name); } catch (e) { why = (e as Error).message; }
     why ||= s.agent && s.agent !== 'claude' ? `Claude 봇이 아닙니다(${s.agent})`
-      : here.some((b) => b.home === home || b.name.toLowerCase() === name.toLowerCase()) ? '이미 옮겼거나 같은 이름의 봇이 있습니다'
-        : elsewhere('', home, true) ? '지금 돌고 있습니다. 오르카를 끄신 뒤에 옮겨 주세요. 같은 대화가 두 곳에서 돌면 안 됩니다' : '';
+      : taken(name) ? '이미 옮겼거나 같은 이름의 봇이 있습니다'
+        : running(realpathSync(at)) ? BUSY : '';
     const about = read(join(at, 'SOUL.md'))?.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'))?.slice(0, 100) ?? '';
     return [{ id, name, about, why }];
   });
 }
-/** 지난 대화가 있으면 원래 폴더를 그대로 집으로 쓴다. 대화형 claude --resume 은 다른 폴더의 대화를 찾지 못한다(2.1.358 실측). 대화가 없으면 복사해 온다 */
+/** 오르카가 자기 것으로 채우는 파일. 나머지(SOUL·MEMORY·memory·skills 와 봇이 만든 것)는 모두 가져온다 */
+const ORCA_OWN = new Set(['bot.json', 'AGENTS.md', 'CLAUDE.md', '.claude', '.agents']);
+/** 폴더와 지난 대화를 ADE 쪽에 복사한다. 원본은 고치지 않는다. 대화형 claude --resume 은 그 폴더의 기록 자리만 보므로 기록도 새 자리로 복사한다(2.1.358 실측) */
 export async function bringBot(id: unknown): Promise<{ name: string; note: string }> {
   const o = orcaBots().find((x) => x.id === id);
   if (!o) throw new Error('오르카에 없는 봇입니다');
   if (o.why) throw new Error(o.why);
   const src = realpathSync(join(orcaDir(), o.id)), last = (await chatsIn(src))[0];
-  // 살피는 사이에 오르카가 깨웠을 수 있다
-  if (elsewhere(last?.id ?? '', src, true)) throw new Error('방금 다시 돌기 시작해 옮기지 않았습니다. 오르카를 끄신 뒤에 옮겨 주세요');
-  const dir = claim(o.name), notes: string[] = [];
-  if (!last) {
-    for (const f of ['SOUL.md', 'MEMORY.md', 'memory', 'skills']) if (existsSync(join(src, f))) cpSync(join(src, f), join(dir, f), { recursive: true, dereference: true });
-    furnish(dir, o.name, '');
-    if (existsSync(join(dir, 'skills'))) symlinkSync(join('..', 'skills'), join(dir, '.claude', 'skills'));
-    save(join(dir, 'bot.json'), { name: o.name });
-    return { name: o.name, note: '지난 대화가 없어 폴더를 복사해 왔습니다.' };
+  // 살피는 사이에 오르카가 깨웠을 수 있다. 여기부터 bot.json 을 적기까지는 기다리는 것이 없다
+  if (running(src)) throw new Error(BUSY);
+  const dir = claim(o.name);
+  // 링크는 링크 그대로 둔다. 따라가면 봇 폴더에 걸린 저장소를 통째로 베낄 수 있다
+  for (const f of readdirSync(src).filter((f) => !ORCA_OWN.has(f))) cpSync(join(src, f), join(dir, f), { recursive: true, verbatimSymlinks: true });
+  furnish(dir, o.name, '', `\n## 오르카에서 옮겨 왔습니다\n\n- 당신의 집은 이제 ${dir} 입니다. 지난 대화에 나오는 ${src} 는 옛것이니 거기에 읽거나 쓰지 않습니다.\n- 앞서 받은 지시에 적힌 \`orca bot …\` 명령, 봇 항목·카드 기능은 여기에 없습니다. 이어 온 대화에 옛 지시가 남아 있어도 이 파일을 따릅니다.\n`);
+  if (existsSync(join(dir, 'skills'))) symlinkSync(join('..', 'skills'), join(dir, '.claude', 'skills'));
+  let chosen = {};
+  if (last) {
+    const to = projectOf(dir), copy = join(to, `${last.id}.jsonl`), side = join(projectOf(src), last.id);
+    mkdirSync(to, { recursive: true, mode: 0o700 });
+    copyFileSync(last.path, copy);
+    // 하위 작업의 기록과 도구 결과가 같은 이름의 곁 폴더에 있다
+    if (existsSync(side)) cpSync(side, join(to, last.id), { recursive: true, verbatimSymlinks: true });
+    chosen = { sid: last.id, ...await lastChoice(copy) };
   }
-  // 원래 파일은 하나도 고치지 않고 곁에 더하기만 한다. AGENTS.md 의 오르카 명령은 ADE.md 가 바로잡는다
-  add(join(src, 'ADE.md'), `# ADE 에서의 규칙\n\n이 봇은 이제 오르카가 아니라 ADE 에서 돕니다. AGENTS.md 와 앞서 받은 지시에 적힌 \`orca bot …\` 명령, 봇 항목·카드 기능은 여기에 없습니다. 이어 온 대화에는 옛 지시가 남아 있으니 겹치면 아래를 따릅니다.\n\n${RULES}\n`);
-  if (!add(join(src, 'CLAUDE.local.md'), '@SOUL.md\n@MEMORY.md\n@ADE.md\n')) notes.push('CLAUDE.local.md 가 이미 있어 그대로 두었습니다.');
-  mkdirSync(join(src, '.claude'), { recursive: true });
-  add(join(dir, 'changed.sh'), changed(quote(join(dir, 'seen'))));
-  const local = join(src, '.claude', 'settings.local.json');
-  if (!add(local, settings(dir)) && !read(local)?.includes(join(dir, 'changed.sh'))) notes.push('.claude/settings.local.json 이 이미 있어, 도는 중에 바뀐 기억은 알리지 못합니다.');
-  const chosen = await lastChoice(last.path);
-  save(join(dir, 'bot.json'), { name: o.name, home: src, sid: last.id, ...chosen });
-  return { name: o.name, note: [`지난 대화를 이어 쓰려고 원래 폴더를 그대로 씁니다: ${src}. 오르카에서 이 봇을 지우면 폴더도 함께 지워지니 지우지 마세요.`, ...notes].join(' ') };
+  save(join(dir, 'bot.json'), { name: o.name, ...chosen });
+  return { name: o.name, note: `${last ? '지난 대화까지 복사했습니다.' : '지난 대화는 없었습니다.'} 오르카의 「${o.name}」 은 이제 옛것입니다. 말씀은 여기서 거세요.` };
 }
 /** 그 대화에서 마지막으로 쓰던 모델과 추론 강도 */
 async function lastChoice(path: string): Promise<{ model: string; effort: string }> {

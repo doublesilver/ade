@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Autos, type Auto } from './auto.ts';
-import { bindBots, elsewhere, listBots, readBot, remember } from './bots.ts';
+import { bindBots, listBots, readBot, remember } from './bots.ts';
 import { board, putKeys, type Board, type Card } from './cards.ts';
 import type { Desk, DeskTerm } from './desk.ts';
 import type { Info } from './host.ts';
@@ -450,12 +450,10 @@ export class Hub {
     return o.auto?.line ?? (path ? command(o.sid, bot?.effort || await effortOf(path).catch(() => ''), bot?.model) : command('', bot?.effort, bot?.model));
   }
   /** 봇이 도는 폴더. 지워진 봇이면 '' */
-  #botAt = async (name: string): Promise<string> => { try { return readBot(name).home; } catch { return ''; } };
+  #botAt = async (name: string): Promise<string> => { try { return readBot(name).dir; } catch { return ''; } };
   /** 이 대화를 이 터미널에서 띄우겠다고 잡는다. 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
   async #claim(term: string, sid: string): Promise<void> {
     for (const end = Date.now() + 8000; ; await sleep(200)) {
-      // 터미널에서 띄운 것이 아닌 Claude(오르카의 봇)는 아래 목록에 없다
-      if (elsewhere(sid)) throw new Error('다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
       const l = (await live(this.#shells())).find((x) => x.sid === sid);
       if (!l) break;
       if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
@@ -485,10 +483,8 @@ export class Hub {
       await this.latest();
       return { term, note };
     }
-    // 원래 폴더를 쓰는 봇은 오르카가 그 폴더에서 새 대화를 열었어도 같은 봇이다
-    if (bot.home !== bot.dir && elsewhere('', bot.home)) throw new Error('오르카에서 이 봇이 돌고 있습니다. 그쪽을 끄신 뒤에 눌러 주세요');
-    const spoke = !!bot.sid && !!await transcriptOf(bot.sid, bot.home), sid = spoke ? bot.sid : '';
-    const r = await this.#open({ folder: bot.home, claude: true, sid, bot: bot.name }, { bot: bot.name, sid });
+    const spoke = !!bot.sid && !!await transcriptOf(bot.sid, bot.dir), sid = spoke ? bot.sid : '';
+    const r = await this.#open({ folder: bot.dir, claude: true, sid, bot: bot.name }, { bot: bot.name, sid });
     await this.latest();
     return { term: r.term, note: [r.note, bot.sid && !spoke ? '지난 대화 기록이 없어 새 대화로 띄웁니다.' : ''].filter(Boolean).join(' ') };
   }
@@ -591,7 +587,7 @@ export class Hub {
       // 띄울 수 없으면 왜 끝났는지 적힌 칸을 그대로 둔다
       if (m.sid) await this.#claim(term, m.sid);
       if (info) await this.terms.drop(term);
-      return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.bot ? readBot(m.bot).home : m.folder, claude: !!(m.sid || m.bot), sid: m.sid, bot: m.bot }, () => {}) };
+      return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.bot ? readBot(m.bot).dir : m.folder, claude: !!(m.sid || m.bot), sid: m.sid, bot: m.bot }, () => {}) };
     }
     if (!m.sid && !m.bot) return { note: '' };
     if (this.#starting(term)) return { note: '이미 띄우는 중입니다' };
@@ -599,7 +595,7 @@ export class Hub {
     if (this.#fronts.get(term)?.cmd) throw new Error(`이 셸에서 「${this.#fronts.get(term)!.cmd}」 이 돌고 있어 이어서 띄우지 않았습니다`);
     if (m.sid) await this.#claim(term, m.sid); else this.#launch(term);
     try {
-      const at = m.bot ? readBot(m.bot).home : m.folder, { cwd, note } = this.#folder(at, m.sid);
+      const at = m.bot ? readBot(m.bot).dir : m.folder, { cwd, note } = this.#folder(at, m.sid);
       // 쓰다 만 명령이 있으면 지우고 친다
       await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: at, bot: m.bot })}\r`);
       return { note };
