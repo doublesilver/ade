@@ -56,14 +56,15 @@ test('셸에 쳐서 세션을 띄우되 할 말까지 적으면 치지 않고, �
   const id = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle, say = (text: string) => s.code(['terminal', 'send', '--terminal', id, '--text', text, '--enter']);
   assert.equal(await say('cd /tmp && codex "배포해 주세요"'), 'use_agent_launch');
   assert.equal(await say('codex'), '');
-  assert.deepEqual(s.seen.lent, [id], '셸에 그대로 친 것은 적어 둔다');
+  // 붙여 넣고 Enter 를 누르기까지 사이가 있어, 그사이 은석님이 누르신 것보다 뒤로 적는다
+  assert.deepEqual(s.seen.lent, [id, id], '셸에 그대로 친 것은 치기 전과 Enter 바로 앞에 적어 둔다');
   for (const line of ['sleep 4', 'bash /Users/x/.local/bin/ccr --dang']) {
     s.seen.rows.set(id, { state: 'program', line });
     assert.equal(await say('배포하세요'), 'terminal_held', '다 뜨기 전에 치면 표식의 앞이 잘린다');
   }
   s.seen.rows.set(id, { state: 'program', line: 'codex' });
   assert.equal(await say('배포하세요'), '');
-  assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1]), s.seen.lent.length], ['codex', true, 1]);
+  assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1]), s.seen.lent.length], ['codex', true, 2]);
   s.seen.rows.set(id, { state: 'shell' });
   assert.equal(await say('ls'), '');
   assert.equal(typed(id)[2], 'ls', '세션이 끝나고 돌아온 셸에는 그대로 친다');

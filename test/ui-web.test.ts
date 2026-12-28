@@ -98,7 +98,7 @@ test('확인창에 답하고, 새 창으로 열린 탭을 고르고, 주소를 �
   await wait(async () => await head(a).catch(() => '') === '지움', '확인창에 답함', 15_000);
   await c.until(`!document.querySelector('#web .empty').checkVisibility()`, 15_000);
   await tap(150, 410);
-  await c.until(`document.querySelectorAll('.webtabs button').length === 2`, 15_000);
+  await c.until(`document.querySelectorAll('.webtabs button').length === 2 && [...document.querySelectorAll('.webtabs button')].some((x) => x.textContent.startsWith('새 창'))`, 15_000);
   await p.press('새 창', '.webtabs');
   await c.until(`document.querySelector('.webbar input').value === '${base}/new'`, 15_000);
   await shot('03-tabs');
