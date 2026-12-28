@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import type { DeskTerm } from '../desk.ts';
 import { clean } from '../mail.ts';
-import { create, note, pick, remove, repoOf, repos, treeAt, trees, wouldLose, type Repo, type Tree } from '../trees.ts';
+import { create, holders, note, pick, remove, repoOf, repos, treeAt, trees, wouldLose, type Repo, type Tree } from '../trees.ts';
 import { bad, count, Fail, folders, need, one, str, wrap, type Call, type Commands, type Kit } from './args.ts';
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
@@ -126,16 +126,22 @@ export function worktreeCommands(k: Kit): Commands {
 
     'worktree rm': {
       use: `--worktree <고르개> [--delete-branch] [--json]
-  커밋하지 않은 변경이 있거나 세션이 열려 있으면 지우지 않습니다. 브랜치는 남깁니다. --delete-branch 는 이미 합쳐진 브랜치만 지웁니다. --force 는 받지 않습니다.`,
+  커밋하지 않은 변경, 여기에만 있는 무시된 파일(.env 등), 안에 든 다른 저장소, 열린 터미널이나 이 폴더에서 일하는 프로세스가 있으면 지우지 않습니다. 브랜치는 남깁니다. --delete-branch 는 이미 합쳐진 브랜치만 지웁니다. --force 는 받지 않습니다.`,
       flags: ['worktree', 'force', 'delete-branch', 'run-hooks'], pos: 'worktree',
       run: async (c) => {
         if (c.flags.force) throw new Fail('force_not_allowed', '--force 는 받지 않습니다. 커밋하지 않은 일이 사라지지 않게 은석님이 막아 두신 것입니다. 변경을 커밋하거나 치운 뒤 --force 없이 하십시오.');
         if (/^(active|current)$/.test(need(c.flags, 'worktree'))) throw bad('지울 작업 폴더는 path: 나 id: 로 분명히 적으십시오.');
-        const t = await chosen(c), all = await trees([], t.repo), on = inside(t, all, [...(await mail.live()).values()]);
+        const t = await chosen(c), all = await trees([], t.repo);
+        // 서버가 막 켜졌으면 목록이 비어 있다. 새로 읽은 다음에 센다
         if (!await room.sure()) throw new Fail('worktree_busy', '지우지 않았습니다: 세션 목록을 읽지 못해 쓰는 중인지 모릅니다.');
+        const on = inside(t, all, [...(await mail.live()).values()]);
         if (on.length) throw new Fail('worktree_busy', `지우지 않았습니다: 여기에 열린 터미널이 ${on.length}개 있습니다(${on.slice(0, 3).map((x) => x.id).join(', ')}).`);
         const why = await wouldLose(t);
         if (why) throw new Fail(t.main ? 'worktree_is_main' : 'worktree_dirty', `지우지 않았습니다: ${why}.`);
+        // 쓰는 프로세스는 맨 나중에 본다. 살핀 것과 지우는 것 사이에 다른 일을 넣지 않는다
+        const held = await holders(t).catch(() => null);
+        if (held === null) throw new Fail('worktree_busy', '지우지 않았습니다: 이 맥의 프로세스를 읽지 못해 쓰는 중인지 모릅니다. 잠시 뒤 다시 하십시오.');
+        if (held) throw new Fail('worktree_busy', `지우지 않았습니다: 이 폴더에서 일하는 프로세스가 있습니다(${held}). 끝내거나 다른 폴더로 옮긴 뒤 다시 하십시오.`);
         const done = await remove(t, !!c.flags['delete-branch']);
         const said = { kept: `브랜치 ${t.branch.replace('refs/heads/', '')} 는 남겼습니다${c.flags['delete-branch'] ? '(아직 합쳐지지 않아 지우지 않았습니다)' : ''}.`, deleted: '합쳐진 브랜치도 지웠습니다.', none: '' }[done.branch];
         return wrap(c.flags, { removed: true, worktreeId: t.id, path: t.path, branch: t.branch, branchState: done.branch }, `지웠습니다: ${t.path}\n${said}`.trim());
