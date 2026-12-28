@@ -28,11 +28,14 @@ export const replier = (csp: () => string) => {
 };
 
 export const PICTURE: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+/** 그림마다 파일 맨 앞에 적힌 표시 */
+const HEAD: Record<string, RegExp> = { png: /^\x89PNG/, jpg: /^\xff\xd8\xff/, gif: /^GIF8/, webp: /^RIFF[\s\S]{4}WEBP/ };
 /** 붙여 넣은 그림. Claude 가 파일 자리로 읽어 가며, 이레 지나면 지운다 */
 export async function savePicture(req: IncomingMessage): Promise<string> {
   const type = req.headers['content-type'] ?? '';
   if (!Object.hasOwn(PICTURE, type)) throw new Refuse(415, '이 그림 형식은 붙일 수 없습니다');
   const d = await body(req, 30 * 1024 * 1024), dir = stateDir('pictures'), week = Date.now() - 7 * 86400_000;
+  if (!HEAD[PICTURE[type]].test(d.subarray(0, 12).toString('latin1'))) throw new Refuse(415, '그림 파일이 아닙니다');
   for (const f of readdirSync(dir)) if (statSync(join(dir, f)).mtimeMs < week) rmSync(join(dir, f));
   const path = join(dir, `${Date.now()}-${randomBytes(3).toString('hex')}.${PICTURE[type]}`);
   writeFileSync(path, d, { mode: 0o600 });

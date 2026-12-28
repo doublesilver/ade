@@ -88,6 +88,8 @@ export function unfold(screen: string, cols: number): string {
   return out;
 }
 
+/** 여러 줄에 걸쳐 접힌 값 하나의 길이. 가장 긴 것이 서명까지 붙은 토큰(eyJ…)이다 */
+const LONGEST = 4000;
 /** 지금 화면을 폰에 보일 글로. Claude 는 긴 값을 들여쓴 다음 줄로 넘긴다. 낱말 사이의 줄바꿈과 구별할 수 없어,
  *  줄의 마지막 토막과 들여쓴 다음 줄의 첫 토막은 붙여서도 보고, 붙였을 때만 더 가려지면 둘 다 가린다.
  *  들여쓰지 않은 접힘은 unfold 가 잇는다 */
@@ -96,10 +98,10 @@ export function screenText(screen: string, cols: number): string {
   for (let i = 0; i < lines.length - 1; i++) {
     const end = LAST.exec(lines[i]);
     if (!end) continue;
-    // 세 줄 넘게 이어지는 값: 토막 하나로 찬 줄은 계속 잇는다
+    // 세 줄 넘게 이어지는 값: 토막 하나로 찬 줄은 계속 잇는다. 줄마다 끝까지 이으면 글자로 꽉 찬 화면 하나에 앱이 멎으므로, 열쇠 하나가 다 들어갈 만큼만 본다
     const parts = [end[1]];
     let to = i;
-    while (to + 1 < lines.length) {
+    for (let n = 0; to + 1 < lines.length && n < LONGEST; n += parts.at(-1)!.length) {
       const next = FIRST.exec(lines[++to]);
       if (!next) { to--; break; }
       parts.push(next[2]);

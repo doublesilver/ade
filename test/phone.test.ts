@@ -10,7 +10,7 @@ import { checked, net as wire, push, seal, ticket as sign, vapid } from '../src/
 import { HOST, LOGIN, net, OTHER, ours, PHONE, real, STORE, via } from './fake-tail.ts';
 import { rig } from './rig.ts';
 
-const r = await rig(), { hub, wait, row, card } = r, { Phone, pace } = await import('../src/phone.ts'), { talk, unfold } = await import('../src/talk.ts');
+const r = await rig(), { hub, wait, row, card } = r, { Phone, pace } = await import('../src/phone.ts'), { screenText, talk, unfold } = await import('../src/talk.ts');
 const { phone } = await r.serve(), port = Number(new URL(r.at()).port) + 1, origin = `https://${HOST}`;
 hub.start();
 after(() => r.close());
@@ -276,6 +276,7 @@ test('폰에서 되는 일과 안 되는 일', async () => {
 
   const png = (type: string) => call('/api/picture', { method: 'POST', headers: { ...key, origin, 'content-type': type }, body: Buffer.from('89504e47', 'hex') });
   assert.match((await png('image/png')).body.path, /pictures\/.*\.png$/);
+  assert.equal((await png('image/jpeg')).status, 415, '적힌 형식과 속이 다르다');
   for (const x of ['image/svg+xml', 'text/html', 'toString']) assert.equal((await png(x)).status, 415, x);
 });
 
@@ -364,6 +365,17 @@ test('터미널 보기는 넉넉히 읽어 가린 뒤에 자른다. 머리줄이
     assert.equal(s.split('\n').filter((l) => /^L\d{3}aB3/.test(l)).length, 0, `본문이 남지 않는다(${long}줄)`);
   }
   await hub.close(t, true);
+});
+
+test('여러 줄로 접힌 토큰은 끝까지 가리고, 글자로 꽉 찬 화면에도 멎지 않는다', () => {
+  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', run = (n: number, k: number) => Array.from({ length: n }, (_, i) => abc[(i * 7 + k * 31 + ((i * i) % 13)) % abc.length]).join('');
+  // 60칸에서 스무 줄에 걸친 토큰
+  const token = `ey${'J'}${run(400, 1)}.${run(700, 2)}`, rows = (token.match(/.{1,57}/g) ?? []).map((l) => `  ${l}`), seen = screenText(['  받은 값', ...rows, '  끝'].join('\n'), 60);
+  assert.ok(rows.every((l) => !seen.includes(l.trim().slice(0, 20))), seen);
+  assert.ok(seen.includes('받은') && seen.includes('끝'), seen);
+  const at = performance.now();
+  screenText(Array.from({ length: 1000 }, (_, k) => `  ${run(117, k)}`).join('\n'), 120);
+  assert.ok(performance.now() - at < 5000, `${Math.round(performance.now() - at)}ms`);
 });
 
 // ── 푸시

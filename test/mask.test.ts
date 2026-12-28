@@ -85,3 +85,13 @@ const KEEP = [
   '토큰 약 154만, haiku-5.5 로 돌렸습니다', '이머니 639,200원은 이미 송금하셨는지 알려 주십시오', '로그인 정보 화면은 PICK-1234 에서 고쳤습니다',
 ];
 for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.equal(mask(k), k));
+
+test('같은 꼴이 길게 이어지는 글에도 앱이 멎지 않는다', () => {
+  // 되풀이에 한도가 없던 때는 이 가운데 하나가 몇십 초에서 몇 분까지 걸렸다
+  const N = 200_000, long = (pre: string, unit: string, post = '') => pre + unit.repeat(N / unit.length) + post;
+  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', 'mysql '), long('', 'redis-cli ')]) {
+    const at = performance.now();
+    mask(s);
+    assert.ok(performance.now() - at < 3000, `${JSON.stringify(s.slice(0, 20))}: ${Math.round(performance.now() - at)}ms`);
+  }
+});
