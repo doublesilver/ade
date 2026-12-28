@@ -17,7 +17,7 @@ const SOCK = env.ADE_SOCK || path.join(env.GYEOLJAE_STATE || path.join(os.homedi
 const [group, sub] = argv;
 const name = [group, sub].filter(Boolean).join(' ');
 /** 서버 없이 혼자 도는 명령들. src/<이름>/main.ts 가 맡는다 */
-const ALONE = Object.fromEntries([['computer', 'computer'], ...'tab extension snapshot goto click fill type select hover mouse keypress scroll back forward reload screenshot eval wait check uncheck focus clear drag upload dblclick scrollintoview get is inserttext find set clipboard dialog storage download highlight exec cookie console network capture viewport geolocation intercept pdf'.split(' ').map((g) => [g, 'browser'])]);
+const ALONE = Object.fromEntries([['computer', 'computer'], ...'tab extension snapshot goto click fill type select hover mouse keypress scroll back forward reload screenshot eval wait check uncheck focus clear drag upload dblclick scrollintoview get is inserttext find set clipboard dialog storage download highlight exec cookie console network capture viewport geolocation intercept pdf full-screenshot select-all'.split(' ').map((g) => [g, 'browser'])]);
 const alone = Object.hasOwn(ALONE, group ?? '') ? path.join(path.dirname(fs.realpathSync(process.argv[1])), '..', 'src', ALONE[group], 'main.ts') : '';
 const has = (flag) => argv.some((a) => a === flag || a.startsWith(`${flag}=`));
 const ours = (group === 'orchestration' && ['check', 'send', 'reply', 'inbox'].includes(sub))
