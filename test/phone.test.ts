@@ -342,6 +342,23 @@ test('터미널 보기는 글로만 오고, 두 줄에 걸친 비밀값도 가�
   await hub.close(t, true);
 });
 
+test('터미널 보기는 넉넉히 읽어 가린 뒤에 자른다. 머리줄이 200줄 밖인 개인키의 본문도 나가지 않는다', async () => {
+  const key = auth(await pair()), t = await hub.open({ folder: join(r.home, 'projects/가나'), claude: false, size: { cols: 100, rows: 24 } });
+  await wait(() => row(t)?.state === 'shell', '셸');
+  // [본문 줄, 뒤따르는 줄]. 둘째는 머리줄이 가리는 범위(300줄)보다도 앞이다
+  for (const [n, [long, after]] of [[50, 165], [400, 100]].entries()) {
+    const body = Array.from({ length: long }, (_, i) => `L${String(i).padStart(3, '0')}${'aB3xYz9QwErTyUiOpAsDfGhJkLzXcVbNm0123456789+/aB3xYz9QwErTyUiO'.slice(0, 60)}`);
+    writeFileSync(join(r.home, `k${n}.txt`), [`-----BEGIN ${'PRIVATE KEY'}-----`, ...body, `-----END ${'PRIVATE KEY'}-----`, ...Array.from({ length: after }, (_, i) => `${n}번 줄 ${i}`)].join('\n') + '\n');
+    await r.terms.type(t, `clear; printf '\\033[3J'; cat ${join(r.home, `k${n}.txt`)}\r`);
+    await wait(async () => (await r.terms.text(t, 60)).includes(`${n}번 줄 ${after - 1}`), '셸이 찍음');
+    assert.ok(!(await r.terms.text(t, 200)).includes('BEGIN'), '마지막 200줄에는 머리줄이 없다');
+    const s = (await call(`/api/screen?term=${t}`, { headers: key })).body.text as string;
+    assert.ok(s.includes(`${n}번 줄 ${after - 1}`) && s.split('\n').length <= 200, s.slice(0, 300));
+    assert.equal(s.split('\n').filter((l) => /^L\d{3}aB3/.test(l)).length, 0, `본문이 남지 않는다(${long}줄)`);
+  }
+  await hub.close(t, true);
+});
+
 // ── 푸시
 const V = { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
 /** 받는 쪽: 브라우저가 하는 일을 따로 짜서 맞춰 본다 */
