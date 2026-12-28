@@ -686,7 +686,7 @@ export class Hub {
     if (this.#liveOf(o.term)?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 골라 주세요');
     if (!path || !d?.ask || d.ask.id !== o.ask) return no('그사이 창이 바뀌었거나 이미 고르신 것입니다. 카드를 다시 보고 골라 주세요');
     // 창은 한 줄로 받는다. 줄이 바뀌는 글자가 들어가면 거기서 제출된다
-    const picks = o.picks.map((p) => ({ at: [...new Set(p.at)].sort(), text: clean(p.text).replace(/\s+/g, ' ') }));
+    const picks = o.picks.map((p) => ({ at: [...new Set(p.at)].sort((a, b) => a - b), text: clean(p.text).replace(/\s+/g, ' ') }));
     if (picks.length !== qs.length || !picks.every((p, i) => p.at.every((k) => Number.isInteger(k) && k >= 0 && k < qs[i].options.length) && (qs[i].multiSelect ? p.at.length > 0 || !!p.text : p.at.length + Number(!!p.text) === 1))) return no('아직 고르지 않으신 물음이 있어 보내지 않았습니다');
     const r = await this.#put(o.term, [...qs.map((_, i) => `${o.sid}|${o.ask}|${i}`), ...(o.n ? [`n|${o.n}`] : [])], Date.now(), (door) => pick(o.term, o.sid, qs, picks, {
       ...door, plain: () => this.terms.text(o.term, 200), got: async () => { const { picked } = await digest(path); return picked?.id === o.ask ? picked : null; },

@@ -206,7 +206,8 @@ test('file open: 맥에 여는 일을 맡기되, 열면 도는 것은 열지 않
   chmodSync(join(s.dir, 'run'), 0o755);
   mkdirSync(join(s.dir, 'Bad.app'));
   assert.equal(await s.code(['file', 'open', '글.md']), '');
-  for (const f of ['x.command', 'run', 'Bad.app']) assert.equal(await s.code(['file', 'open', f]), 'not_openable', f);
+  for (const f of ['x.pl', 'x.csh', '창.iterm2arrangement']) writeFileSync(join(s.dir, f), 'x');
+  for (const f of ['x.command', 'run', 'Bad.app', 'x.pl', 'x.csh', '창.iterm2arrangement']) assert.equal(await s.code(['file', 'open', f]), 'not_openable', f);
   assert.equal(await s.code(['file', 'open', '없음.md']), 'file_not_found');
   assert.deepEqual(asked, [['/usr/bin/open', join(s.dir, '글.md')]]);
 

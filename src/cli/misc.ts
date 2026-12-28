@@ -18,7 +18,8 @@ import { folderOf } from './terminal.ts';
 import { stateOf } from './worktree.ts';
 
 /** 열면 실행되는 것. 「파일 열기」로 프로그램이 도는 일은 없어야 한다 */
-const RUNS = new Set('.app .command .tool .terminal .sh .zsh .bash .scpt .scptd .applescript .workflow .action .pkg .mpkg .dmg .prefpane .jar .webloc .inetloc .url .fileloc .mobileconfig .shortcut'.split(' '));
+// iTerm 은 맡은 파일을 받으면 실행하거나(.pl 같은 스크립트) 그 안에 적힌 명령을 돌린다(창 배치)
+const RUNS = new Set('.app .command .tool .terminal .sh .zsh .bash .csh .tcsh .ksh .fish .pl .its .itermscript .iterm2arrangement .itermtab .itermexport .scpt .scptd .applescript .workflow .action .pkg .mpkg .dmg .prefpane .jar .webloc .inetloc .url .fileloc .mobileconfig .shortcut'.split(' '));
 
 /** 띄울 때 적는 지시 파일. 셸이 언제 읽었는지 확실히 알 수 없어, 하루 지난 것만 다음에 띄울 때 치운다 */
 function sweep(dir: string): void {

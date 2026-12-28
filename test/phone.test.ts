@@ -243,12 +243,34 @@ test('폰에서 되는 일과 안 되는 일', async () => {
   for (const x of ['!ls', '  !ls', '\n!ls', '\u200b!ls', '\u2060 \ufeff!ls', '\uff01ls', '\x1b!ls', '\x7f!ls']) { const a = (await send(x)).body; assert.deepEqual([a.how, /셸/.test(a.why)], ['refused', true], JSON.stringify(x)); }
   assert.equal((await send('안녕', t, { n: '' })).body.how, 'refused', '번호가 없으면 두 번 나가는 것을 막지 못한다');
 
+  const s0 = await hub.open({ folder, claude: true });
+  await wait(() => row(s0)?.state === 'idle', '다른 칸');
+
   // 같은 번호는 몇 번을 보내도 한 번이다
   const same = { n: 'phone-same-1' }, all = await Promise.all([send('첫 말씀입니다', t, same), send('첫 말씀입니다', t, same)]), late = await send('첫 말씀입니다', t, same);
   assert.deepEqual([...all, late].map((x) => x.body.how), ['sent', 'sent', 'sent']);
   await wait(() => card(t)?.lane === '끝남', '한 번 답함');
   const log = readFileSync(join(r.home, '.claude/projects/x', `${row(t)!.sid}.jsonl`), 'utf8');
   assert.equal(log.split('첫 말씀입니다').length - 1, 2, '말씀 한 번과 그 답 한 번');
+
+  // 선택지 창: 번호가 없거나, 보시던 창이 아니거나, 고르신 것이 모자라거나, 꼴이 이상하면 글쇠를 하나도 누르지 않는다
+  const opts = ['왼쪽', '오른쪽'].map((label) => ({ label, description: `${label} 으로` })), file = join(r.home, '.claude/projects/x', `${row(t)!.sid}.jsonl`);
+  await r.terms.type(t, `\x1b[200~골라 ${JSON.stringify([{ question: '어느 쪽으로 할까요?', header: '방향', multiSelect: false, options: opts }, { question: '언제 할까요?', header: '때', multiSelect: false, options: opts }])}\x1b[201~\r`);
+  await wait(() => card(t)?.items.length === 2, '창');
+  const ask = card(t)!.items[0].id.split('|')[0], both = [{ at: [1], text: '' }, { at: [0], text: '' }], choose = (extra: object = {}) => act('pick', { n: randomBytes(8).toString('hex'), term: t, sid: row(t)!.sid, ask, picks: both, ...extra });
+  await new Promise((ok) => setTimeout(ok, 3100)); // 방금 치신 글이 있으면 누르지 않으므로 그 까닭과 섞이지 않게 한다
+  const still = await r.terms.text(t, 40);
+  for (const [extra, why] of [[{ n: '' }, /번호가 없어/], [{ n: 'x' }, /번호가 없어/], [{ ask: 'toolu_딴것' }, /창이 바뀌었거나/], [{ ask: '' }, /창이 바뀌었거나/], [{ sid: '' }, /대화가 바뀌었/], [{ term: s0 }, /대화가 바뀌었/],
+    [{ picks: null }, /고르지 않으신/], [{ picks: [null, null] }, /고르지 않으신/], [{ picks: [both[0]] }, /고르지 않으신/], [{ picks: [{ at: ['1'], text: '' }, both[1]] }, /고르지 않으신/], [{ picks: [{ at: [2], text: '' }, both[1]] }, /고르지 않으신/], [{ picks: [{ at: [-1], text: '' }, both[1]] }, /고르지 않으신/],
+    [{ picks: [{ at: [0.5], text: '' }, both[1]] }, /고르지 않으신/], [{ picks: [{ at: [0, 1], text: '' }, both[1]] }, /고르지 않으신/], [{ picks: [{ at: [0], text: '글도' }, both[1]] }, /고르지 않으신/], [{ picks: [{ at: [], text: ' \n ' }, both[1]] }, /고르지 않으신/]] as [object, RegExp][]) {
+    const a = (await choose(extra)).body;
+    assert.deepEqual([a.how, why.test(a.why)], ['refused', true], `${JSON.stringify(extra)}: ${a.why}`);
+  }
+  assert.equal(await r.terms.text(t, 40), still, '창은 그대로다');
+  const n = 'phone-pick-1', twice = await Promise.all([choose({ n }), choose({ n })]), later = await choose({ n });
+  assert.deepEqual([...twice, later].map((x) => x.body.how), ['sent', 'sent', 'sent'], JSON.stringify(later.body));
+  assert.equal(readFileSync(file, 'utf8').split('"toolUseResult"').length - 1, 1, '한 번만 골랐다');
+  assert.equal((await choose()).body.how, 'refused', '이미 고르신 창');
 
   // 셸에는 아무 말도 들어가지 않는다
   const s = await hub.open({ folder, claude: false });
