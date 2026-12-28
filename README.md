@@ -44,7 +44,7 @@
 - 맥 앱(`shell/`)은 다시 만들어 넣어야 바뀐다.
 - 시험은 가짜 Claude(`test/fake-claude.mjs`)로 돈다. 진짜의 행동을 잘못 흉내 내면 시험은 초록인데 앱은 틀린다. 보내기를 고치면 진짜 Claude 로도 한 번 본다.
 
-**Claude Code 판이 오르면** 먼저 볼 곳: 입력 칸 모양(`src/prompt.ts`), 뜨기 전에 막아서는 창(`src/hub.ts` 의 `GATES`), 대화 기록의 꼴(`src/transcript.ts`), 세션 등록부(`src/live.ts`). 지금은 2.1.357 에서 잰 것이다.
+**Claude Code 판이 오르면** 먼저 볼 곳: 입력 칸 모양(`src/prompt.ts`), 뜨기 전에 막아서는 창(`src/hub.ts` 의 `GATES`), 대화 기록의 꼴(`src/transcript.ts`), 세션 등록부(`src/live.ts`). 2.1.358 에서 확인했다. 판이 오르면 `node test/real.ts` 로 진짜 Claude 를 띄워 한 번에 확인한다(1~3분).
 
 ## 탈이 났을 때
 
