@@ -69,6 +69,10 @@ const LEAK: [string, string, string][] = [
   ['공동현관', '공동현관 비밀번호는 #1234* 입니다', '1234'],
   ['계정 / 값', '계정: admin@example.com / zebra7788', 'zebra7788'],
   ['백틱', '비밀번호 `zebrafish`', 'zebrafish'],
+  ['인자가 길게 앞선 docker login', `docker login ${'--log-level debug '.repeat(60)}-p zebrafish registry.example`, 'zebrafish'],
+  ['인자가 길게 앞선 mysql', `mysql ${'--set-var=a=b '.repeat(60)}-pZebra7788 main`, 'Zebra7788'],
+  ['멀리 떨어진 값', `password:${' '.repeat(120)}zebrafish`, 'zebrafish'],
+  ['별표로 둘러싼 이름', `password${'*'.repeat(20)}: zebrafish`, 'zebrafish'],
 ];
 for (const [name, text, secret] of LEAK) test(`가린다: ${name}`, () => { const m = mask(text); assert.ok(!m.includes(secret), m); assert.ok(m.includes(MASKED), m); });
 for (const p of ['010-1234-5678', '010.1234.5678', '+82 10-1234-5678', '01012345678']) test(`전화번호 가운데를 가린다: ${p}`, () => assert.equal(mask(`점주 ${p}`), '점주 010-****-5678'));
@@ -89,7 +93,7 @@ for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.e
 test('같은 꼴이 길게 이어지는 글에도 앱이 멎지 않는다', () => {
   // 되풀이에 한도가 없던 때는 이 가운데 하나가 몇십 초에서 몇 분까지 걸렸다
   const N = 200_000, long = (pre: string, unit: string, post = '') => pre + unit.repeat(N / unit.length) + post;
-  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', 'mysql '), long('', 'redis-cli ')]) {
+  for (const s of [long('', 'X-'), long('', 'ID.'), long('비밀번호: ', '*'), long('비밀번호: ', '"'), long('비밀번호 ', ' '), long('비밀번호 ', '\n'), long('password ', '!', 'a'), long('password ', '.', 'a'), long('password ', '('), long('token=', 'Authorization:'), long('', '비번='), long('', '비번=가나다라 '), long('', '비밀번호: '), long('비밀번호', ' ', '#12'), long('', '계정 '), long('계정', ' ', 'a@b'), long('', 'docker login '), long('', 'redis-cli '), long('', 'mysql '), long('', 'password' + ' '.repeat(300)), long('', 'mysql '), long('', 'redis-cli ')]) {
     const at = performance.now();
     mask(s);
     assert.ok(performance.now() - at < 3000, `${JSON.stringify(s.slice(0, 20))}: ${Math.round(performance.now() - at)}ms`);
