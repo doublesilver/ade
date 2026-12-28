@@ -1,12 +1,13 @@
 // 디스크에 남기는 기록이 깨지거나 적히지 않을 때. 답이 두 번 나가거나, 도는 세션이 모두 안 보이게 되면 안 된다.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, wait, row, card } = r, dir = join(r.home, 'state');
-const { answered, keep, readState, secret, trouble, writeState } = await import('../src/state.ts');
+const { answered, keep, readState, sealOf, secret, trouble, writeState } = await import('../src/state.ts');
 hub.start();
 after(async () => { chmodSync(dir, 0o700); await r.close(); });
 const said = (sid: string) => readFileSync(join(r.home, '.claude/projects/x', `${sid}.jsonl`), 'utf8').split('\n').filter((l) => l.includes('"type":"user"')).map((l) => JSON.parse(l).message.content as string);
@@ -16,6 +17,28 @@ test('빈 열쇠 파일은 쓰지 않고 새로 만든다', () => {
   const k = secret();
   assert.match(k, /^[0-9a-f]{48}$/);
   assert.equal(secret(), k, '한 번 만든 것은 그대로 쓴다');
+});
+
+test('표의 열쇠는 화면 열쇠와 따로라, token 을 새로 내도 돌던 세션의 표가 맞는다', () => {
+  const was = sealOf('term_x'), token = secret();
+  rmSync(join(dir, 'token'));
+  assert.notEqual(secret(), token);
+  assert.equal(sealOf('term_x'), was);
+  assert.equal(statSync(join(dir, 'seal')).mode & 0o777, 0o600);
+  writeFileSync(join(dir, 'seal'), '');
+  assert.notEqual(sealOf('term_x'), was, '빈 파일은 열쇠로 쓰지 않는다');
+  assert.match(readFileSync(join(dir, 'seal'), 'utf8'), /^[0-9a-f]{48}$/);
+});
+
+test('여럿이 한꺼번에 처음 만들어도 모두 같은 열쇠를 쥔다', async () => {
+  const src = new URL('../src/state.ts', import.meta.url).href;
+  for (let i = 0; i < 5; i++) {
+    const state = join(r.home, `seal-${i}`), go = Date.now() + 1500;
+    const one = () => new Promise<string>((ok, no) => { execFile(process.execPath, ['--input-type=module', '-e', `const { sealOf } = await import(${JSON.stringify(src)}); while (Date.now() < ${go}); process.stdout.write(sealOf('term_x'));`], { env: { ...process.env, GYEOLJAE_STATE: state } }, (e, out) => (e ? no(e) : ok(out))); });
+    const all = await Promise.all(Array.from({ length: 6 }, one));
+    assert.equal(new Set(all).size, 1, all.join(' '));
+    assert.deepEqual(readdirSync(state), ['seal']);
+  }
 });
 
 test('깨진 기록은 옆에 남겨 두고 빈 것으로 시작하며, 그렇다고 알린다', () => {
