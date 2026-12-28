@@ -1,12 +1,12 @@
 // 프로필 하나의 크롬을 쥐는 상주. 크롬을 파이프로도 붙들어, 이 프로세스가 죽으면 크롬도 꺼진다.
 // 안 쓰는 탭을 닫고, 탭이 없고 안 쓴 지 오래면 크롬을 곱게 끄고(쿠키가 남는다) 끝낸다.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { join } from 'node:path';
 import { unbind } from './agent.ts';
 import { cdp } from './cdp.ts';
-import { age, ade, dropPage, idleMs, keeperFile, pageFile, pages, privateDir, readJson, root, touch, usedFile, writeJson, type Keeper } from './state.ts';
+import { age, ade, alive, appliedFile, dropPage, handFile, idleMs, keeperFile, pageFile, pages, privateDir, readJson, root, touch, usedFile, wantDir, writeJson, type Applied, type Keeper, type Want } from './state.ts';
 
 const [profile, mode] = process.argv.slice(2), headed = mode === 'headed';
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
@@ -33,6 +33,33 @@ output.setEncoding('utf8').on('data', (d: string) => {
   for (const p of parts) pipe.feed(p);
 });
 input.on('error', () => {});
+
+// 페이지를 열기만 해도 파일이 받아지지 않게 막는다. 받기 설정은 이 연결만 바꾼다. 다른 연결이 바꾸면 그 연결이 끊길 때
+// 크롬의 기본값(~/Downloads 로 받기)으로 돌아간다. 받는 때는 둘뿐이다: 내려받기 명령이 도는 동안(우리 폴더로)과 「창으로 열기」로 여신 창
+let applied: Applied = { want: [], hand: '' };
+const started = new Set<string>();
+rmSync(handFile(profile), { force: true });
+rmSync(wantDir(profile), { recursive: true, force: true });
+const wants = () => { try { return readdirSync(wantDir(profile)).filter((f) => /^\d+$/.test(f) && alive(Number(f))).map(Number); } catch { return []; } };
+async function downloads() {
+  const next: Applied = { want: wants(), hand: readJson<string>(handFile(profile)) ?? '' }, held = privateDir(ade('downloads'));
+  await pipe.send('Browser.setDownloadBehavior', next.want.length ? { behavior: 'allowAndName', downloadPath: held, eventsEnabled: true } : { behavior: next.hand ? 'default' : 'deny' });
+  // 명령이 가져가지 않은 것(그사이 페이지가 스스로 내린 것)은 남기지 않는다
+  if (!next.want.length) { for (const guid of started) rmSync(join(held, guid), { force: true }); started.clear(); }
+  applied = next;
+  writeJson(appliedFile(profile), next);
+}
+pipe.on((method, p) => {
+  if (method !== 'Browser.downloadWillBegin' && method !== 'Browser.downloadProgress') return;
+  if (method === 'Browser.downloadWillBegin') started.add(p.guid);
+  for (const pid of wants()) {
+    const file = join(wantDir(profile), String(pid)), w = readJson<Want>(file);
+    if (!w) continue;
+    if (method === 'Browser.downloadWillBegin' && p.frameId === w.frame) writeJson(file, { frame: w.frame, guid: p.guid });
+    if (method === 'Browser.downloadProgress' && p.guid === w.guid && p.state !== 'inProgress') writeJson(file, { ...w, state: p.state });
+  }
+});
+await downloads();
 
 let done = false;
 function finish() {
@@ -72,8 +99,9 @@ for (let i = 0; !existsSync(portFile) || !readFileSync(portFile, 'utf8').include
 // 권한은 허락한 연결이 살아 있는 동안만 남는다. 명령은 곧 끝나므로 상주가 대신 허락한다
 rmSync(ade(`${profile}.grants`), { force: true });
 process.on('SIGUSR2', () => {
-  const permissions = readJson<string[]>(ade(`${profile}.grants`)) ?? [];
-  void pipe.send('Browser.grantPermissions', { permissions }).then(() => writeJson(ade(`${profile}.granted`), permissions), (e) => console.log(e.message));
+  const permissions = readJson<string[]>(ade(`${profile}.grants`));
+  if (permissions) void pipe.send('Browser.grantPermissions', { permissions }).then(() => writeJson(ade(`${profile}.granted`), permissions), (e) => console.log(e.message));
+  void downloads().catch((e) => console.log(e.message));
 });
 const [port, path] = readFileSync(portFile, 'utf8').split('\n');
 // 지난번에 곱게 꺼지지 못했으면 옛 탭이 되살아난다. 주인이 없으므로 닫는다
@@ -91,6 +119,10 @@ for (;;) {
   if (closing) continue;
   // 상태 폴더가 치워졌거나 다른 상주가 자리를 이었으면 물러난다
   if (!existsSync(ade()) || readJson<Keeper>(keeperFile(profile))?.pid !== process.pid) await shutdown();
+  if (closing) continue;
+  // 여신 창을 닫으셨거나 내려받기 명령이 죽었으면 다시 막는다
+  if (applied.hand && !(await tabs()).some((t) => t.targetId === applied.hand)) rmSync(handFile(profile), { force: true });
+  if (applied.hand !== (readJson<string>(handFile(profile)) ?? '') || applied.want.length !== wants().length) await downloads().catch((e) => console.log(e.message));
   let left = 0;
   for (const p of pages().filter((x) => x.profile === profile)) {
     if (age(pageFile(p.id)) < idle) { left++; continue; }

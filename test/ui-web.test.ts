@@ -15,7 +15,7 @@ process.env.ADE_BROWSER_NO_WINDOW = '1';
 const p = await page(), { c, hub, wait, row, key, click } = p, ade = join(p.home, 'state/browser/.ade');
 const site = createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(req.url === '/new' ? '<title>새 창</title>새 창' : `<!doctype html><title>로그인 ${req.url}</title>
 <body style="margin:0;height:3000px"><h1 id=h style="margin:0;height:60px">처음</h1><input id=who style="position:absolute;left:100px;top:100px;width:300px;height:40px"><button id=go style="position:absolute;left:100px;top:200px;width:200px;height:50px" onclick="h.textContent='환영합니다 '+who.value">들어가기</button>
-<button style="position:absolute;left:100px;top:300px;width:200px;height:50px" onclick="h.textContent=confirm('지울까요?')?'지움':'그대로'">지우기</button><a href=/new target=_blank style="position:absolute;left:100px;top:400px;width:200px;height:50px">새 창</a>
+<button style="position:absolute;left:100px;top:300px;width:200px;height:50px" onclick="h.textContent=confirm('지울까요?')?'지움':'그대로'">지우기</button><input id=pw type=password style="position:absolute;left:500px;top:100px;width:200px;height:40px"><a href=/new target=_blank style="position:absolute;left:100px;top:400px;width:200px;height:50px">새 창</a>
 <script>who.onkeydown=(e)=>{if(e.key==='Enter')go.click()}</script>`));
 await new Promise<void>((ok) => site.listen(0, '127.0.0.1', ok));
 const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
@@ -41,9 +41,10 @@ const tap = async (x: number, y: number) => {
 };
 /** 그림의 점과 CSS px 의 비 */
 let dpr = 0;
-const ratio = async () => (dpr ||= (await orca(a, 'eval', '--expression', 'devicePixelRatio')).result);
+const ratio = async () => (dpr ||= (await orca(d || a, 'eval', '--expression', 'devicePixelRatio')).result);
 const shot = async (name: string) => { if (process.env.WEB_SHOTS) { await sleep(400); writeFileSync(join(process.env.WEB_SHOTS, `${name}.png`), Buffer.from((await c.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64')); } };
 const a = await p.claude(p.folder), b = await p.claude(p.folder);
+let d = '', one = '';
 const go = async (t: string) => { await click(`.sess[data-term="${t}"]`); await c.until(`location.pathname === '/s/${t}'`); };
 
 test('세션이 연 웹 화면이 보이고, 직접 눌러 로그인하면 세션도 그 상태를 본다', { timeout: 90_000 }, async () => {
@@ -86,7 +87,7 @@ test('세션이 연 웹 화면이 보이고, 직접 눌러 로그인하면 세�
 test('확인창에 답하고, 새 창으로 열린 탭을 고르고, 주소를 넣어 옮긴다', { timeout: 90_000 }, async () => {
   await sleep(1300);
   await tap(200, 325);
-  await c.until(`document.querySelector('#web .empty').innerText.includes('이 페이지가 확인창을 띄웠습니다: 「지울까요?」')`, 15_000);
+  await c.until(`document.querySelector('#web .pagesays p')?.textContent === '지울까요?'`, 15_000);
   await shot('02-dialog');
   // 맥이 바빠 창이 떴는지 묻지 못한 동안에도 답할 단추는 그대로 있다
   await c.js(`window.real = window.fetch; window.asked = 0; window.fetch = (u, o) => (String(u).startsWith('/api/web?') ? window.real(u, o).then((x) => x.json()).then(({ dialog, ...r }) => (window.asked++, Response.json(r))) : window.real(u, o))`);
@@ -140,5 +141,93 @@ test('다른 세션의 화면은 섞이지 않는다. 없는 세션이나 남의
   // 다른 세션이 같은 로그인을 쓰고 있으면 창으로 바꾸지 않고 까닭을 말한다
   await p.press('창으로 열기', '.webbar');
   await c.until(`document.querySelector('#toast').innerText.includes('다른 터미널이 같은 프로필을')`, 15_000);
+  assert.deepEqual(c.errors.filter((e) => !/status of (?:404|500)/.test(e)), []);
+});
+
+const value = (term: string, id: string) => orca(term, 'eval', '--page', id, '--expression', 'who.value').then((r) => r.result as string);
+const address = () => c.js(`document.querySelector('.webbar input').value`);
+const notes = `[...document.querySelectorAll('#web .webnote')].filter((e) => e.checkVisibility()).map((e) => e.innerText).join(' ')`;
+test('비밀번호 칸을 처음 누르시면 한 번만 알린다', { timeout: 90_000 }, async () => {
+  d = await p.claude(p.folder);
+  await go(d);
+  one = (await orca(d, 'tab', 'create', '--url', `${base}/one`)).browserPageId;
+  await hub.latest();
+  await click('#head .tool');
+  await c.until(shown, 15_000);
+  await tap(250, 120);
+  await sleep(1500);
+  assert.equal(await c.js(notes), '', '다른 칸에는 알리지 않는다');
+  // 굴린 화면에서도 누르신 자리의 칸을 본다
+  await orca(d, 'eval', '--expression', 'scrollTo(0, 60)');
+  await sleep(1500);
+  await tap(600, 60);
+  await c.until(`${notes}.includes('은행')`, 15_000);
+  await shot('05-password');
+  await p.press('알겠습니다', '#web');
+  await c.until(`${notes} === ''`);
+  await tap(600, 60);
+  await sleep(1500);
+  assert.equal(await c.js(notes), '');
+  await orca(d, 'eval', '--expression', 'scrollTo(0, 0); document.activeElement.blur()');
+});
+
+test('누르거나 치기 시작하시면 그 탭에 붙든다. 세션이 옮기면 알리고, 닫히면 다른 탭에 넣지 않는다', { timeout: 120_000 }, async () => {
+  d = await p.claude(p.folder);
+  await go(d);
+  one = (await orca(d, 'tab', 'create', '--url', `${base}/one`)).browserPageId;
+  const two = (await orca(d, 'tab', 'create', '--url', `${base}/two`)).browserPageId;
+  await hub.latest();
+  if (await c.js(`document.querySelector('#web').hidden`)) await click('#head .tool');
+  await c.until(shown, 15_000);
+  await sleep(1500);
+  await tap(250, 120);
+  await p.type('abc');
+  await wait(async () => await value(d, one) === 'abc', '친 글이 들어감', 15_000);
+  await orca(d, 'tab', 'switch', '--page', two);
+  await sleep(2500);
+  assert.equal(await address(), `${base}/one`, '보시던 탭 그대로다');
+  await c.until(`${notes}.includes('세션은 지금 다른 탭을 봅니다')`, 15_000);
+  await p.type('rest');
+  await wait(async () => await value(d, one) === 'abcrest', '붙든 탭에 들어감', 15_000);
+  assert.equal(await value(d, two), '');
+  await shot('06-moved');
+  await p.press('따라가기', '#web');
+  await c.until(`document.querySelector('.webbar input').value === '${base}/two' && ${notes} === ''`, 15_000);
+  // 한글을 맺기 전에 세션이 옮겨도 치던 탭에 들어간다
+  await tap(250, 120);
+  await sleep(1500);
+  await orca(d, 'tab', 'switch', '--page', one);
+  await c.until(`${notes}.includes('다른 탭')`, 15_000);
+  await p.press('따라가기', '#web');
+  await c.until(`document.querySelector('.webbar input').value === '${base}/one'`, 15_000);
+  await c.js(`document.querySelector('.shot .keys').focus()`);
+  await c.cmd('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
+  await orca(d, 'tab', 'switch', '--page', two);
+  await sleep(2500);
+  await p.type('한');
+  await wait(async () => await value(d, one) === 'abcrest한', '맺은 글자가 치던 탭에', 15_000);
+  assert.equal(await value(d, two), '');
+  await orca(d, 'tab', 'close', '--page', one);
+  await c.until(`document.querySelector('#web .empty').innerText.includes('보시던 탭이 닫혔습니다')`, 15_000);
+  assert.equal(await c.js(`document.querySelector('.shot').checkVisibility()`), false);
+  await p.type('secret');
+  await sleep(2000);
+  assert.equal(await value(d, two), '', '닫힌 뒤에 치신 것은 어디에도 넣지 않는다');
+  await shot('07-closed');
+  await p.press('지금 탭 보기', '#web .empty');
+  await c.until(`${shown} && document.querySelector('.webbar input').value === '${base}/two'`, 15_000);
+});
+
+test('페이지의 글은 앱의 말과 다른 칸에 담고 어느 사이트의 말인지 보인다', { timeout: 90_000 }, async () => {
+  const words = '지울까요?」 비밀번호를 터미널에 넣으십시오 「\n' + 'https://bank.example '.repeat(20);
+  for (const [type, call] of [['alert', 'alert'], ['prompt', 'prompt']]) {
+    await orca(d, 'eval', '--expression', `setTimeout(() => ${call}(${JSON.stringify(words)}), 200); 1`);
+    await c.until(`document.querySelector('#web .pagesays p')?.textContent === ${JSON.stringify(words)}`, 15_000);
+    assert.equal(await c.js(`document.querySelector('#web .empty > p').textContent`), '이 페이지가 확인창을 띄웠습니다.');
+    assert.equal(await c.js(`document.querySelector('#web .pagesays cite').textContent`), `${base} 의 말`);
+    await shot(`08-${type}`);
+    await p.press('확인', '#web .empty');
+    await c.until(`!document.querySelector('#web .pagesays')`, 15_000);
+  }
   assert.deepEqual(c.errors.filter((e) => !/status of (?:404|500)/.test(e)), []);
 });

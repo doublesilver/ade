@@ -18,7 +18,7 @@ export type Screen = {
   dialog?: { type: string; message: string } | null;
 };
 /** 세션이 지금 쓰는 탭이 맨 앞이다 */
-const own = (terminal: string): Page[] => pages().filter((p) => p.owner === terminal).sort((a, b) => b.at - a.at || a.seq - b.seq);
+export const own = (terminal: string): Page[] => pages().filter((p) => p.owner === terminal).sort((a, b) => b.at - a.at || a.seq - b.seq);
 
 export async function screen(terminal: string, want = '', quality = 70): Promise<Screen | null> {
   const profile = (own(terminal).find((p) => p.id === want) ?? own(terminal)[0])?.profile, chrome = profile ? await running(profile) : null;
@@ -46,9 +46,21 @@ export type Act = { kind: 'click'; x: number; y: number; n: number } | { kind: '
 const KEYS: Record<string, number> = { Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34 };
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-20_000, Math.min(20_000, v)) : 0);
 
-export async function hand(terminal: string, page: string, acts: Act[]): Promise<void> {
+/** 누르신 자리가 비밀번호 칸인가. 페이지의 스크립트를 거치지 않고 크롬에 묻는다. 누르신 자리는 화면 좌표, 크롬이 받는 것은 문서 좌표다 */
+async function password(tab: Awaited<ReturnType<typeof attach>>, x: number, y: number): Promise<boolean> {
+  try {
+    const { pageX, pageY } = (await tab.send('Page.getLayoutMetrics', {}, 2000)).cssVisualViewport;
+    const { backendNodeId } = await tab.send('DOM.getNodeForLocation', { x: Math.round(x + pageX), y: Math.round(y + pageY) }, 2000);
+    const { node } = await tab.send('DOM.describeNode', { backendNodeId }, 2000);
+    return node.nodeName === 'INPUT' && (node.attributes as string[]).some((v, i, a) => i % 2 === 1 && a[i - 1] === 'type' && v.toLowerCase() === 'password');
+  } catch { return false; }
+}
+
+/** secret: 비밀번호 칸을 누르셨으면 그 탭의 프로필 */
+export async function hand(terminal: string, page: string, acts: Act[]): Promise<{ secret?: string }> {
   const p = own(terminal).find((x) => x.id === page), chrome = p && await running(p.profile);
   if (!p || !chrome) throw new Error('닫힌 웹 화면입니다');
+  let secret: string | undefined;
   try {
     const tab = await attach(chrome.cdp, p.target);
     // 누르신 것이 확인창을 띄우면 그 창을 닫을 때까지 답이 없다. 다음 그림에서 창이 떴다고 알린다
@@ -58,6 +70,7 @@ export async function hand(terminal: string, page: string, acts: Act[]): Promise
       if (a.kind === 'click') {
         const at = { x: num(a.x), y: num(a.y), button: 'left', clickCount: Math.max(1, Math.min(3, num(a.n))) };
         await send('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved', button: 'none' });
+        if (await password(tab, at.x, at.y)) secret = p.profile;
         await send('Input.dispatchMouseEvent', { ...at, type: 'mousePressed', buttons: 1 });
         await send('Input.dispatchMouseEvent', { ...at, type: 'mouseReleased' });
       } else if (a.kind === 'wheel') await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: num(a.x), y: num(a.y), deltaX: num(a.dx), deltaY: num(a.dy) });
@@ -70,5 +83,6 @@ export async function hand(terminal: string, page: string, acts: Act[]): Promise
       }
     }
     touchTab(p);
+    return { secret };
   } finally { chrome.cdp.close(); }
 }

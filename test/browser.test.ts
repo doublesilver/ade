@@ -11,8 +11,11 @@ import { shortHash } from '../src/browser/state.ts';
 import { scratch } from './scratch.ts';
 
 const ORCA = join(import.meta.dirname, '..', 'bin', 'orca');
-const state = scratch('browser-state'), work = scratch('browser-work');
+const state = scratch('browser-state'), work = scratch('browser-work'), home = scratch('browser-home');
 process.env.GYEOLJAE_STATE = state;
+// 크롬이 받는 기본 폴더($HOME/Downloads)를 임시 폴더로 돌린다. 은석님의 폴더에는 아무것도 받지 않는다
+process.env.HOME = process.env.CFFIXED_USER_HOME = home;
+process.env.ADE_BROWSER_NO_WINDOW = '1';
 const browser = join(state, 'browser');
 
 const PAGE = `<!doctype html><meta charset=utf-8><title>시험</title>
@@ -34,6 +37,8 @@ document.addEventListener('wheel', e => window.wheel = e.deltaY);</script>`;
 
 const server = createServer((req, res) => {
   if (req.url === '/file.txt') return void res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment' }).end('내려받음\n');
+  if (req.url === '/drive-by.command') return void res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment' }).end('echo hi\n');
+  if (req.url === '/drive') return void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>d</title><a id=dl href=/file.txt download>받기</a><script>setTimeout(() => { location.href = "/drive-by.command" }, 200)</script>');
   if (req.url === '/login') return void res.writeHead(200, { 'set-cookie': ['keep=1; Max-Age=86400; Path=/; HttpOnly', 'sess=2; Path=/; HttpOnly'], 'content-type': 'text/html' }).end('<title>로그인</title>ok');
   if (req.url === '/me') return void res.writeHead(200, { 'content-type': 'text/plain' }).end(req.headers.cookie ?? '');
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(req.url === '/popup' ? '<title>팝업</title>popup' : PAGE);
@@ -302,7 +307,7 @@ test('이동·기록·저장소·쿠키·에뮬레이션·exec', async () => {
   await orca(who, 'geolocation', '--latitude', '37.5', '--longitude', '127');
   assert.equal(await js(who, 'new Promise(r => navigator.geolocation.getCurrentPosition(p => r(p.coords.latitude), e => r(e.message)))'), '37.5');
   assert.equal((await json(who, 'exec', '--command', 'get title')).title, '시험');
-  for (const command of ['close', '--session x get title', 'cookies clear', 'stream enable', 'batch "tab close"', 'connect 1', 'get title --cdp=1']) await refuse(who, 'invalid_argument', 'exec', '--command', command);
+  for (const command of ['close', '--session x get title', 'cookies clear', 'stream enable', 'batch "tab close"', 'connect 1', 'get title --cdp=1', 'wait --download x.bin']) await refuse(who, 'invalid_argument', 'exec', '--command', command);
 });
 
 test('화면 한 장: 터미널 번호로 주소와 JPEG 를 준다', async () => {
@@ -369,6 +374,38 @@ test('--focus 는 창 있는 크롬으로 바꾸고, 남의 탭이 있으면 바
   assert.equal(headed(), true);
   assert.equal((await json('term_a', 'tab', 'current')).tab.browserPageId, one);
   assert.equal(await js('term_a', 'document.title'), '시험');
+  await stopAll();
+});
+
+test('페이지를 열기만 해서는 파일이 받아지지 않는다. 내려받기 명령과 「창으로 열기」로 여신 창에서만 받는다', async () => {
+  await stopAll();
+  const who = 'term_dl', nap = () => new Promise((r) => setTimeout(r, 2500));
+  const list = (dir: string) => { try { return readdirSync(dir); } catch { return []; } };
+  const got = () => list(join(home, 'Downloads')), held = () => list(join(browser, '.ade', 'downloads'));
+  const drive = async () => { await orca(who, 'goto', '--url', `${base}/drive`); await nap(); };
+  const id = (await json(who, 'tab', 'create', '--url', `${base}/drive`)).browserPageId;
+  await nap();
+  assert.deepEqual([got(), held()], [[], []], '화면 없는 크롬은 받지 않는다');
+  await orca(who, 'download', '--selector', '#dl', '--path', join(work, 'dl.txt'));
+  assert.equal(readFileSync(join(work, 'dl.txt'), 'utf8'), '내려받음\n');
+  await drive();
+  assert.deepEqual([got(), held()], [[], []], '내려받기 명령 뒤에도 다시 막는다');
+  const other = (await json(who, 'tab', 'create', '--url', base)).browserPageId;
+  await orca(who, 'tab', 'close', '--page', other);
+  await drive();
+  assert.deepEqual([got(), held()], [[], []], '데몬이 떨어져도 막힌 그대로다');
+  await orca(who, 'tab', 'switch', '--page', id, '--focus');
+  await drive();
+  assert.deepEqual([got(), held()], [[], []], '세션이 띄운 창도 받지 않는다');
+  const { steer } = await import('../src/web.ts');
+  await steer(who, 'window', id, '');
+  await drive();
+  assert.deepEqual(got(), ['drive-by.command'], '은석님이 여신 창에서는 받는다');
+  await orca(who, 'download', '--selector', '#dl', '--path', join(work, 'dl2.txt'));
+  assert.equal(readFileSync(join(work, 'dl2.txt'), 'utf8'), '내려받음\n');
+  await drive();
+  assert.equal(got().length, 2, '명령 뒤에도 여신 창은 받는다');
+  assert.deepEqual(held(), []);
   await stopAll();
 });
 

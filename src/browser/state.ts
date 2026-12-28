@@ -70,6 +70,14 @@ export const profileLabel = (id: string) => profiles().profiles.find((p) => p.id
 export type Keeper = { pid: number; port: string; ws: string; headed: boolean };
 export const keeperFile = (profile: string) => ade(`${profile}.keeper.json`);
 export const usedFile = (profile: string) => ade(`${profile}.used`);
+/** 내려받는 중인 명령. 명령마다 파일 하나(이름은 pid)이고, 상주가 받는 상황을 여기에 적는다 */
+export const wantDir = (profile: string) => ade(`${profile}.want`);
+export type Want = { frame: string; guid?: string; state?: string };
+/** 은석님이 「창으로 열기」로 여신 탭 */
+export const handFile = (profile: string) => ade(`${profile}.hand`);
+/** 상주가 마지막으로 정한 받기 설정 */
+export type Applied = { want: number[]; hand: string };
+export const appliedFile = (profile: string) => ade(`${profile}.applied`);
 export const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 /** 살아서 대답하는 크롬만 돌려준다. pid 만으로는 다른 프로세스일 수 있다 */

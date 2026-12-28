@@ -6,7 +6,7 @@ import { sealOf, stateDir } from '../state.ts';
 import type { Meta } from '../tabs.ts';
 import { ab, bind, unbind } from './agent.ts';
 import { attach, BrowserError, type Cdp } from './cdp.ts';
-import { ade, alive, writeJson, dropPage, keeperFile, launch, locked, pageFile, pages, profiles, readJson, running, safeProfile, savePage, saveProfiles, touch, usedFile, type Keeper, type Page } from './state.ts';
+import { ade, alive, appliedFile, writeJson, dropPage, keeperFile, launch, locked, pageFile, pages, profiles, readJson, running, safeProfile, savePage, saveProfiles, touch, usedFile, type Applied, type Keeper, type Page } from './state.ts';
 
 let me = '';
 /** 이 명령을 부른 터미널. 번호만 바꿔 적어 남의 탭을 쓰지 못하게 표를 맞춰 본다 */
@@ -107,6 +107,16 @@ export async function grant(t: Tab, permissions: string[]) {
   process.kill(t.chrome.pid, 'SIGUSR2');
   for (const end = Date.now() + 3000; !readJson(ade(`${t.profile}.granted`)); await new Promise((ok) => setTimeout(ok, 20))) {
     if (Date.now() > end) throw new BrowserError('browser_error', '브라우저 권한을 허락하지 못했습니다');
+  }
+}
+
+/** 받기 설정을 상주가 다시 정하게 하고, 그렇게 될 때까지 기다린다 */
+export async function downloads(profile: string, keeper: number, done: (a: Applied) => boolean) {
+  process.kill(keeper, 'SIGUSR2');
+  for (const end = Date.now() + 3000; ; await new Promise((ok) => setTimeout(ok, 20))) {
+    const a = readJson<Applied>(appliedFile(profile));
+    if (a && done(a)) return;
+    if (Date.now() > end) throw new BrowserError('browser_error', '브라우저의 받기 설정을 바꾸지 못했습니다');
   }
 }
 
