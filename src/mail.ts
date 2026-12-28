@@ -11,8 +11,10 @@ import { stateDir } from './state.ts';
 export type Letter = {
   seq: number; id: string; from_h: string; to_h: string; subject: string; body: string; type: string; priority: string;
   thread_id: string | null; reply_to: string | null; payload: string | null; created_at: number; notified_at: number | null; read_at: number | null;
+  /** 터미널 밖에서 보내 보낸 곳을 확인하지 못했다 */
+  unproven: number | null;
 };
-export type Draft = { from: string; to: string; subject: string; body: string; type: string; priority: string; thread?: string; replyTo?: string; payload?: string };
+export type Draft = { from: string; to: string; subject: string; body: string; type: string; priority: string; thread?: string; replyTo?: string; payload?: string; unproven?: boolean };
 
 /** 터미널에 넣으면 명령이 되는 제어 글자를 지운다. 줄바꿈과 탭만 남긴다 */
 export const clean = (s: string): string => s.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
@@ -65,6 +67,8 @@ export class Mail {
       create table if not exists known(id text primary key);
       create table if not exists seat(id text primary key, who text not null);
       create table if not exists unsent(id text primary key, typed_at integer not null, seen integer not null);`);
+    // 앞서 만든 편지함에는 없는 칸이다
+    if (!this.#all("select 1 from pragma_table_info('mail') where name='unproven'").length) this.#db.exec('alter table mail add column unproven integer');
     this.#purge();
     this.#timers = [setInterval(() => this.#tick(), AGAIN), setInterval(() => void this.live().catch(() => {}), 30_000)];
     for (const t of this.#timers) t.unref();
@@ -117,8 +121,8 @@ export class Mail {
   add(d: Draft): Letter {
     this.#purge();
     const id = `msg_${randomBytes(6).toString('hex')}`;
-    this.#run('insert into mail(id,from_h,to_h,subject,body,type,priority,thread_id,reply_to,payload,created_at) values(?,?,?,?,?,?,?,?,?,?,?)',
-      id, d.from, d.to, clean(d.subject), clean(d.body), d.type, d.priority, d.thread ?? null, d.replyTo ?? null, d.payload ?? null, Date.now());
+    this.#run('insert into mail(id,from_h,to_h,subject,body,type,priority,thread_id,reply_to,payload,created_at,unproven) values(?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, d.from, d.to, clean(d.subject), clean(d.body), d.type, d.priority, d.thread ?? null, d.replyTo ?? null, d.payload ?? null, Date.now(), d.unproven ? 1 : null);
     const letter = this.find(id)!;
     const all = this.unread(d.to);
     for (const w of [...(this.#waiters.get(d.to) ?? [])]) {

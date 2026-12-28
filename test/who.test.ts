@@ -84,3 +84,50 @@ test('세션을 띄우는 글 가려내기', () => {
   for (const c of ['git commit -m "claude 설정 고침"', 'cd ~/projects/claude && npm test "a b"', 'npm run codex-check "a b"', 'vim claude.md', '']) assert.equal(launching(c), null, c);
   for (const [f, y] of [['bash /Users/x/.local/bin/ccr --dang', 'claude'], ['claude', 'claude'], ['node /opt/homebrew/bin/codex', 'other'], ['vim claude.md', ''], ['node claude-tool.js', '']] as const) assert.equal(speaks(f), y, f);
 });
+
+/** 환경변수의 번호를 비우고 부르는 것. 예약 작업이 이렇게 부른다 */
+const BLANK = { from: '', env: { ADE_SEAL: '' } };
+const NOTE = '터미널 밖에서 보내 보낸 곳을 확인하지 못함';
+
+test('번호를 비우고 남의 번호를 적어 보낸 편지는 받되, 확인하지 못했다고 받는 쪽에 보인다', async (t) => {
+  const s = await stage(t);
+  s.seen.sealed.add(A).add(B);
+  await s.ok([O, 'send', '--to', B, '--subject', '알림', '--from', A], BLANK);
+  await s.ok([O, 'send', '--to', B, '--subject', '제 편지'], { from: A });
+  const inbox = (await s.ok([O, 'inbox', '--terminal', B], { from: B })).messages;
+  assert.deepEqual(inbox.map((m: any) => [m.subject, m.unverified]), [['제 편지', undefined], ['알림', NOTE]]);
+  assert.match((await s.orca([O, 'inbox', '--terminal', B], { from: B })).out, new RegExp(`from ${A} \\(${NOTE}\\)`));
+  assert.match((await s.orca([O, 'check', '--peek'], { from: B })).out, new RegExp(NOTE));
+  assert.deepEqual((await s.ok([O, 'check'], { from: B })).messages.map((m: any) => m.unverified), [NOTE, undefined]);
+  // 껐다 켜도 남는다
+  await s.restart();
+  assert.equal((await s.ok([O, 'inbox', '--terminal', B], { from: B })).messages[1].unverified, NOTE);
+  // 표 없이 뜬 예전 터미널은 확인할 것이 없어 하던 대로다
+  s.seen.sealed.clear();
+  await s.ok([O, 'send', '--to', B, '--subject', '예전', '--from', A], BLANK);
+  assert.equal((await s.ok([O, 'inbox', '--terminal', B], { from: B })).messages[0].unverified, undefined);
+});
+
+test('번호를 비우고는 남의 이름으로 일을 끝내거나 묻거나 답하지 못하고, 남의 편지를 읽음으로 만들지 못한다', async (t) => {
+  const s = await stage(t);
+  s.seen.sealed.add(A).add(B);
+  const w = await s.ok([O, 'worker-start', '--spec', '오래', '--worktree', 'current']), W = w.terminal;
+  s.seen.sealed.add(W);
+  const state = async () => (await s.ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, before = await state();
+  const done = [O, 'send', '--type', 'worker_done', '--subject', '끝', '--body', '가짜', '--task-id', w.taskId, '--dispatch-id', w.dispatchId, '--from', W];
+  await s.ok([O, 'send', '--to', B, '--subject', '물음 아님'], { from: A });
+  const mine = s.mail().history(B, 1)[0].id, mails = s.mail().history(null, 100).length;
+  for (const args of [done, [O, 'ask', '--question', '됩니까', '--to', B, '--from', W], [O, 'reply', '--id', mine, '--body', 'x', '--from', B]]) assert.equal(await s.code(args, BLANK), 'not_this_terminal', args.join(' '));
+  assert.deepEqual([await state(), s.mail().history(null, 100).length, s.mail().unread(B).length], [before, mails, 1]);
+  const seen = await s.ok([O, 'check', '--terminal', B], BLANK);
+  assert.deepEqual([seen.messages.length, s.mail().unread(B).length], [1, 1]);
+  assert.equal((await s.ok([O, 'check', '--terminal', B, '--wait', '--timeout-ms', '10'], BLANK)).messages.length, 1);
+  assert.equal(s.mail().unread(B).length, 1);
+  // 제 터미널에서는 그대로 된다
+  await s.ok(done.slice(0, -2), { from: W });
+  assert.equal(await state(), 'succeeded');
+  // 끝난 워커에게 더 시키면 새 일이 생긴다. 이것도 상태를 바꾸는 것이다
+  const tasks = async () => (await s.ok([O, 'task-list'])).tasks.length, n = await tasks();
+  assert.equal(await s.code([O, 'send', '--to', `dispatch:${w.dispatchId}`, '--subject', '하나 더', '--from', A], BLANK), 'not_this_terminal');
+  assert.equal(await tasks(), n);
+});
