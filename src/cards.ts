@@ -243,9 +243,9 @@ const near = (d: string, now: number) => !!d && d <= day(now) && d >= day(now - 
 const CUT = '하던 일을 끝맺지 못하고 멈췄습니다', SILENT = '지시를 받은 뒤 답 없이 멈췄습니다';
 /** 상태와 기록은 조금 어긋나게 적힌다. 그 사이를 「멈췄다」고 알리지 않도록 이만큼 지켜본다 */
 const SETTLE = 5000;
-/** 한도에 걸려도 ccr 이 몇 초면 다른 계정으로 이어 준다. 이만큼 지나도 그대로일 때만 은석님 손이 필요한 것이다 */
+/** ccr 의 자동 전환이 켜져 있으면 한도에 걸려도 몇 초 만에 다른 계정으로 이어진다. 은석님이 2026-12-25 에 끄셨지만, 다시 켜셔도 헛알림이 가지 않게 이만큼은 지켜본다 */
 const HANDOVER = 20_000;
-const errorText = (t: string) => `${/hit your [\w ]*limit|한도/i.test(t) ? '사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다.' : 'API 오류로 멈췄습니다.'} (${t.trim()})`;
+const errorText = (t: string) => `${/hit your [\w ]*limit|한도/i.test(t) ? '사용량 한도에 걸려 멈췄습니다. 저절로 이어지지 않습니다. 한도가 풀린 뒤에 이어서 하라고 보내 주세요.' : 'API 오류로 멈췄습니다.'} (${t.trim()})`;
 
 const WINDOW: Record<string, string> = { 'permission prompt': '허락을 묻는 창', 'input needed': '물음 창' };
 

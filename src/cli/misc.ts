@@ -37,7 +37,7 @@ const INSTEAD: Record<string, string> = {
   emulator: 'iOS 시뮬레이터는 xcrun simctl, 안드로이드는 adb 를 쓰십시오',
   host: '이 앱은 이 맥에서만 띄웁니다. 다른 기계는 ssh 로 들어가십시오',
   vm: '이 앱은 이 맥에서만 띄웁니다. 다른 기계는 ssh 로 들어가십시오',
-  account: '계정마다의 사용량은 ccr status 로 보십시오',
+  account: '사용량 조회와 계정 자동 전환은 은석님이 끄셨습니다(2026-12-25). 사용량은 세션 아래 상태 줄에 나오는 것만 봅니다',
   serve: '앱은 orca open 으로 켭니다',
   plugin: '이 앱에는 플러그인이 없습니다',
   bot: '봇을 만들고 고치는 일은 앱의 봇 자리에서 합니다. 말은 orca orchestration send --to bot:<이름> 으로 겁니다',

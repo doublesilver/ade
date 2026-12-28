@@ -122,7 +122,7 @@ test('카드의 어느 칸으로도 비밀값이 나가지 않는다', async () 
 });
 
 test('멈춘 세션을 「끝남」으로 보이지 않는다', () => {
-  assert.deepEqual([toCard(s('idle'), { ...empty(), stuck: { at: T, text: '사용량 한도' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (사용량 한도)']]);
+  assert.deepEqual([toCard(s('idle'), { ...empty(), stuck: { at: T, text: '사용량 한도' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '사용량 한도에 걸려 멈췄습니다. 저절로 이어지지 않습니다. 한도가 풀린 뒤에 이어서 하라고 보내 주세요. (사용량 한도)']]);
   assert.deepEqual([toCard(s('idle'), { ...empty(), human: { at: T, text: '해줘' } })].map((c) => [c.lane, c.stuck]), [['손이 필요한 것', '지시를 받은 뒤 답 없이 멈췄습니다']]);
   assert.equal(toCard(s('idle'), empty()).lane, '끝남', '아직 아무 지시도 없는 새 세션');
 });
@@ -171,7 +171,7 @@ async function done(g: Digest, state: Session['state'] = 'idle') { toCard(s(stat
 test('물음을 남긴 채 오류로 멈춰도 물음은 보인다', async () => {
   deps.ask = async () => verdict(raw);
   const c = await done({ ...d('한도 전 보고. 운영에 배포할까요?'), stuck: { at: T + 5, text: '사용량 한도' } });
-  assert.deepEqual([c.lane, c.items.length, c.stuck], ['답할 것', 1, '사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (사용량 한도)']);
+  assert.deepEqual([c.lane, c.items.length, c.stuck], ['답할 것', 1, '사용량 한도에 걸려 멈췄습니다. 저절로 이어지지 않습니다. 한도가 풀린 뒤에 이어서 하라고 보내 주세요. (사용량 한도)']);
   deps.ask = async () => verdict();
   assert.equal((await done({ ...d('물음 없는 보고'), stuck: { at: T + 5, text: '사용량 한도' } })).lane, '손이 필요한 것');
 });
@@ -700,7 +700,7 @@ test('한도에 걸려도 20초는 다른 계정으로 넘어가는지 지켜본
   const now = Date.now(), at = (ago: number, text = "You've hit your weekly limit · resets 3am"): Digest => ({ ...d(), stuck: { at: now - ago, text } });
   const of = (x: Session, g: Digest) => { const c = toCard(x, g, now); return [c.lane, c.stuck]; };
   assert.deepEqual(of(s('idle'), at(15_000)), ['도는 중', '']);
-  assert.deepEqual(of(s('idle'), at(21_000)), ['손이 필요한 것', "사용량 한도에 걸려 멈췄습니다. 넘어갈 계정이 없는 것으로 보입니다. (You've hit your weekly limit · resets 3am)"]);
+  assert.deepEqual(of(s('idle'), at(21_000)), ['손이 필요한 것', "사용량 한도에 걸려 멈췄습니다. 저절로 이어지지 않습니다. 한도가 풀린 뒤에 이어서 하라고 보내 주세요. (You've hit your weekly limit · resets 3am)"]);
   assert.deepEqual(of(s('idle'), at(21_000, 'Login reached its time limit · Please run /login')), ['손이 필요한 것', 'API 오류로 멈췄습니다. (Login reached its time limit · Please run /login)']);
   deps.ask = async () => verdict();
   const g = { ...d('물음 없는 보고입니다.'), stuck: { at: now - 15_000, text: '한도' } };

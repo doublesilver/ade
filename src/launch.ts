@@ -8,7 +8,7 @@ import type { Terms } from './terms.ts';
 const ROOT = new URL('..', import.meta.url).pathname;
 export const ORCA = join(ROOT, 'bin', 'orca');
 export const COLORS = { fg: '#ffffff', bg: '#282c34' };
-/** 시험에서 바꿔 끼운다. 권한을 묻지 않는 것은 은석님이 지금 쓰시는 방식 그대로이고, 계정 전환은 ccr 이 한다 */
+/** 시험에서 바꿔 끼운다. 권한을 묻지 않는 것은 은석님이 지금 쓰시는 방식 그대로이고, 어느 계정으로 띄울지는 ccr 이 고른다 */
 export const shell = { file: '/bin/zsh', args: ['-l'], claude: 'ccr --dangerously-skip-permissions' };
 
 export function spec(id: string, tab: string, cwd: string, size: { cols: number; rows: number }): Spec {
