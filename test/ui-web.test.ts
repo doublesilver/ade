@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { sealOf } from '../src/state.ts';
 import { page, sleep } from './page.ts';
 import { BIN } from './room.ts';
 
@@ -28,7 +29,7 @@ after(async () => {
   await p.end();
 });
 /** 세션이 하듯 명령을 부른다 */
-const orca = (term: string, ...args: string[]) => new Promise<any>((ok, no) => { execFile(BIN, [...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term } }, (_e, out) => { const r = JSON.parse(out); if (r.ok) ok(r.result); else no(new Error(r.error.message)); }); });
+const orca = (term: string, ...args: string[]) => new Promise<any>((ok, no) => { execFile(BIN, [...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term, ADE_SEAL: sealOf(term) } }, (_e, out) => { const r = JSON.parse(out); if (r.ok) ok(r.result); else no(new Error(r.error.message)); }); });
 const head = (term: string) => orca(term, 'eval', '--expression', 'h.textContent').then((r) => r.result as string);
 const shown = `document.querySelector('.shot img')?.checkVisibility() && document.querySelector('.shot img').complete && document.querySelector('.shot img').naturalWidth > 0`;
 /** 웹 화면 속 자리(CSS px)를 누른다. 화면은 줄여서 보인다 */
