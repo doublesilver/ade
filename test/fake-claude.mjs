@@ -103,11 +103,12 @@ function attach() {
   }, 400);
 }
 process.stdin.setRawMode(true);
+process.stdin.setEncoding('utf8'); // 덩이 사이에서 한글이 잘리지 않게 한다
 out.write('\x1b[?2004h');
 shown.push('가짜 Claude');
 out.on('resize', whole);
 process.stdin.on('data', (b) => {
-  for (const p of b.toString().split(/(\x1b\[20[01]~|\x0f|\x13|\r|\x7f)/)) {
+  for (const p of b.split(/(\x1b\[20[01]~|\x0f|\x13|\r|\x7f)/)) {
     if (p === '\x0f') { history = !history; whole(); }
     else if (history) continue;
     else if (asking && !text && !['\x13', '\x1b[200~', '\x1b[201~'].includes(p)) {
@@ -132,4 +133,5 @@ whole();
 process.on('SIGUSR2', () => mark('busy'));
 // 앞에 「--무엇」이 없는 인자는 첫 지시다
 const first = process.argv.slice(3).find((a, i, all) => !a.startsWith('--') && !all[i - 1]?.startsWith('--'));
-if (first) submit(first);
+// FAKE_HOOK: 첫 지시를 읽기 전에 도는 느린 훅(ms)
+if (first) setTimeout(() => submit(first), Number(process.env.FAKE_HOOK ?? 0));

@@ -1,5 +1,5 @@
 // 터미널·세션·카드·배치를 한데 모아 화면에 보일 것을 만든다. 화면은 여기서 준 것을 그리기만 한다.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
 import { pick, type Choice } from './pick.ts';
-import { home, lend, take } from './hands.ts';
+import { carry, fresh, home, lend, lent, take } from './hands.ts';
 import { entered, halfway, inTurn } from './prompt.ts';
 import { clean, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
@@ -81,6 +81,12 @@ const GATES: [RegExp, string][] = [
 /** 되살린 Claude 가 한참 뜨지 않을 때. 앱이 모르는 창에 멈춰 있을 수 있다 */
 const SLOW = '뜨는 데 오래 걸립니다. 무엇을 묻고 있는지 터미널을 봐 주세요';
 
+/** 이 셸이 명령을 기다리는가. 앞에서 도는 것이 있거나 셸이 스스로 읽는 중(read)이면, 누르신 Enter 는 먼저 온 명령에 들어간다 */
+function waiting(pid: number): boolean {
+  const run = (f: string, ...a: string[]) => { try { return execFileSync(f, a, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; } };
+  const [stat = '', tty = ''] = pid ? run('/bin/ps', '-o', 'stat=,tty=', '-p', String(pid)).trim().split(/\s+/) : [];
+  return stat.includes('+') && / -icanon\b/.test(run('/bin/stty', '-f', `/dev/${tty}`, '-a'));
+}
 /** 상태 신호에서 글을 꺼낸다(OSC 7501, 글은 base64) */
 const field = (raw: string, k: string) => {
   const v = new RegExp(`(?:^|:)${k}=([^:]*)`).exec(raw)?.[1] ?? '';
@@ -203,6 +209,7 @@ export class Hub {
       this.#lives = lives;
       // 기록을 읽기 전에 적어야 누구의 말인지 가린다
       for (const l of lives) if (l.term) home(l.term, l.sid, l.born, this.tabs.terms[l.term]?.sid);
+      await Promise.all(lives.filter((l) => l.term && fresh(l.sid)).map(async (l) => carry(l.sid, await sys.run('env', ['LC_ALL=en_US.UTF-8', 'ps', '-ww', '-o', 'args=', '-p', String(l.pid)]).catch(() => ''))));
       const cards = await board(await Promise.all(lives.map(toSession)), now);
       this.#unread(cards, now);
       for (const i of infos) {
@@ -453,7 +460,7 @@ export class Hub {
   /** 은석님이 이 칸에서 글쇠를 누르셨다 */
   touch(term: string, d: string): void {
     this.keyed.set(term, Date.now());
-    if (entered(d)) take(term);
+    if (entered(d) && lent(term) && (this.#liveOf(term) || waiting(this.#infos.get(term)?.pid ?? 0))) take(term);
     // 휠을 굴리시면 화살표 글쇠로 바뀌어 온다. 그것을 치신 것으로 적으면 끝난 워커의 칸을 치우지 못한다
     if (!/^(?:\x1b[O[][A-D])+$/.test(d)) this.#use(term, halfway(d, !!this.#lately(term).half));
   }
@@ -686,10 +693,13 @@ export class Hub {
     if (this.#liveOf(o.term)?.sid !== o.sid) return no('그사이 이 칸의 대화가 바뀌었습니다. 다시 보고 골라 주세요');
     if (!path || !d?.ask || d.ask.id !== o.ask) return no('그사이 창이 바뀌었거나 이미 고르신 것입니다. 카드를 다시 보고 골라 주세요');
     // 창은 한 줄로 받는다. 줄이 바뀌는 글자가 들어가면 거기서 제출된다
+    if (!qs.length || !qs.every((q) => q.options.length)) return no('이 앱이 모르는 꼴의 물음이라 누르지 않았습니다. 터미널에서 답해 주세요');
+    const { cols = 100, rows = 60 } = this.#infos.get(o.term) ?? {};
     const picks = o.picks.map((p) => ({ at: [...new Set(p.at)].sort((a, b) => a - b), text: clean(p.text).replace(/\s+/g, ' ') }));
     if (picks.length !== qs.length || !picks.every((p, i) => p.at.every((k) => Number.isInteger(k) && k >= 0 && k < qs[i].options.length) && (qs[i].multiSelect ? p.at.length > 0 || !!p.text : p.at.length + Number(!!p.text) === 1))) return no('아직 고르지 않으신 물음이 있어 보내지 않았습니다');
     const r = await this.#put(o.term, [...qs.map((_, i) => `${o.sid}|${o.ask}|${i}`), ...(o.n ? [`n|${o.n}`] : [])], Date.now(), (door) => pick(o.term, o.sid, qs, picks, {
       ...door, plain: () => this.terms.text(o.term, 200), got: async () => { const { picked } = await digest(path); return picked?.id === o.ask ? picked : null; },
+      size: { cols, rows }, resize: (c, r) => this.terms.size(o.term, c, r),
     }));
     log(`고름:${r.how}`, o.sid);
     await this.latest();
@@ -697,6 +707,7 @@ export class Hub {
   }
   /** 터미널에 글이나 글쇠를 넣고 그 결과를 적는다 */
   async #put(term: string, marks: string[], t: number, f: (door: Door) => Promise<Sent>): Promise<Sent> {
+    const was = marks.map((k) => [k, answered.get(k)] as const);
     try {
       // 보내는 사이에 서버가 꺼져도 두 번 나가지 않게 먼저 적는다
       if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t });
@@ -705,7 +716,7 @@ export class Hub {
       live: async () => (await live(this.#shells())).find((x) => x.term === term), type: (d) => { take(term); return this.terms.type(term, d); }, screen: () => this.terms.text(term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(term) ?? 0,
     });
     // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
-    try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t }); } catch { /* 위에 적은 까닭 */ }
+    try { if (r.how === 'refused') { answered.drop((k) => marks.includes(k)); /* 앞서 고르다 멈춘 것은 그대로 반쯤 골라져 있다 */ for (const [k, a] of was) if (a) answered.set([k], a); } else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t }); } catch { /* 위에 적은 까닭 */ }
     if (r.how !== 'refused') this.#use(term, false);
     return r;
   }

@@ -215,7 +215,7 @@ export class CardView {
       const t = text.value.trim();
       if (c.terminal) void this.#send(this.#card!, t); else note.textContent = await this.#toOrca(c, t);
     });
-    const choosing = window && !back && c.terminal && c.items.length > 0;
+    const choosing = window && !back && c.terminal && c.items.length > 0 && c.items.every((i) => i.options.length);
     const open = c.terminal ? el('button', { type: 'button', class: window && !back && !onPhone && !choosing ? 'go' : '', onclick: () => this.#sure() && this.#hooks.open(c.terminal) }, window && !back && !onPhone ? '터미널에서 고르기' : '터미널 보기') : null;
     const again = c.stuck && c.terminal && !c.items.length ? el('button', { type: 'button', onclick: () => { text.value = [text.value.trimEnd(), '끊긴 곳부터 이어서 해 주세요.'].filter(Boolean).join('\n'); sync(); text.focus(); } }, '이어서 해 달라고 쓰기') : null;
     this.digit = () => false;

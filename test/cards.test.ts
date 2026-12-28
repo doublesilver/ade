@@ -722,11 +722,11 @@ test('칸이 빠진 판정은 저장하지 않고, 한 세션의 오류가 다�
     const c = await done(d(`깨질 보고 ${JSON.stringify(bad)}`));
     assert.deepEqual([c.lane, c.by], ['답할 것', 'failed']);
   }
-  // 선택지 칸이 빠진 물음 창: 카드를 만들다 오류가 난다
+  // 선택지가 깨진 물음 창: 카드를 만들다 오류가 난다. 선택지 칸이 아예 없는 것은 터미널에서 답하실 물음이다
   const file = (l: object) => { const p = join(scratch(), 's.jsonl'); writeFileSync(p, `${JSON.stringify({ timestamp: new Date(T).toISOString(), ...l })}\n`); return p; };
-  const broken = file({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x', name: 'AskUserQuestion', input: { questions: [{ question: '?' }] } }] } }), good = file({ type: 'user', promptSource: 'typed', message: { content: '해줘' } });
-  const cards = await board([{ ...s('window'), sid: 'broken', path: broken }, { ...s('working'), sid: 'good', path: good }]);
-  assert.deepEqual(cards.map((c) => [c.sid, c.lane, c.by]), [['broken', '손이 필요한 것', 'failed'], ['good', '도는 중', 'none']]);
+  const broken = file({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x', name: 'AskUserQuestion', input: { questions: [{ question: '?', options: [null] }] } }] } }), free = file({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'x', name: 'AskUserQuestion', input: { questions: [{ question: '몇 개로?', kind: 'number' }] } }] } }), good = file({ type: 'user', promptSource: 'typed', message: { content: '해줘' } });
+  const cards = await board([{ ...s('window'), sid: 'broken', path: broken }, { ...s('window'), sid: 'free', path: free }, { ...s('working'), sid: 'good', path: good }]);
+  assert.deepEqual(cards.map((c) => [c.sid, c.lane, c.by]).sort(), [['broken', '손이 필요한 것', 'failed'], ['free', '손이 필요한 것', 'window'], ['good', '도는 중', 'none']]);
 });
 
 test('모델이 물음을 놓쳐도 마지막 줄의 물음은 올린다', async () => {

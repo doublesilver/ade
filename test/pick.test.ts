@@ -138,6 +138,74 @@ test('화면의 물음이 카드와 다르거나 도중에 직접 치시면 멈�
   assert.equal(busy.got(), undefined);
 });
 
+test('끝이 같은 물음이 섞여 있어도 보이는 물음에만 고르고, 똑같은 물음이 둘이면 누르지 않는다', async () => {
+  const like = [Q('할까요?', '가', ['예', '아니오']), Q('운영 배포를 할까요?', '나', ['예', '아니오'])], a = await asked(like);
+  await terms.type(a.t, '\x1b[C');
+  await wait(async () => (await a.screen()).includes('운영 배포'), '둘째 물음으로 넘겨 두심');
+  const s = await a.choose([at(0), at(1)]);
+  assert.deepEqual([s.how, a.got()], ['sent', { '할까요?': '예', '운영 배포를 할까요?': '아니오' }]);
+  const twin = await asked([like[0], like[0]]), t = await twin.choose([at(0), at(1)]);
+  assert.deepEqual([t.how, twin.keys], ['refused', []]);
+});
+
+test('글을 넣다가 멈췄으면 같은 답을 다시 보내 이어서 끝낸다', async () => {
+  for (const [qs, picks, want] of [
+    [ONE, [free('내일 아침에')], { '어느 쪽으로 할까요?': '내일 아침에' }],
+    [TWO, [at(1), free('식초도 조금', 0)], { '자리는 어디로 할까요?': '뒤', '무엇을 넣을까요?': '소금, 식초도 조금' }],
+  ] as [Q[], Choice[], Record<string, string>][]) {
+    const a = await asked(qs), type = terms.type;
+    // 글을 넣자마자 자판을 치신 것으로 만들어 멈추게 한다
+    terms.type = async (term, d) => { const r = await type.call(terms, term, d); if (term === a.t && d.startsWith('\x1b[200~')) hub.touch(term, 'x'); return r; };
+    try { assert.equal((await hub.choose({ term: a.t, sid: a.sid, ask: a.ask, picks })).how, 'left'); } finally { terms.type = type; }
+    await wait(() => card(a.t)?.sent?.how === 'left', '멈춘 까닭이 카드에 남음');
+    // 다른 답이면 창에 남은 글 때문에 거절하고, 멈춰 있다는 표시는 그대로 둔다
+    const other = await a.choose(picks.map((p) => (p.text ? { ...p, text: '다른 말' } : p)));
+    assert.notEqual(other.how, 'sent');
+    await wait(() => card(a.t)?.sent?.how === 'left', '표시가 남아 있음');
+    const s = await a.choose(picks);
+    assert.deepEqual([s.how, s.why, a.got()], ['sent', '', want]);
+  }
+});
+
+test('작은 칸에서는 고르는 동안만 터미널을 키우고, 끝나면 되돌린다', async () => {
+  const big = [Q('올리는 때를 언제로 할까요?', '때', ['오늘 밤에 올리고 지켜본다', '내일 새벽에 올린다', '다음 주로 미룬다', '올리지 않는다'], true)], a = await asked(big, { cols: 44, rows: 12 });
+  const size = async () => { const i = (await terms.list()).find((x) => x.id === a.t)!; return [i.cols, i.rows]; };
+  const s = await a.choose([at(1, 3)]);
+  assert.deepEqual([s.how, s.why, a.got()], ['sent', '', { '올리는 때를 언제로 할까요?': '내일 새벽에 올린다, 올리지 않는다' }]);
+  assert.deepEqual(await size(), [44, 12]);
+  // 멈추거나 거절해도 되돌린다
+  const b = await asked([{ ...big[0], shown: '서버를 지울까요?' }], { cols: 44, rows: 12 });
+  assert.equal((await b.choose([at(0)])).how, 'refused');
+  a.t = b.t;
+  assert.deepEqual(await size(), [44, 12]);
+});
+
+test('고르다 멈추면 치워 둔 글이 어디 있는지 말하고, 도중에 창을 닫으시면 그렇게 말한다', async () => {
+  const a = await asked(ONE);
+  await terms.type(a.t, '\x1b');
+  await wait(() => row(a.t)?.state === 'idle', '창이 닫힘');
+  await terms.type(a.t, `\x1b[200~골라 ${JSON.stringify([{ ...ONE[0], shown: '다른 물음' }])}\x1b[201~\r\x1b[200~쓰던 글\x1b[201~`);
+  const c = await wait(() => { const c = card(a.t); return c?.items.length && c.key.startsWith('window:') && c.key !== `window:${a.ask}` ? c : null; }, '새 창');
+  await wait(async () => sight(await a.screen())?.shut, '글이 남아 창이 멎음');
+  const s = await hub.choose({ term: a.t, sid: a.sid, ask: c.key.slice(7), picks: [at(0)] });
+  assert.equal(s.how, 'left');
+  assert.match(s.why, /쓰시던 글은 치워 두었습니다.*⌃S/);
+  const b = await asked(TWO), type = terms.type;
+  terms.type = async (term, d) => type.call(terms, term, term === b.t && d === '2' ? '\x1b' : d);
+  try { const r = await hub.choose({ term: b.t, sid: b.sid, ask: b.ask, picks: [at(1), at(0)] }); assert.deepEqual([r.how, /선택지 창이 떠 있지 않습니다/.test(r.why)], ['left', true], r.why); } finally { terms.type = type; }
+});
+
+test('선택지가 없는 물음은 터미널에 맡기고, 긴 한글도 그대로 들어간다', async () => {
+  const t = await r.claude();
+  await terms.type(t, `\x1b[200~골라 ${JSON.stringify([{ question: '몇 개로 할까요?', header: '수', kind: 'number', options: [] }])}\x1b[201~\r`);
+  const c = await wait(() => { const c = card(t); return c?.key?.startsWith('window:') && c.items.length ? c : null; }, '카드에 물음이 뜸');
+  assert.deepEqual([c.lane, c.items[0].options], ['손이 필요한 것', []]);
+  const s = await hub.choose({ term: t, sid: row(t)!.sid!, ask: c.key.slice(7), picks: [free('셋')] });
+  assert.deepEqual([s.how, /터미널에서 답해/.test(s.why)], ['refused', true]);
+  const long = '긴 글을 그대로 넣습니다 '.repeat(250).trim(), a = await asked(ONE), l = await a.choose([free(long)]);
+  assert.deepEqual([l.how, a.got()?.['어느 쪽으로 할까요?'] === long], ['sent', true], l.why);
+});
+
 test('같은 번호로 두 번 와도 한 번만 누른다', async () => {
   const a = await asked(ONE), n = 'pick-0123456789';
   const [x, y] = await Promise.all([a.choose([at(0)], n), a.choose([at(1)], n)]);

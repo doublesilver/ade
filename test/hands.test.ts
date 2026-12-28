@@ -52,11 +52,50 @@ test('은석님이 여신 칸의 첫 말씀과, 글자만 치시고 보내지 �
   assert.deepEqual(await humans(o), []);
 });
 
+test('Claude 가 뜨는 동안 Enter 를 누르셔도 명령에 실린 말은 은석님 말씀이 아니다', async () => {
+  const enter = async (t: string) => { hub.touch(t, '\r'); await terms.type(t, '\r'); }, open = (line: string) => hub.desk.open({ folder, title: '느린 칸', line });
+  // 셸이 스스로 읽는 중이거나, 앞에서 다른 것이 돌거나, 떴지만 훅이 느려 첫 말이 아직 적히지 않았을 때
+  const [read, sleep, hook] = await Promise.all([`read x; C="${shell.claude}"; $C 승인합니다`, `sleep 3; ${shell.claude} 승인합니다`, `FAKE_HOOK=2500 ${shell.claude} 승인합니다`].map(open));
+  await wait(async () => (await terms.text(read, 5)).includes('승인합니다') && (await terms.text(sleep, 5)).includes('승인합니다'), '명령을 침');
+  await new Promise((ok) => setTimeout(ok, 700));
+  await enter(read);
+  await enter(sleep);
+  await wait(() => row(hook)?.sid, '등록됨');
+  hub.touch(hook, '\r');
+  for (const t of [read, sleep, hook]) {
+    await wait(() => row(t)?.state === 'idle' && card(t)?.report, '첫 일을 마침', 20_000);
+    assert.deepEqual([await humans(t), (await talk(file(t))).items[0].who], [[], 'note'], (await terms.text(t, 5)).trim().split('\n')[0]);
+    hub.touch(t, '제 말씀\r');
+    await terms.type(t, '제 말씀\r');
+    await wait(async () => (await humans(t)).length, '말씀이 적힘');
+    assert.deepEqual((await humans(t)).map((h) => h.trim()), ['제 말씀']);
+  }
+});
+
+test('다른 세션이 할 말 없이 띄워 둔 칸에서 하신 첫 말씀은 은석님 것이고, 그 칸의 셸에서 직접 띄우신 것도 그렇다', async () => {
+  const bare = await hub.desk.open({ folder, title: '빈 칸', line: `C="${shell.claude}"; $C` });
+  await wait(() => row(bare)?.state === 'idle' && row(bare)?.sid, '뜸');
+  for (const d of ['첫 말씀', '\r']) hub.touch(bare, d);
+  await terms.type(bare, '첫 말씀\r');
+  await wait(async () => (await humans(bare)).length, '적힘');
+  assert.deepEqual(await humans(bare), ['첫 말씀']);
+  // 세션이 쓰던 셸에서 은석님이 명령을 치셨다
+  const own = await hub.desk.open({ folder, title: '셸', line: 'echo 세션이 쓰던 셸' });
+  await wait(async () => /세션이 쓰던 셸\n[^\n]*[%#$] *$/.test((await terms.text(own, 5)).trimEnd() + ' '), '셸이 기다림');
+  const line = `${shell.claude} 직접띄움`;
+  hub.touch(own, `${line}\r`);
+  await terms.type(own, `${line}\r`);
+  await wait(() => row(own)?.state === 'idle' && card(own)?.report, '뜸');
+  assert.deepEqual(await humans(own), ['직접띄움']);
+});
+
 test('대화가 다른 칸으로 옮겨 가거나 계정이 바뀌어도 그때 어느 칸에 있었는지로 가린다', async () => {
   const hands = await import('../src/hands.ts'), T = Date.now() - 10_000;
   const lend = (t: string, at: number) => hands.lend(t, T + at), take = (t: string, at: number) => hands.take(t, T + at), stay = (t: string, sid: string, at: number, was?: string) => hands.home(t, sid, T + at, was), strange = (sid: string, at: number) => hands.strange(sid, T + at);
-  // 세션이 빌려 쓰는 칸에서 100 에 뜬 대화. 110 에 은석님이 보내셨다
+  // 세션이 빌려 쓰는 칸에서 100 에 뜬 대화. 105 에 첫 말이 적히고, 110 에 은석님이 보내셨다
   lend('term_1', 90); stay('term_1', 's1', 100); take('term_1', 110);
+  assert.deepEqual([105, 200].map((at) => strange('s1', at)), [true, true], '첫 말을 만나기 전에는 모두 남의 말로 본다');
+  hands.heard('s1', T + 105, '승인합니다');
   assert.deepEqual([105, 109, 110, 200].map((at) => strange('s1', at)), [true, true, false, false]);
   // 계정을 바꾸면 앞 줄이 새 번호의 기록에 옮겨 적힌다
   stay('term_1', 's2', 300, 's1');
@@ -68,4 +107,14 @@ test('대화가 다른 칸으로 옮겨 가거나 계정이 바뀌어도 그때 
   lend('term_1', 500); lend('term_1', 510);
   assert.deepEqual([305, 505].map((at) => strange('s2', at)), [false, true]);
   assert.equal(strange('모르는 대화', 1), false);
+  // 누르신 Enter(610) 뒤에 첫 말이 적혔다. 실행 인자에 들어 있으면 남의 말이고, 없으면 은석님이 치신 것이다
+  for (const [sid, line, want] of [['s4', 'claude --model opus 승인합니다. 두\\012줄', true], ['s5', 'claude --model opus', false]] as const) {
+    lend(`term_${sid}`, 590); stay(`term_${sid}`, sid, 600); take(`term_${sid}`, 610);
+    assert.equal(hands.fresh(sid), true);
+    hands.carry(sid, line);
+    assert.equal(hands.fresh(sid), false);
+    hands.heard(sid, T + 620, '승인합니다. 두\n줄');
+    hands.heard(sid, T + 630, '그다음 말씀');
+    assert.deepEqual([620, 630].map((at) => strange(sid, at)), [want, false], sid);
+  }
 });

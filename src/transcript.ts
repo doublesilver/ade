@@ -2,7 +2,7 @@
 // 기록은 100MB 를 넘기도 해서, 한 번 읽은 뒤에는 늘어난 부분만 이어 읽는다.
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { strange } from './hands.ts';
+import { heard, strange } from './hands.ts';
 import { mask } from './mask.ts';
 import { transcriptOf } from './sources.ts';
 import { COMMANDS, RELAYED } from './words.ts';
@@ -115,7 +115,7 @@ export function apply(d: Digest, o: Line, sid = ''): void {
         if (o.message?.stop_reason !== 'end_turn') d.now = said;
         else { d.reports = [...d.reports, said].slice(-KEEP); d.now = null; }
       }
-      if (b.type === 'tool_use' && b.name === 'AskUserQuestion' && b.id) d.ask = { id: b.id, at, questions: b.input?.questions ?? [] };
+      if (b.type === 'tool_use' && b.name === 'AskUserQuestion' && b.id) d.ask = { id: b.id, at, questions: (b.input?.questions ?? []).map((q) => ({ ...q, options: q.options ?? [] })) };
     }
   } else if (o.type === 'user' || o.type === 'attachment' || o.subtype === 'local_command') {
     if (/^\s*\[Request interrupted by user/.test(textOf(c))) { d.halted = true; d.open = false; d.ask = null; return; }
@@ -123,7 +123,9 @@ export function apply(d: Digest, o: Line, sid = ''): void {
       d.picked = { id: d.ask.id, at, answers: (typeof o.toolUseResult === 'object' && o.toolUseResult?.answers) || null };
       d.ask = null;
     }
-    const own = humanText(o), text = own !== null && strange(sid, at) ? null : own;
+    const own = humanText(o);
+    if (own !== null) heard(sid, at, own);
+    const text = own !== null && strange(sid, at) ? null : own;
     if (text !== null || (o.type !== 'system' && opens(o, textOf(c)))) { d.open = true; d.halted = false; }
     if (text !== null) {
       d.human = { at, text };
