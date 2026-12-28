@@ -8,13 +8,13 @@ import { live, sys } from './live.ts';
 import { keep, readState } from './state.ts';
 
 export type Repo = { id: string; path: string; name: string };
-export type Tree = { id: string; repo: Repo; path: string; head: string; /** 떨어져 있으면 '' */ branch: string; bare: boolean; main: boolean; name: string; named: boolean; comment: string; status: string; parent: string };
+export type Tree = { id: string; repo: Repo; path: string; head: string; /** 떨어져 있으면 '' */ branch: string; bare: boolean; main: boolean; /** 잠가 둔 까닭. 잠그지 않았으면 null */ locked: string | null; name: string; named: boolean; comment: string; status: string; parent: string };
 type Note = { name?: string; comment?: string; status?: string; parent?: string };
 
 /** 글을 남기는 명령은 오래 걸릴 수 있다(큰 저장소를 꺼내거나 지울 때). 묻는 창에 멈추지 않게 한다 */
 export const git = (cwd: string, ...args: string[]) => new Promise<string>((ok, no) => {
   // 저장소 설정의 core.fsmonitor 는 그 저장소가 고른 프로그램을 돌리고 감시 프로세스를 남긴다
-  execFile('/usr/bin/git', ['-c', 'core.fsmonitor=false', '-C', cwd, ...args], { timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }, (e, out, err) => (e ? no(new Error(err.trim() || e.message)) : ok(out)));
+  execFile('/usr/bin/git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-C', cwd, ...args], { timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }, (e, out, err) => (e ? no(new Error(err.trim() || e.message)) : ok(out)));
 });
 const quiet = (cwd: string, ...args: string[]) => git(cwd, ...args).then((s) => s.trim(), () => '');
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
@@ -48,7 +48,7 @@ export async function treesOf(repo: Repo, all = notes()): Promise<Tree[]> {
   // 지워진 자리(prunable)는 git 에 이름만 남은 것이다
   return (await quiet(repo.path, 'worktree', 'list', '--porcelain')).split('\n\n').filter((b) => b.startsWith('worktree ') && !/^prunable/m.test(b)).map((b, i) => {
     const of = (k: string) => new RegExp(`^${k} (.*)$`, 'm').exec(b)?.[1] ?? '', path = of('worktree'), branch = of('branch'), n = all[path] ?? {};
-    return { id: `${repo.id}::${path}`, repo, path, head: of('HEAD'), branch, bare: /^bare$/m.test(b), main: i === 0, name: n.name ?? (branch.replace('refs/heads/', '') || basename(path)), named: !!n.name, comment: n.comment ?? '', status: n.status ?? '', parent: n.parent ?? '' };
+    return { id: `${repo.id}::${path}`, repo, path, head: of('HEAD'), branch, bare: /^bare$/m.test(b), main: i === 0, locked: /^locked ?(.*)$/m.exec(b)?.[1] ?? null, name: n.name ?? (branch.replace('refs/heads/', '') || basename(path)), named: !!n.name, comment: n.comment ?? '', status: n.status ?? '', parent: n.parent ?? '' };
   });
 }
 export async function trees(folders: string[], only?: Repo): Promise<Tree[]> {
@@ -130,7 +130,8 @@ async function nested(t: Tree): Promise<string> {
   // 어느 폴더도 건너뛰지 않는다. node_modules 나 빌드 폴더 안에서도 저장소를 만들어 일할 수 있고, find 는 빠르다
   const found = await output(tools.find, [at, '-mindepth', '2', '-name', '.git', '-print0', '-prune']).catch(() => null);
   if (found === null) return '안을 다 살피지 못해(시간 초과 또는 읽을 수 없는 폴더) 다른 저장소가 있는지 모릅니다. 읽을 수 있게 한 뒤 다시 하십시오';
-  const first = found.split('\0')[0];
+  // terraform init 이 받아 둔 모듈은 저장소째 받은 것이라도 다시 받으면 된다
+  const first = found.split('\0').find((p) => p && !p.includes('/.terraform/modules/'));
   return first ? `안에 다른 저장소가 있습니다(${dirname(first)}). 밖으로 옮기거나 직접 치운 뒤 다시 하십시오` : '';
 }
 
@@ -195,6 +196,7 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
 /** 지우면 잃는 것. 없으면 '' */
 export async function wouldLose(t: Tree): Promise<string> {
   if (t.main) return '저장소의 본디 폴더라 지울 수 없습니다';
+  if (t.locked !== null) return `누가 잠가 둔 작업 폴더입니다${t.locked && `(${t.locked})`}. 잠근 까닭이 끝났는지 보신 뒤 git worktree unlock 으로 푸십시오`;
   const within = await nested(t);
   if (within) return within;
   // 읽지 못하면 깨끗한지 모른다. 그대로 오류가 되게 둔다

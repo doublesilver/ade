@@ -3,7 +3,8 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apply, digest, effortOf, empty, humanText, within } from '../src/transcript.ts';
-import { HOLD, relay } from '../src/words.ts';
+import { said } from '../src/talk.ts';
+import { autoMark, HOLD, relay } from '../src/words.ts';
 import { scratch } from './scratch.ts';
 
 const ts = '2026-12-23T02:00:00.000Z';
@@ -182,6 +183,12 @@ test('추론 강도는 끝에서부터 찾고, 갈라진 작업의 것은 세지
   assert.equal(await effortOf(f), '');
   writeFileSync(f, `${line('medium')}${line('max')}${line('low', { isSidechain: true })}${JSON.stringify(typed('"type":"assistant" "effort" 라고 적은 글'))}\n${noise}`);
   assert.equal(await effortOf(f), 'max');
+});
+
+test('대화 보기는 다른 세션의 편지와 자동 처리의 지침을 갈라 말한다', () => {
+  const see = (content: string) => said({ type: 'user', message: { content } }).map((x) => [x.who, x.text]);
+  assert.deepEqual(see(`${relay('term_1')}보고입니다`), [['note', '다른 세션의 편지: 보고입니다']]);
+  assert.deepEqual(see(`${autoMark('점검')}\n티켓을 보십시오`), [['note', '자동 처리의 지침: 아래 지침대로 하십시오. 티켓을 보십시오']]);
 });
 
 test('자동 처리가 띄운 지침은 은석님 말씀이 아니다. 글 중간에 옮겨 적으신 것은 은석님 글이다', () => {

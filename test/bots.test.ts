@@ -138,6 +138,22 @@ test('지난 대화 기록이 지워졌으면 새로 띄우고 그렇다고 알�
   await hub.close(term, true);
 });
 
+test('봇의 대화 번호가 셸 명령처럼 생겼으면 치지 않고, 띄우지 못했다고 알린다', async () => {
+  bots.createBot('고친봇', '시험');
+  const sid = 'x;touch pwned', told: string[] = [], on = hub.on;
+  chat(at('고친봇'), sid);
+  put('고친봇', { name: '고친봇', sid });
+  hub.on = (e) => { if (e.ev === 'notify') told.push(`${e.title}: ${e.body}`); on(e); };
+  try {
+    const { term } = await hub.openBot('고친봇');
+    await wait(() => told.length, '알림');
+    assert.match(told[0], /^세션을 띄우지 못했습니다: 대화 번호/);
+    await wait(() => row(term)?.state !== 'starting', '띄우는 중으로 남지 않는다');
+    assert.doesNotMatch(typed.get(term) ?? '', /pwned/);
+    await hub.close(term, true);
+  } finally { hub.on = on; }
+});
+
 const orca = (id: string, name: string, extra: Record<string, string> = {}) => {
   const home = join(r.home, '.orca/bots', id);
   mkdirSync(join(home, 'memory'), { recursive: true });

@@ -48,6 +48,18 @@ test('T1: 무시된 자리의 독립 저장소, 다른 저장소의 작업 폴�
   await s.kept(c, /node_modules\/pkg/);
 });
 
+test('terraform 이 받아 둔 모듈만 있으면 지운다. 잠가 둔 작업 폴더는 까닭을 말하고 남긴다', async (t) => {
+  const s = await shop(t), a = await s.mk('tf'), b = await s.mk('held');
+  writeFileSync(join(s.main, '.git/info/exclude'), '.terraform/\n');
+  repo(join(a, '.terraform', 'modules', 'vpc'));
+  await s.gone(a);
+  git(s.main, 'worktree', 'lock', '--reason', '배포 중', b);
+  await s.kept(b, /잠가 둔 작업 폴더입니다\(배포 중\)/);
+  git(s.main, 'worktree', 'unlock', b);
+  s.put(join(b, '새 문서.txt'), 'x');
+  await s.kept(b, /새 문서\.txt/);
+});
+
 test('T1: 다 보지 못하면 남긴다', async (t) => {
   const s = await shop(t), w = await s.mk('locked-dir'), shut = join(w, 'node_modules', 'shut');
   mkdirSync(shut, { recursive: true });

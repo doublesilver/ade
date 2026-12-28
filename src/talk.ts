@@ -25,8 +25,8 @@ export function said(o: Line): Said[] {
   });
   const mine = humanText(o);
   if (mine !== null) { const t = mine.replace(PASTED, '\n').trim(); return [{ at, who: 'me', text: mask((t.startsWith(LEAD.trim()) ? t.slice(LEAD.trim().length) : t).replace(/\n{3,}/g, '\n\n').trim()) }]; }
-  // 다른 세션이 대신 친 글을 은석님 말씀처럼 보이면 안 된다
-  if (o.type === 'user' && RELAYED.test(text)) return [{ at, who: 'note', text: `다른 세션의 편지: ${line(text.replace(RELAYED, ''), 200)}` }];
+  // 다른 세션이나 자동 처리가 대신 친 글을 은석님 말씀처럼 보이면 안 된다
+  if (o.type === 'user' && RELAYED.test(text)) return [{ at, who: 'note', text: `${/^\s*\[자동/.test(text) ? '자동 처리의 지침' : '다른 세션의 편지'}: ${line(text.replace(RELAYED, ''), 200)}` }];
   if (o.type === 'user' && JSON.stringify(c ?? '').includes('[Request interrupted by user')) return [{ at, who: 'note', text: '직접 멈추셨습니다' }];
   return [];
 }

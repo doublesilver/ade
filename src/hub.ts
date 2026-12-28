@@ -53,7 +53,7 @@ export type View = {
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
   bots: { name: string; about: string; broken: string }[];
-  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { /** 언제 도는지 한 마디 */ when: string; term: string })[];
+  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why' | 'check' | 'prompt'> & { /** 언제 도는지 한 마디 */ when: string; term: string })[];
 };
 /** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
 export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
@@ -366,7 +366,7 @@ export class Hub {
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
       bots: listBots().map(({ name, about, broken }) => ({ name, about, broken })),
-      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran, rule }) => ({ id, name, on, every, at, bad, why, when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
+      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, check, prompt, ran, rule }) => ({ id, name, on, every, at, bad, why, check: mask(check), prompt: mask(prompt), when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board), more = b !== this.#sent.board;
     if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view, more }); }
@@ -432,7 +432,7 @@ export class Hub {
       note = at.note;
       // 여는 사이에 #infos 가 새것으로 바뀔 수 있으니, 받은 뒤에 적는다
       this.#infos.set(id, info);
-      if (o.claude) { this.#launch(id, o.sid); this.#held.set(id, []); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l)).catch(() => {}).then(() => this.#let(id)); }
+      if (o.claude) { this.#launch(id, o.sid); this.#held.set(id, []); void this.#line(o).then((l) => typeWhenReady(this.terms, id, l).catch(() => {}), (e: Error) => { this.#boot.delete(id); this.on({ ev: 'notify', id: `line:${id}`, title: '세션을 띄우지 못했습니다', body: e.message, path: `/s/${id}` }); }).then(() => this.#let(id)); }
       then();
       this.tabs.set(id, { sealed: true });
     } catch (e) { this.#boot.delete(id); this.#tried.delete(id); throw e; } finally { this.#opening.delete(id); }

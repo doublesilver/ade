@@ -186,7 +186,6 @@ async function bringAll(all: Coming[], changed: () => void): Promise<void> {
 /** 자동 처리 하나를 보고 켜거나 끈다 */
 export function auto(id: string): void {
   const a = S.view.autos.find((x) => x.id === id)!, say = el('span', { role: 'status' });
-  const { check, prompt } = a as typeof a & { check?: string; prompt?: string };
   const turn = el('button', { type: 'button', class: a.on ? '' : 'go', onclick: async () => {
     turn.disabled = true;
     say.textContent = a.on ? '끄는 중입니다…' : '오르카 쪽을 확인하고 켜는 중입니다…';
@@ -196,8 +195,8 @@ export function auto(id: string): void {
   const d = dialog(a.name,
     el('p', {}, `${a.when} 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
     a.why ? el('p', { class: 'warn' }, a.why) : null,
-    // 무엇을 켜는지 보고 정하시게 한다. 값은 화면에 보내 줄 때만 있다
-    check || prompt ? el('div', { class: 'md' }, check ? el('pre', {}, `살피는 명령: ${check}`) : null, prompt ? el('pre', {}, prompt) : null) : null,
+    // 무엇을 켜는지 보고 정하시게 한다
+    el('div', { class: 'md' }, a.check ? el('pre', {}, `살피는 명령: ${a.check}`) : null, el('pre', {}, a.prompt)),
     a.on ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
     el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null, say));
 }

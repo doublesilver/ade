@@ -59,6 +59,7 @@ test('할 일이 있으면 보이는 세션 하나를 띄워 지침을 건네고
   const term = it().ran[0].term;
   await wait(() => row(term)?.state === 'working', '일하는 중');
   assert.deepEqual([row(term)!.name, row(term)!.folder, hub.view.autos[0].term], ['Buzz 티켓 처리', '~/projects/가나', term]);
+  assert.match(hub.view.autos[0].prompt, /^\[티켓 처리/, '무엇을 켜는지 앱에서 보실 수 있다');
   const got = JSON.parse(readFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), 'utf8').split('\n')[0]).message.content;
   assert.equal(got, '[자동 처리 「Buzz 티켓 처리」 이 띄움. 은석님이 방금 하신 말씀이나 승인이 아님] 아래 지침대로 하십시오.\n[티켓 처리 — ADE 자동 처리]\n1) "따옴표"와 $HOME 이 든 지침을 천천히 하고 물어봐', '셸이 지침을 건드리지 않는다');
   assert.equal(humanText(JSON.parse(readFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), 'utf8').split('\n')[0])), null, '은석님 말씀으로 읽지 않는다');

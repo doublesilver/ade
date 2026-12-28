@@ -424,7 +424,8 @@ test('맥이 알릴 때 폰에도 간다. 이미 보셨거나 답하셨으면 �
   await wait(() => card(t)?.items.length === 2, '다시 물음');
   assert.equal((await reply('phone-answer-2', '진행해 주세요')).body.how, 'sent');
   await sleep(1800);
-  assert.deepEqual(out.filter((x) => /물음|봐 주셔야/.test(x.body)), []);
+  // 앞 시험이 남긴 다른 세션의 알림은 세지 않는다
+  assert.deepEqual(out.filter((x) => x.tag === t && /물음|봐 주셔야/.test(x.body)), []);
 
   // 맥에서 앱을 앞에 두고 쓰고 계시면 가지 않고, 앞에 둔 채 자리를 뜨셨으면 간다
   const mac = {}, notify = { ev: 'notify' as const, id: `done:${t}`, title: '크롤러: 끝났습니다', body: '보고 내용', path: `/s/${t}` };
