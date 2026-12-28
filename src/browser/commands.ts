@@ -498,7 +498,11 @@ export const handlers: Record<string, Handler> = {
     text: (v) => v.requests.length === 0 ? 'No paused requests' : v.requests.map((r: any) => `[${r.id}] ${r.method} ${r.url} (${r.resourceType})`).join('\n'),
   })),
   'capture start': look(() => ({ run: async (t) => { await call(t, ['network', 'har', 'start']); return { capturing: true }; }, text: () => 'Capture started (console + network)' })),
-  'capture stop': look(() => ({ run: async (t) => { await call(t, ['network', 'har', 'stop', join(privateDir(ade('downloads')), `${t.id}.har`)]); return { stopped: true }; }, text: () => 'Capture stopped' })),
+  'capture stop': look(() => ({ run: async (t) => { const har = join(privateDir(ade('downloads')), `${t.id}.har`);
+    await call(t, ['network', 'har', 'stop', har]);
+    // HAR 에는 쿠키와 인증 머리말이 실린다. 아무도 읽지 않으므로 남기지 않는다
+    rmSync(har, { force: true });
+    return { stopped: true }; }, text: () => 'Capture stopped' })),
   console: look((c) => {
     const limit = positive(c, 'limit');
     return { run: async (t) => entries((await call(t, ['console'])).messages.map((m: any) => ({ level: m.type, text: m.text })), limit), text: (v) => v.entries.length === 0 ? 'No console entries' : v.entries.map((e: any) => `[${e.level}] ${e.text}`).join('\n') };
