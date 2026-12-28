@@ -82,8 +82,10 @@ const js = async (who: string, expression: string, ...more: string[]) => (await 
 
 /** 이 시험이 띄운 것. 상태 폴더 경로가 명령줄에 실린 프로세스다 */
 const processes = () => execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(state));
+const sockets = `/tmp/ade-ab-${process.getuid!()}-${shortHash(browser)}`;
 const daemons = () => {
-  const dirs = [join(browser, '.ade', 'ab'), ...readdirSync('/tmp').filter((n) => n.startsWith('ade-ab-')).map((n) => join('/tmp', n))];
+  // 옆에서 도는 다른 시험의 것까지 세면, 다 치웠는데도 남은 것으로 보인다
+  const dirs = [join(browser, '.ade', 'ab'), sockets];
   return dirs.flatMap((d) => { try { return readdirSync(d).filter((f) => f.endsWith('.pid')).flatMap((f) => { const pid = Number(readFileSync(join(d, f), 'utf8')); try { process.kill(pid, 0); return [pid]; } catch { return []; } }); } catch { return []; } });
 };
 async function until(what: string, ok: () => boolean, ms = 30_000) {
@@ -96,12 +98,11 @@ const stopAll = async () => {
   await until('크롬이 꺼지지 않았다', () => processes().filter((l) => l.includes('user-data-dir')).length === 0);
 };
 
-const before_ = daemons();
 after(async () => {
   try { await stopAll(); } finally {
-    for (const pid of daemons().filter((p) => !before_.includes(p))) process.kill(pid);
+    for (const pid of daemons()) process.kill(pid);
     server.close();
-    rmSync(`/tmp/ade-ab-${process.getuid!()}-${shortHash(browser)}`, { recursive: true, force: true });
+    rmSync(sockets, { recursive: true, force: true });
   }
 });
 
@@ -321,7 +322,7 @@ test('화면 한 장: 터미널 번호로 주소와 JPEG 를 준다', async () =
 });
 
 test('데몬은 화면 방송을 열지 않는다', () => {
-  const pids = daemons().filter((p) => !before_.includes(p));
+  const pids = daemons();
   assert.ok(pids.length >= 2);
   for (const pid of pids) assert.throws(() => execFileSync('lsof', ['-a', '-p', String(pid), '-iTCP', '-sTCP:LISTEN'], { stdio: 'pipe' }));
 });
@@ -428,7 +429,7 @@ test('안 쓰면 스스로 꺼지고 프로세스가 남지 않는다. 터미널
   const made = await run('term_gone', ['tab', 'create', '--url', base], idle);
   assert.equal(made.code, 0, made.err + made.out);
   assert.ok(processes().length > 0);
-  await until('안 쓰는데 남아 있다', () => processes().length === 0 && daemons().every((p) => before_.includes(p)), 60_000);
+  await until('안 쓰는데 남아 있다', () => processes().length === 0 && !daemons().length, 60_000);
   assert.deepEqual(readdirSync(join(browser, '.ade', 'pages')), []);
   await json('term_gone', 'tab', 'create', '--url', base);
 });
