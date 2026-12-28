@@ -1,12 +1,14 @@
 // 화면 전체: 왼쪽 세션 목록, 가운데 결재함이나 터미널, 단축키. 무엇이 어떤 상태인지는 서버가 정하고 여기는 보이기만 한다.
 import type { Card } from '../src/cards.ts';
+import type { Row } from '../src/hub.ts';
+import { botHead, pressBot, sleeping } from './bots.ts';
 import { CardView, keyOf, kindTag, mine } from './card.ts';
 import { $, ago, before, due, el, fill, post, today } from './dom.ts';
 import { drafts } from './draft.ts';
 import { drag, moved } from './drag.ts';
 import { finder } from './find.ts';
 import { enter, request } from './key.ts';
-import { ask, board, broken, cardOf, groups, MARK, nav, note, rowOf, S, shell, store, tabIds } from './model.ts';
+import { ask, board, BOTS, broken, cardOf, groups, MARK, nav, note, rowOf, S, shell, store, tabIds } from './model.ts';
 import { Panes } from './panes.ts';
 import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, sweep, theirs } from './windows.ts';
 import { Wire } from './wire.ts';
@@ -119,7 +121,7 @@ function grab(e: PointerEvent, tabId: string): void {
 }
 function grabFolder(e: PointerEvent, name: string): void {
   if ((e.target as Element).closest('.plus')) return;
-  drag(e, [...$('sessions').querySelectorAll<HTMLElement>('section')], (to, after) => {
+  drag(e, [...$('sessions').querySelectorAll<HTMLElement>('section[data-folder]')], (to, after) => {
     // 끄시는 사이에 목록이 바뀌어도 맞도록 차례가 아니라 이름으로 찾는다
     if (to && to.dataset.folder !== name) arrange((all) => { const a = all.find(([k]) => k === name), b = all.find(([k]) => k === to.dataset.folder); return a && b ? moved(all, a, b, after) : all; });
     side();
@@ -128,19 +130,24 @@ function grabFolder(e: PointerEvent, name: string): void {
 /** 하던 대화가 있는데 끊긴 칸들. 다른 곳에 열려 있는 대화는 되살릴 것이 없다 */
 const lost = () => S.view.rows.filter((r) => (r.state === 'lost' || r.state === 'cut') && !r.twin);
 const raise = () => (reviving ? '되살리는 중입니다' : el('button', { type: 'button', onclick: () => { void reviveAll(lost()).then(draw); draw(); } }, '모두 되살리기'));
+/** 왼쪽 목록의 한 줄. side() 가 그리기 전에 보는 칸(now)을 정해 둔다 */
+function sess(r: Row): HTMLElement {
+  const now = tab ? panes.focus : '';
+  const c = cardOf(r.term), hot = r.asks || (c && mine(c)), [cls, word] = hot && r.state !== 'window' && r.state !== 'cut' ? ['wants', r.asks ? '답을 기다림' : '봐 주셔야 함'] : MARK[r.state], mates = S.view.rows.filter((x) => x.tab === r.tab).length > 1;
+  const line = r.line || (c?.by === 'failed' ? '요약하지 못했습니다' : c?.by === 'pending' ? '보고를 읽는 중' : word);
+  return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-key': r.term, 'data-term': r.term, 'data-tab': r.tab, title: `${r.name}\n${line}`, 'aria-current': String(r.term === now), onclick: () => (r.bot ? pressBot(r) : goTerm(r.term)), ondblclick: () => rename(r.term), onpointerdown: r.bot ? undefined : (e: PointerEvent) => grab(e, r.tab) },
+    el('i', { title: word, 'aria-label': word }), el('b', {}, r.name), r.asks ? el('em', {}, String(r.asks)) : null,
+    el('small', {}, line), r.state === 'shell' ? null : el('time', {}, ago(r.since)));
+}
 /** 왼쪽 목록이 마지막으로 짚은 칸 */
 let pointed = '';
 function side(): void {
-  const now = tab ? panes.focus : '', all = [...groups()], short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
-  fill($('sessions'), ...all.map(([name, rows]) => { const branch = S.view.branches[name]; return el('section', { 'data-folder': name },
+  const now = tab ? panes.focus : '', byFolder = groups(), bots = byFolder.get(BOTS) ?? [], all = [...byFolder].filter(([f]) => f !== BOTS), short = (f: string) => f.split('/').at(-1)!, twin = (f: string) => all.some(([x]) => x !== f && short(x) === short(f));
+  // 봇마다 줄은 하나다. 띄운 적이 없으면 꺼진 줄, 나눠 둔 칸이 있으면 첫 칸
+  const top = el('section', { class: 'bots' }, botHead(), ...S.view.bots.map((b) => { const r = bots.find((x) => x.bot === b.name); return r ? sess(r) : sleeping(b); }));
+  fill($('sessions'), top, ...all.map(([name, rows]) => { const branch = S.view.branches[name]; return el('section', { 'data-folder': name },
     el('h2', { onpointerdown: (e: PointerEvent) => grabFolder(e, name) }, el('span', { title: name }, twin(name) ? name.split('/').slice(-2).join('/') : short(name)), branch && !/^(main|master)$/.test(branch) ? el('small', { title: `브랜치 ${branch}` }, branch) : null, el('button', { type: 'button', class: 'plus', 'data-key': `+${name}`, title: `${name} 에 새 터미널 (⌘T)`, onclick: () => void open('shell', name) }, '+')),
-    ...rows.map((r) => {
-      const c = cardOf(r.term), hot = r.asks || (c && mine(c)), [cls, word] = hot && r.state !== 'window' && r.state !== 'cut' ? ['wants', r.asks ? '답을 기다림' : '봐 주셔야 함'] : MARK[r.state], mates = S.view.rows.filter((x) => x.tab === r.tab).length > 1;
-      const line = r.line || (c?.by === 'failed' ? '요약하지 못했습니다' : c?.by === 'pending' ? '보고를 읽는 중' : word);
-      return el('button', { type: 'button', class: `sess ${cls}${r.fresh ? ' fresh' : ''}${mates ? ' mate' : ''}`, 'data-key': r.term, 'data-term': r.term, 'data-tab': r.tab, title: `${r.name}\n${line}`, 'aria-current': String(r.term === now), onclick: () => goTerm(r.term), ondblclick: () => rename(r.term), onpointerdown: (e: PointerEvent) => grab(e, r.tab) },
-        el('i', { title: word, 'aria-label': word }), el('b', {}, r.name), r.asks ? el('em', {}, String(r.asks)) : null,
-        el('small', {}, line), r.state === 'shell' ? null : el('time', {}, ago(r.since)));
-    })); }));
+    ...rows.map(sess)); }));
   // 단축키로 옮기시면 고른 줄이 목록 밖에 있을 수 있다. 보시는 칸이 바뀐 때만 따라간다
   if (now !== pointed) $('sessions').querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   pointed = now;

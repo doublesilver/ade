@@ -71,6 +71,7 @@
 ## 오르카를 걷어낼 때
 
 옮겨 오기(`src/orca.ts`)와 그것을 부르는 곳, `src/auto.ts` 의 오르카 확인, `web/windows.ts` 의 옮겨 오기 창, `bin/orca` 의 `pass()` 를 지운다.
+옮겨 오신 봇이 원래 폴더(`~/.orca/bots/…`)를 집으로 쓰고 있으면 그 폴더는 지우지 않는다. 오르카에서 그 봇을 지우지도 않는다. `src/bots.ts` 의 「오르카에서 옮겨 오기」 아래는 지운다.
 `~/orca/workspaces`(진짜 저장소가 들어 있다)와 `~/.claude/themes/orca.json`(테마) 은 앱을 지워도 남겨 둔다.
 `bin/orca` 자체는 남긴다. 세션들이 쓰는 `orca orchestration …` 이 이것으로 돈다.
 

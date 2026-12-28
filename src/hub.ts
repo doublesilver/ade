@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Autos, type Auto } from './auto.ts';
+import { bindBots, elsewhere, listBots, readBot, remember } from './bots.ts';
 import { board, putKeys, type Board, type Card } from './cards.ts';
 import type { Desk, DeskTerm } from './desk.ts';
 import type { Info } from './host.ts';
@@ -38,6 +39,8 @@ export type Row = {
   sid: string;
   /** 꺼진 칸인데 같은 대화가 다른 곳에 열려 있다. 되살릴 것이 없다 */
   twin: boolean;
+  /** 봇의 칸이면 그 봇의 이름 */
+  bot: string;
 };
 export type View = {
   tabs: readonly Tab[]; rows: Row[]; error: string;
@@ -46,6 +49,7 @@ export type View = {
   /** 폴더마다 지금 보고 있는 브랜치. 저장소가 아니면 없다 */
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
+  bots: { name: string; about: string; broken: string }[];
   autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why'> & { term: string })[];
 };
 /** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
@@ -53,6 +57,8 @@ export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; bo
 /** 닫기 전에 보여 드릴 것 */
 export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
 export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
+  /** 봇을 띄울 때 그 이름 */
+  bot?: string;
   /** 자동 처리가 띄울 때: 그 이름과 셸에 칠 줄 */
   auto?: { name: string; line: string };
 };
@@ -90,7 +96,7 @@ export class Hub {
   /** 화면마다 지금 보고 계신 터미널 */
   readonly looking = new Map<object, { terms: string[]; front: boolean }>();
   on: (p: Push) => void = () => {};
-  view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '', notice: [] };
+  view: View = { tabs: [], rows: [], closed: [], branches: {}, autos: [], bots: [], error: '', notice: [] };
   board: Board = { cards: [], error: '' };
   #infos = new Map<string, Info>();
   #lives: Live[] = [];
@@ -112,6 +118,7 @@ export class Hub {
   #reviving = new Map<string, Promise<{ note: string }>>();
   #reopening = new Set<string>();
   #bringing = new Set<string>();
+  #botting = new Map<string, Promise<{ term: string; note: string }>>();
   /** 화면이 보내기마다 붙인 번호와 그 결과. 연결이 끊겨 다시 물어 와도 두 번 보내지 않는다 */
   #sends = new Map<string, Promise<Sent>>();
   /** 하던 일이 끝나기를 기다리며 Claude 안에 줄만 선 말 */
@@ -139,7 +146,7 @@ export class Hub {
     changed: () => void this.refresh(),
   });
 
-  constructor(terms: Terms) { this.terms = terms; }
+  constructor(terms: Terms) { this.terms = terms; bindBots(this); }
 
   start(): void {
     let timer: NodeJS.Timeout | null = null;
@@ -286,8 +293,8 @@ export class Hub {
     const told = card && (card.key || card.by !== 'pending') ? card.at : 0;
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
-      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin,
+      term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.bot || m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
+      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '',
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
@@ -327,6 +334,8 @@ export class Hub {
       if (quick === undefined) void Promise.resolve(same).then((ok) => { if (!ok && this.tabs.terms[term]?.sid === l.sid) this.tabs.set(term, { title: '' }); });
     }
     if (l.cwd !== m.folder) this.tabs.set(term, { folder: l.cwd });
+    // 봇의 칸에서 도는 그 폴더의 대화가 봇의 대화다. 기록이 생기기 전의 번호는 적지 않는다(지난 대화를 잃는다)
+    if (m.bot && await this.#botAt(m.bot) === l.cwd && await transcriptOf(l.sid, l.cwd)) remember(m.bot, l.sid);
     // 이름이 보고마다 바뀌면 찾기 어렵다. 한 번 지으면 대화가 바뀔 때까지 둔다
     if (!m.title && card?.by === 'model') this.tabs.set(term, { title: card.title });
   }
@@ -347,6 +356,7 @@ export class Hub {
       tabs: this.tabs.tabs, rows, error, notice: [...trouble.values()],
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
+      bots: listBots().map(({ name, about, broken }) => ({ name, about, broken })),
       autos: this.autos.all.map(({ id, name, on, every, at, bad, why, ran }) => ({ id, name, on, every, at, bad, why, term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board), more = b !== this.#sent.board;
@@ -434,14 +444,18 @@ export class Hub {
     this.#held.delete(term);
   }
   /** 셸에 칠 한 줄 */
-  async #line(o: Pick<Open, 'sid' | 'auto' | 'folder'>): Promise<string> {
-    const path = o.sid ? await transcriptOf(o.sid, untilde(o.folder)) : null;
+  async #line(o: Pick<Open, 'sid' | 'auto' | 'folder' | 'bot'>): Promise<string> {
+    const path = o.sid ? await transcriptOf(o.sid, untilde(o.folder)) : null, bot = o.bot ? readBot(o.bot) : null;
     // 말을 나눈 적 없는 세션은 기록이 없다. 이으려 하면 그런 대화가 없다며 꺼지므로 새로 띄운다
-    return o.auto?.line ?? (path ? command(o.sid, await effortOf(path).catch(() => '')) : command());
+    return o.auto?.line ?? (path ? command(o.sid, bot?.effort || await effortOf(path).catch(() => ''), bot?.model) : command('', bot?.effort, bot?.model));
   }
+  /** 봇이 도는 폴더. 지워진 봇이면 '' */
+  #botAt = async (name: string): Promise<string> => { try { return readBot(name).home; } catch { return ''; } };
   /** 이 대화를 이 터미널에서 띄우겠다고 잡는다. 같은 대화를 두 곳에서 열면 Claude 는 막지 않고, 둘이 서로 모른 채 같은 일을 한다 */
   async #claim(term: string, sid: string): Promise<void> {
     for (const end = Date.now() + 8000; ; await sleep(200)) {
+      // 터미널에서 띄운 것이 아닌 Claude(오르카의 봇)는 아래 목록에 없다
+      if (elsewhere(sid)) throw new Error('다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
       const l = (await live(this.#shells())).find((x) => x.sid === sid);
       if (!l) break;
       if (!this.#ending.has(l.pid)) throw new Error(l.term ? '이미 다른 칸에 열려 있는 대화입니다' : '다른 앱(오르카)에 열려 있는 대화입니다. 그쪽을 먼저 닫아 주세요');
@@ -452,6 +466,31 @@ export class Hub {
     // 서버를 다시 켜면 무엇을 띄우던 중인지는 잊는다. 창이 떠 있는 칸은 화면에서 읽어 안다
     if ([...this.#tried].some(([t, x]) => t !== term && x.sid === sid && !x.failed && held(t)) || this.view.rows.some((r) => r.term !== term && r.sid === sid && r.state === 'window')) throw new Error('이미 다른 칸에서 띄우는 중인 대화입니다');
     this.#launch(term, sid);
+  }
+  /** 봇의 칸. 떠 있으면 그 번호를, 꺼져 있으면 이어서 띄우고 돌려준다. 같은 봇을 겹쳐 불러도 하나만 띄운다 */
+  openBot(name: string): Promise<{ term: string; note: string }> {
+    const now = this.#botting.get(name) ?? this.#openBot(name).finally(() => this.#botting.delete(name));
+    this.#botting.set(name, now);
+    return now;
+  }
+  async #openBot(name: string): Promise<{ term: string; note: string }> {
+    const bot = readBot(name);
+    if (bot.broken) throw new Error(bot.broken);
+    await this.latest();
+    const term = Object.keys(this.tabs.terms).find((t) => this.tabs.terms[t].bot === bot.name && !this.#closing.has(t));
+    if (term) {
+      const state = this.view.rows.find((r) => r.term === term)?.state;
+      if (!state || !['shell', 'cut', 'ended', 'lost'].includes(state)) return { term, note: '' };
+      const { note } = await this.revive(term);
+      await this.latest();
+      return { term, note };
+    }
+    // 원래 폴더를 쓰는 봇은 오르카가 그 폴더에서 새 대화를 열었어도 같은 봇이다
+    if (bot.home !== bot.dir && elsewhere('', bot.home)) throw new Error('오르카에서 이 봇이 돌고 있습니다. 그쪽을 끄신 뒤에 눌러 주세요');
+    const spoke = !!bot.sid && !!await transcriptOf(bot.sid, bot.home), sid = spoke ? bot.sid : '';
+    const r = await this.#open({ folder: bot.home, claude: true, sid, bot: bot.name }, { bot: bot.name, sid });
+    await this.latest();
+    return { term: r.term, note: [r.note, bot.sid && !spoke ? '지난 대화 기록이 없어 새 대화로 띄웁니다.' : ''].filter(Boolean).join(' ') };
   }
   /** 닫는다. 도는 것이 있으면 무엇이 남았는지를 돌려주고, 확인(sure)을 받아야 닫는다. calm 은 여럿을 한꺼번에 정리하실 때다: 그사이 일을 시작했거나 끝났는지 모르면 닫지 않고 돌려준다 */
   async close(term: string, sure: boolean, calm = false): Promise<CloseAsk | null> {
@@ -552,17 +591,17 @@ export class Hub {
       // 띄울 수 없으면 왜 끝났는지 적힌 칸을 그대로 둔다
       if (m.sid) await this.#claim(term, m.sid);
       if (info) await this.terms.drop(term);
-      return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.folder, claude: !!m.sid, sid: m.sid }, () => {}) };
+      return { note: await this.#start(term, this.tabs.tabOf(term)!.id, { folder: m.bot ? readBot(m.bot).home : m.folder, claude: !!(m.sid || m.bot), sid: m.sid, bot: m.bot }, () => {}) };
     }
-    if (!m.sid) return { note: '' };
+    if (!m.sid && !m.bot) return { note: '' };
     if (this.#starting(term)) return { note: '이미 띄우는 중입니다' };
     await this.#front([info], true);
     if (this.#fronts.get(term)?.cmd) throw new Error(`이 셸에서 「${this.#fronts.get(term)!.cmd}」 이 돌고 있어 이어서 띄우지 않았습니다`);
-    await this.#claim(term, m.sid);
+    if (m.sid) await this.#claim(term, m.sid); else this.#launch(term);
     try {
-      const { cwd, note } = this.#folder(m.folder, m.sid);
+      const at = m.bot ? readBot(m.bot).home : m.folder, { cwd, note } = this.#folder(at, m.sid);
       // 쓰다 만 명령이 있으면 지우고 친다
-      await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: m.folder })}\r`);
+      await this.terms.type(term, `\x15cd ${quote(cwd)} && ${await this.#line({ sid: m.sid, folder: at, bot: m.bot })}\r`);
       return { note };
     } catch (e) { this.#boot.delete(term); throw e; } finally { void this.refresh(); }
   }

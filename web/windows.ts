@@ -1,5 +1,6 @@
 // 덮어 뜨는 창들: 닫기 전에 묻기, 이름 바꾸기, 찾아가기, 정리, 자동 처리.
 import type { CloseAsk, Coming, Row } from '../src/hub.ts';
+import { botChoices } from './bots.ts';
 import { mine } from './card.ts';
 import { ago, before, el, post } from './dom.ts';
 import { request } from './key.ts';
@@ -30,7 +31,7 @@ export async function close(term: string, sure = false): Promise<void> {
   asking.add(term);
   const a = (await ask<{ ask: CloseAsk | null }>('close', { term, sure }))?.ask;
   if (!a) return void asking.delete(term);
-  const busy = a.working || a.running.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid;
+  const busy = a.working || a.running.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid, bot = !!rowOf(term)?.bot;
   const yes = el('button', { type: 'button', class: busy ? '' : 'go', onclick: () => { asking.delete(term); d.close(); void close(term, true); } }, '세션 닫기'), no = el('button', { type: 'button', class: busy ? 'go' : '', onclick: () => d.close() }, '그대로 두기');
   const d = dialog(`「${a.name}」 세션을 닫을까요?`,
     a.line ? el('p', {}, `마지막 보고: ${a.line}`) : null,
@@ -38,14 +39,15 @@ export async function close(term: string, sure = false): Promise<void> {
       a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
       a.running.length ? el('li', { class: 'warn' }, `도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
       ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), !busy && !a.asks.length ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
-    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, talk ? '대화는 남아 ⇧⌘T 로 되살릴 수 있습니다.' : '셸에서 하던 것은 되살릴 수 없습니다.')));
+    el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, bot ? '대화는 남아 왼쪽 「봇」에서 누르시면 이어집니다.' : talk ? '대화는 남아 ⇧⌘T 로 되살릴 수 있습니다.' : '셸에서 하던 것은 되살릴 수 없습니다.')));
   d.addEventListener('close', () => asking.delete(term));
   (busy ? no : yes).focus();
 }
 
 export function rename(term: string): void {
   const r = rowOf(term);
-  if (!r) return;
+  // 봇의 이름은 폴더 이름이자 편지 주소다
+  if (!r || r.bot) return;
   const input = el('input', { type: 'text', value: r.named ? r.name : '', placeholder: r.name, maxlength: '60', 'aria-label': '세션 이름' });
   const d = dialog('세션 이름', input, el('p', { class: 'src' }, '비워 두고 Enter 를 누르시면 자동으로 지은 이름을 씁니다.'));
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { void ask('name', { term, name: input.value }); d.close(); } });
@@ -85,14 +87,14 @@ export async function palette(only: keyof typeof ASK): Promise<void> {
   const run = only === 'claude' ? 'claude' : 'shell', input = el('input', { type: 'text', placeholder: ASK[only][1], 'aria-label': '찾기' }), list = el('div', { class: 'choices', role: 'listbox' });
   const d = dialog(ASK[only][0], input, list), now = nav.folder();
   d.classList.add('palette');
-  const sessions: Choice[] = only !== 'all' ? [] : S.view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}`, act: () => nav.term(r.term) }));
+  const sessions: Choice[] = only !== 'all' ? [] : S.view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}${r.bot ? ' 봇 bot' : ''}`, act: () => nav.term(r.term) }));
   const closed: Choice[] = only !== 'all' && only !== 'closed' ? [] : S.view.closed.map((c) => ({ text: c.name, sub: `${before(c.at).replace(/전$/, '전에')} ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void reopen(c.term) }));
   const move: Choice[] = only !== 'all' ? [] : [{ text: '오르카에서 옮겨 오기', sub: '오르카에 두신 세션을 골라 여기서 잇습니다', key: '오르카에서 옮겨 오기 orca', act: () => nav.theirs() }];
   const place = (f: string): Choice => ({ text: f.split('/').at(-1) || f, sub: `${only === 'all' ? '새 터미널 · ' : ''}${f}${f === now ? ' · 지금 폴더' : ''}`, key: `${f} 폴더`, act: () => nav.open(run, f) });
   let folders: Choice[] = only === 'closed' ? [] : [place(now)], at = 0, shown: Choice[] = [];
   const draw = () => {
     const words = input.value.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
-    shown = [...sessions, ...closed.slice(0, words.length || only === 'closed' ? 200 : 5), ...(words.length ? move : []), ...folders].filter((c) => words.every((w) => c.key.toLowerCase().normalize('NFC').includes(w))).slice(0, 60);
+    shown = [...sessions, ...closed.slice(0, words.length || only === 'closed' ? 200 : 5), ...(words.length ? [...move, ...(only === 'all' ? botChoices() : [])] : []), ...folders].filter((c) => words.every((w) => c.key.toLowerCase().normalize('NFC').includes(w))).slice(0, 60);
     at = Math.min(at, Math.max(0, shown.length - 1));
     list.replaceChildren(...shown.map((c, n) => el('button', { type: 'button', role: 'option', 'aria-selected': String(n === at), onclick: () => { d.close(); c.act(); } }, el('b', {}, c.text), el('small', {}, c.sub))), ...(shown.length ? [] : [el('p', { class: 'empty' }, '맞는 것이 없습니다.')]));
     list.children[at]?.scrollIntoView({ block: 'nearest' });
