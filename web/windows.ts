@@ -188,16 +188,16 @@ export function auto(id: string): void {
   const a = S.view.autos.find((x) => x.id === id)!, say = el('span', { role: 'status' });
   const turn = el('button', { type: 'button', class: a.on ? '' : 'go', onclick: async () => {
     turn.disabled = true;
-    say.textContent = a.on ? '끄는 중입니다…' : '오르카 쪽을 확인하고 켜는 중입니다…';
+    say.textContent = a.on ? '끄는 중입니다…' : a.theirs ? '오르카 쪽을 확인하고 켜는 중입니다…' : '켜는 중입니다…';
     const r = await post('auto', { id, on: !a.on });
     if (r.error) { say.textContent = r.error; turn.disabled = false; } else d.close();
   } }, a.on ? '끄기' : '켜기');
   const d = dialog(a.name,
-    el('p', {}, `${a.when} 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
+    el('p', {}, [a.when, a.check ? '살피다가 할 일이 있으면' : '', '세션을 하나 띄워 맡깁니다.', !a.on ? '지금은 꺼져 있습니다.' : a.at ? `마지막으로 ${a.check ? '살핀' : '띄운'} 때: ${before(a.at)}.` : a.check ? '곧 처음 살핍니다.' : ''].filter(Boolean).join(' ')),
     a.why ? el('p', { class: 'warn' }, a.why) : null,
     // 무엇을 켜는지 보고 정하시게 한다
-    el('div', { class: 'md' }, a.check ? el('pre', {}, `살피는 명령: ${a.check}`) : null, el('pre', {}, a.prompt)),
-    a.on ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
+    el('div', { class: 'job' }, a.check && el('h4', {}, '살피는 명령'), a.check && el('code', {}, a.check), el('h4', {}, '세션에 맡기는 말'), el('p', {}, a.prompt)),
+    a.on || !a.theirs ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
     el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null, say));
 }
-export const autoLine = (a: (typeof S.view.autos)[number]) => { const bad = a.bad >= (a.every >= 60 ? 1 : 3) || (!a.on && !!a.why); return { bad, text: bad ? (a.on ? '살피지 못함' : '멈춤') : a.on ? (a.at ? ago(a.at) : '곧') : '꺼짐' }; };
+export const autoLine = (a: (typeof S.view.autos)[number]) => { const bad = a.bad >= (a.every >= 60 ? 1 : 3) || (!a.on && !!a.why); return { bad, text: bad ? (a.on ? (a.check ? '살피지 못함' : '띄우지 못함') : '멈춤') : a.on ? (a.at ? ago(a.at) : a.check ? '곧' : '켜짐') : '꺼짐' }; };

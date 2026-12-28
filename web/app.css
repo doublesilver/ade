@@ -233,6 +233,10 @@ dialog input[type="text"] { width: 100%; }
 .botline small { grid-column: 1; color: var(--soft); font-size: 13px; }
 .botline small.warn { color: var(--seal); }
 dialog .facts { margin-top: 8px; }
+.job { margin: 12px 0; padding: 0 14px 12px; border-radius: var(--r); background: var(--well); user-select: text; overflow-wrap: anywhere; }
+.job h4 { margin: 0; padding-top: 12px; font-size: .88em; font-weight: 500; color: var(--soft); }
+.job p { margin: 2px 0 0; white-space: pre-wrap; }
+.job code { font: .9em/1.55 "SF Mono", Menlo, monospace; white-space: pre-wrap; }
 .choices { margin: 10px -8px 0; max-height: 52vh; overflow-y: auto; }
 .choices button { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--r); background: none; text-align: left; }
 .choices b { flex-shrink: 0; max-width: 60%; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

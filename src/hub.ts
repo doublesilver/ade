@@ -55,7 +55,7 @@ export type View = {
   branches: Record<string, string>;
   closed: { term: string; name: string; folder: string; at: number }[];
   bots: { name: string; about: string; broken: string }[];
-  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why' | 'check' | 'prompt'> & { /** 언제 도는지 한 마디 */ when: string; term: string })[];
+  autos: (Pick<Auto, 'id' | 'name' | 'on' | 'every' | 'at' | 'bad' | 'why' | 'check' | 'prompt'> & { /** 언제 도는지 한 마디 */ when: string; term: string; /** 오르카에서 옮겨 와, 켜면 그쪽을 끄는 것인가 */ theirs: boolean })[];
 };
 /** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
 export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
@@ -370,7 +370,7 @@ export class Hub {
       branches: Object.fromEntries([...new Set(rows.map((r) => r.folder))].map((f) => [f, branchOf(untilde(f))] as const).filter(([, b]) => b)),
       closed: this.tabs.closed.filter((c) => !this.#lives.some((l) => l.sid === c.sid)).map((c) => ({ term: c.term, name: c.name || c.title || '이름 없는 세션', folder: tilde(c.folder), at: c.at })),
       bots: listBots().map(({ name, about, broken }) => ({ name, about, broken })),
-      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, check, prompt, ran, rule }) => ({ id, name, on, every, at, bad, why, check: mask(check), prompt: mask(prompt), when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
+      autos: this.autos.all.map(({ id, name, on, every, at, bad, why, check, prompt, ran, rule, made }) => ({ id, name, on, every, at: check ? at : this.autos.runs(id).find((r) => r.term)?.at ?? 0, bad, why, theirs: !made && this.autos.orca(), check: mask(check), prompt: mask(prompt), when: spoken(every, rule), term: ran.find((r) => this.tabs.terms[r.term])?.term ?? '' })),
     };
     const v = JSON.stringify(this.view), b = JSON.stringify(this.board), more = b !== this.#sent.board;
     if (v !== this.#sent.view) { this.#sent.view = v; this.on({ ev: 'view', view: this.view, more }); }
