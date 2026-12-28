@@ -200,6 +200,17 @@ test('A9: 껐다 켠 뒤에 본 달라짐도 나아감이다', async (t) => {
   assert.deepEqual([x.opened(), x.one().on], [12, true]);
 });
 
+test('A9: 살피는 명령의 말이 매번 달라 나아가는 것처럼 보여도 하루 서른 번이면 멈추고 알린다', async (t) => {
+  const s = await stage(t), { autos } = s.room, a = autos.make(draft(s.dir, { rule: '*/5 * * * *', check: 'echo "3건 $RANDOM$RANDOM"' })), from = Date.now();
+  Object.assign(a, { on: true, at: from - HOUR });
+  for (let i = 0; i < 40; i++) await autos.tick(from + i * 5 * 60_000);
+  assert.deepEqual([s.seen.opened.length, a.on, s.seen.told.length], [30, false, 1]);
+  assert.match(a.why, /하루에 30번/);
+  await autos.turn(a.id, true);
+  for (let i = 0; i < 100 && s.seen.opened.length < 31; i++) await new Promise((ok) => setTimeout(ok, 20));
+  assert.deepEqual([s.seen.opened.length, a.on], [31, true], '다시 켜시면 처음부터 센다');
+});
+
 test('A9: 살피는 명령이 없는 것은 여섯 번이면 멈춘다', async (t) => {
   const s = await stage(t), { autos } = s.room, a = autos.make(draft(s.dir, { rule: '*/5 * * * *' })), start = at('2027-01-04T09:00:00');
   Object.assign(a, { on: true, since: start - 60_000 });

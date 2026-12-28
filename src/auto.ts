@@ -62,6 +62,8 @@ export type Doer = {
 
 /** 두 시간에 이만큼 띄웠는데도 나아감이 없으면 무언가 잘못된 것이다. 토큰만 쓰며 끝없이 띄우지 않게 멈춘다 */
 const MANY = 6, WITHIN = 2 * 3600_000;
+/** 살피는 명령의 말에 시각 같은 것이 섞이면 늘 나아가는 것으로 보인다. 그래도 하루에 이만큼 띄웠으면 멈추고 알린다 */
+const MOST = 30, DAY = 24 * 3600_000;
 /** 맥이 자느라 지나친 때는 이 안에 깨면 한 번 한다. 정품과 같은 12시간 */
 const LATE = 12 * 3600_000;
 const KEEP_RUNS = 100;
@@ -169,6 +171,7 @@ export class Autos {
   async #block(a: Auto, now: number): Promise<{ wait?: string; halt?: string }> {
     if (a.ran[0] && this.#do.busy(a.ran[0].term)) return { wait: '앞서 띄운 세션이 아직 일하고 있습니다' };
     if (a.ran.filter((r) => now - r.at < WITHIN && r.at >= (a.moved ?? 0)).length >= MANY) return { halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
+    if (a.ran.filter((r) => now - r.at < DAY).length >= MOST) return { halt: `하루에 ${MOST}번 띄워 멈췄습니다. 할 일이 정말 많은 날이면 다시 켜 주세요` };
     // 오르카가 꺼져 있으면 답이 없고, 그러면 오르카 쪽 자동화도 돌지 않는다
     return await this.there(a.id) ? { halt: '오르카에서도 같은 자동화가 켜져 있어 멈췄습니다. 한쪽만 켜 주세요' } : {};
   }
@@ -186,7 +189,7 @@ export class Autos {
     writeFileSync(file, `${autoMark(a.name)}\n${a.prompt}`, { mode: 0o600 });
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다
     const term = await this.#do.open(a, line(a.agent ?? 'claude', { args: a.args }, file));
-    a.ran = [{ term, at: now }, ...a.ran].slice(0, 20);
+    a.ran = [{ term, at: now }, ...a.ran].slice(0, MOST);
     if (said) a.said = said;
     log('자동 처리', '');
     return this.#note(a, 'dispatched', now, trigger, { term, check });
@@ -263,7 +266,7 @@ export class Autos {
       if (await theirs()) await orca('automations', 'edit', '--id', id, '--disabled').catch(() => null);
       if (await theirs()) throw new Error('오르카 쪽이 꺼지지 않아 켜지 않았습니다. 오르카에서 먼저 꺼 주세요');
     }
-    Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now(), ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - WITHIN) })) } : {});
+    Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now(), ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - DAY) })) } : {});
     log(on ? '자동 처리 켬' : '자동 처리 끔', '');
     this.#save();
     if (on) void this.tick();
