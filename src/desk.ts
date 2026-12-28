@@ -15,8 +15,12 @@ export type DeskTerm = {
   busy: boolean;
   /** 마지막으로 글이 나온 때(ms) */
   out: number;
-  /** 은석님이 마지막으로 자판을 치신 때(ms). 기계가 넣은 글은 세지 않는다 */
+  /** 은석님이 마지막으로 치시거나 답하신 때(ms). 기계가 넣은 글은 세지 않는다. 앱을 껐다 켜도 남는다 */
   keyed: number;
+  /** 그때 치신 글을 Enter 로 보내지 않으셨다. 입력 칸을 읽을 수 없는 프로그램에서만 본다 */
+  half?: boolean;
+  /** 닫혔던 것을 은석님이 되살리셨다. 세션이 도로 닫지 않는다 */
+  mine?: boolean;
 };
 export type Desk = {
   /** 끝나지 않은 터미널 전부 */
@@ -30,7 +34,7 @@ export type Desk = {
 };
 
 /** 새 터미널. line 은 셸이 뜬 뒤 칠 한 줄이고, agent 면 그 줄이 Claude 같은 세션을 띄운다. near 를 주면 그 칸을 나눠 연다 */
-export type NewTerm = { folder: string; title?: string; line?: string; agent?: boolean; near?: string; dir?: 'row' | 'col' };
+export type NewTerm = { /** 미리 정해 둔 번호. 여는 사이에 앱이 꺼져도 어느 터미널인지 안다 */ id?: string; folder: string; title?: string; line?: string; agent?: boolean; near?: string; dir?: 'row' | 'col' };
 /** 대역 명령만 빌려 쓰는 것. 우편은 위의 것으로 충분하다 */
 export type Room = Desk & {
   /** 열고, 목록에 보일 때 번호를 준다 */

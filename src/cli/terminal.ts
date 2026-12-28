@@ -49,8 +49,6 @@ export function terminalCommands(k: Kit): Commands {
     handle: t.id, ptyId: t.id, incarnationId: t.id, orphaned: false, worktreeId: tree?.id ?? null, worktreePath: tree?.path ?? t.folder, branch: tree ? tree.branch : t.branch, tabId: t.tab, leafId: t.id.replace(/^term_/, ''), title: t.title,
     connected: true, writable: true, lastOutputAt: t.out, preview: await room.text(t.id, 6), executionHostId: 'local', agentIdentity: t.sid ? 'claude' : crew.lastAt(t.id)?.agent ?? null,
   });
-  /** terminal send 로 글만 넣고 Enter 는 아직인 입력칸의 모습 */
-  const left = new Map<string, string>();
   /** 자기가 연 셸이나 프로그램에 친다. 입력 칸의 모양을 모르므로, 화면이 가라앉기를 기다렸다가 붙여 넣는다 */
   const raw = async (t: DeskTerm, text: string, enter: boolean, mark: string): Promise<number> => {
     for (let i = 0, was = ''; i < 40; i++) { await sleep(100); const now = await room.text(t.id, 5); if (now.trim() && now === was) break; was = now; }
@@ -147,7 +145,7 @@ export function terminalCommands(k: Kit): Commands {
             const now = await box();
             if (now === null) why = '입력칸이 보이지 않음';
             else if (text && now) why = '입력칸에 쓰다 만 글이 있음';
-            else if (!text && (!now || now !== left.get(id))) why = 'terminal send 로 넣어 둔 글이 그대로 있지 않음';
+            else if (!text && (!now || now !== mail.left.get(id))) why = 'terminal send 로 넣어 둔 글이 그대로 있지 않음';
           }
           if (why) throw new Fail('terminal_held', `넣지 않았습니다: ${why}`);
           const at = Date.now();
@@ -155,22 +153,22 @@ export function terminalCommands(k: Kit): Commands {
           const paste = text ? `${mark}\x1b[200~${text}${text.endsWith('\\') ? ' ' : ''}\x1b[201~` : '';
           /** 친 Enter 가 먹었는지까지 본다. 창이 막 떴거나 하면 글이 입력칸에 그대로 남는다 */
           const press = async (was: string) => {
-            left.delete(id);
+            mail.left.delete(id);
             await room.type(id, '\r');
             for (let i = 0; i < 20; i++) { await sleep(100); if (await box() !== was) return; }
-            left.set(id, was);
+            mail.left.set(id, was);
             throw new Fail('terminal_held', 'Enter 를 쳤지만 글이 입력칸에 그대로 있습니다. 다시 보내지 말고 화면을 확인하십시오.');
           };
           if (!paste) {
-            await press(left.get(id)!);
+            await press(mail.left.get(id)!);
             return 1;
           }
-          left.delete(id);
+          mail.left.delete(id);
           await room.type(id, paste);
           await sleep(500);
           const shown = await box();
           const drawn = !!shown?.startsWith(squeeze(mark));
-          if (drawn) left.set(id, shown!);
+          if (drawn) mail.left.set(id, shown!);
           if (!enter) return Buffer.byteLength(paste);
           const later = await room.hold(id) || (((await mail.live()).get(id)?.keyed ?? Infinity) > at ? '그사이 자판 입력이 있었음' : '') || (drawn ? '' : '넣은 글이 입력칸에 보이지 않음');
           if (later) throw new Fail('terminal_held', `글은 넣었지만 Enter 는 치지 않았습니다: ${later}. 다시 보내지 말고 화면을 확인하십시오.`);

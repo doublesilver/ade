@@ -1,12 +1,12 @@
 // 워커 지휘의 기록: 묶음(Run) → 할 일(Task) → 맡김(Dispatch), 그리고 결정문(Gate). 편지함과 같은 SQLite 에 둔다.
 // 상태의 뜻과 넘어가는 차례는 오르카 v1.4.320(MIT, patches/LICENSE-orca.txt)의 것을 따랐다.
 // 다른 점 하나: 끝난 워커의 터미널을 앱이 스스로 닫지 않는다. 지휘한 세션이 worker-release 를 부를 때만 닫는다.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { AGENTS, installed, line, WORD, type Agent } from './agents.ts';
-import type { Room } from './desk.ts';
+import type { DeskTerm, Room } from './desk.ts';
 import type { Mail } from './mail.ts';
 import { stateDir } from './state.ts';
 import { relay } from './words.ts';
@@ -30,7 +30,9 @@ export type Dispatch = {
   report: string | null;
   /** 이어진 재시도에서 뜨지 못했거나 말없이 꺼진 횟수 */
   fails: number;
-  sid: string | null; created_at: number; settled_at: number | null; released_at: number | null; warned: number;
+  sid: string | null; created_at: number; settled_at: number | null; released_at: number | null;
+  /** 이미 알린 것. CUT·REST·TALK 를 더한 값 */
+  warned: number;
 };
 export type Gate = { id: string; task_id: string; run_id: string; question: string; options: string; status: 'pending' | 'resolved'; resolution: string | null; created_at: number };
 
@@ -43,6 +45,10 @@ export const WIDE = 8;
 const BREAK = 3;
 /** 뜨기를 기다리는 동안은 빈 셸로 보인다 */
 const BOOT = 25_000, QUIET = 6000;
+/** 이만큼 쉬면 차례를 끝낸 것으로 본다. 창은 은석님이 곧 답하실 수 있어 더 기다리고, 상태를 모르는 프로그램은 화면이 멎은 것으로만 안다 */
+const REST = 15_000, ASKING = 60_000, STILL = 120_000;
+/** 꺼짐을 알렸다 · 보고 없이 쉬는 것을 알렸다 · 은석님이 쓰시는 칸이라 다시 알리지 않는다 */
+const CUT = 1, REST_TOLD = 2, TALK = 4;
 const id = (kind: string) => `${kind}_${randomBytes(6).toString('hex')}`;
 const active = (d: Dispatch) => d.state === 'starting' || d.state === 'ready';
 const ACTIVE = "state in ('starting','ready')";
@@ -56,6 +62,8 @@ export class Crew {
   #timer: NodeJS.Timeout;
   #busy = false;
   #closed = false;
+  /** 지금 이 앱이 띄우고 있는 것 */
+  #starting = new Set<string>();
   /** 에이전트 없이 빈 셸로 보이기 시작한 때 */
   #bare = new Map<string, number>();
 
@@ -73,8 +81,6 @@ export class Crew {
       create table if not exists gates(seq integer primary key autoincrement, id text unique not null, task_id text not null, run_id text not null, question text not null, options text not null, status text not null, resolution text, created_at integer not null);
       create table if not exists requests(id text primary key, key text not null, name text not null, keep text, at integer not null);
       create table if not exists opened(term text primary key, by_h text not null);`);
-    // 띄우는 사이에 앱이 꺼졌으면 어느 터미널인지 적히지 않았다. 도는 것으로 두면 영영 끝나지 않는다
-    for (const d of this.#all<Dispatch>("select * from dispatches where state='starting'")) this.#lose(d, '띄우는 중에 앱이 꺼졌습니다');
     this.#timer = setInterval(() => void this.tick(), every);
     this.#timer.unref();
   }
@@ -124,10 +130,13 @@ export class Crew {
     if (this.#above(term).has(rid)) throw new No('run_not_allowed', '본인에게 일을 맡긴 묶음은 쥘 수 없습니다. 도울 워커가 필요하면 worker-start 를 그대로 쓰십시오.');
     const other = this.#all<{ term: string }>('select term from helm where run_id=? and term<>?', rid, term).find((h) => live.has(h.term));
     if (other) throw new No('run_in_use', `${other.term} 이 지휘하고 있는 묶음입니다. 그 세션이 끝나야 이어받을 수 있습니다.`);
+    // 앞 세션이 읽지 못한 보고와 물음도 이어받는다. 두면 아무도 읽지 않는다
+    const left = this.#all<{ id: string }>('select id from mail where read_at is null and to_h in (select term from helm where run_id=? and term<>?) and from_h in (select term from dispatches where run_id=?)', rid, term, rid);
     this.#both(() => {
       this.#do('delete from helm where term=? or run_id=?', term, rid);
       this.#do('insert into helm(term,run_id,at) values(?,?,?)', term, rid, Date.now());
     });
+    this.#mail.forward(left.map((x) => x.id), term);
     return r;
   }
   /** 이 터미널에 일을 맡긴 묶음과 그 위의 묶음들 */
@@ -212,12 +221,15 @@ export class Crew {
       if (this.dispatchOf(again.task_id)!.id !== again.id) throw new No('invalid_argument', '--retry-of 는 가장 최근 시도여야 합니다.');
       if (again.fails >= BREAK) throw new No('circuit_broken', `${BREAK}번 잇달아 실패해 멈췄습니다. 은석님께 알리고, 다시 하라 하시면 task-update --status ready 로 새로 시작하십시오.`);
     }
+    const open = o.task ? this.#undecided(o.task) : undefined;
+    if (open) throw new No('task_not_startable', `먼저 정할 것이 있습니다: ${open.question} (${open.id}). 정해지면 gate-resolve 로 적은 뒤 시작하십시오.`);
     if (rid) this.#spare(rid);
     if (!rid) { rid = this.runCreate(o.from, o.title || o.spec!.trim().split('\n')[0].slice(0, 120)).id; made = true; }
     const task = o.task ? this.task(o.task) : this.taskCreate(rid, { spec: o.spec!, title: o.title, parent: o.parent });
     if (!(task.status === 'ready' || (again && ['failed', 'blocked'].includes(task.status) && !active(again)))) throw new No('task_not_startable', `지금 시작할 수 없는 할 일입니다(${task.status}).${task.status === 'pending' ? ' 먼저 끝나야 할 일이 있습니다.' : ''}`);
 
     const did = id('ctx'), now = Date.now();
+    this.#starting.add(did);
     this.#both(() => {
       this.#do('insert into dispatches(id,task_id,run_id,boss,term,agent,model,effort,folder,child,state,keep_open,depth,brief,fails,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         did, task.id, rid, o.from, '', o.agent, o.model, o.effort, '', o.child ? 1 : 0, 'starting', o.keep ? 1 : 0, depth, brief({ from: o.from, task, did, agent: o.agent, model: o.model, effort: o.effort, deeper: depth < DEEP }), again?.fails ?? 0, now);
@@ -226,12 +238,16 @@ export class Crew {
     const file = this.#file(did);
     try {
       writeFileSync(file, this.dispatch(did).brief, { mode: 0o600 });
-      const folder = await o.place();
-      this.#do('update dispatches set folder=? where id=?', folder, did);
-      const term = await this.#room.open({ folder, title: task.title, line: line(o.agent, { model: o.model, effort: o.effort, many: true }, file), agent: true });
+      const folder = await o.place(), term = `term_${randomUUID()}`;
+      // 열기 전에 적는다. 여는 사이에 앱이 꺼지면 이 번호로 찾아 잇는다
+      this.#do('update dispatches set folder=?, term=? where id=?', folder, term, did);
       this.opened(term, o.from);
-      this.#do("update dispatches set term=?, state='ready' where id=? and state='starting'", term, did);
-    } catch (e) { this.#lose(this.dispatch(did), `띄우지 못했습니다: ${(e as Error).message}`); }
+      await this.#room.open({ id: term, folder, title: task.title, line: line(o.agent, { model: o.model, effort: o.effort, many: true }, file), agent: true });
+      this.#do("update dispatches set state='ready' where id=? and state='starting'", did);
+    } catch (e) {
+      if (!this.#room.row(this.dispatch(did).term)) this.#do("update dispatches set term='' where id=?", did);
+      this.#lose(this.dispatch(did), `띄우지 못했습니다: ${(e as Error).message}`);
+    } finally { this.#starting.delete(did); }
     return { d: this.dispatch(did), made };
   }
   #file = (did: string) => join(stateDir('crew'), `${did}.txt`);
@@ -267,7 +283,18 @@ export class Crew {
   #lose(d: Dispatch, why: string): void {
     const fails = d.fails + 1;
     this.#do('update dispatches set fails=? where id=?', fails, d.id);
-    this.#settle(d, 'failed', fails >= BREAK ? 'failed' : 'ready', { error: why });
+    this.#settle(d, 'failed', fails >= BREAK ? 'failed' : this.#undecided(d.task_id) ? 'blocked' : 'ready', { error: why });
+  }
+  /** 이 할 일에 걸려 아직 정하지 않은 것 */
+  #undecided(tid: string): Gate | undefined { return this.#one("select * from gates where task_id=? and status='pending' order by seq limit 1", tid); }
+  /** 보고 없이 꺼진 것으로 적은 워커를 은석님이 되살리셨다. 그사이 다시 맡기지 않았으면 하던 일을 잇는 것으로 되돌린다 */
+  #again(d: Dispatch): boolean {
+    if (d.state !== 'failed' || d.report || this.dispatchOf(d.task_id)?.id !== d.id || !['ready', 'blocked', 'failed'].includes(this.task(d.task_id).status)) return false;
+    this.#both(() => {
+      this.#do("update dispatches set state='ready', settled_at=null, error=null, fails=max(0,fails-1), warned=0 where id=?", d.id);
+      this.#status(d.task_id, 'dispatched');
+    });
+    return true;
   }
   /** worker_done 을 받아 적는다. 누가 보냈는지, 아직 끝나지 않은 일인지 본 뒤에만 바꾼다 */
   report(from: string, o: { dispatch?: string; task?: string; outcome: 'succeeded' | 'failed'; text: string }, post: (d: Dispatch) => string): Dispatch {
@@ -275,7 +302,7 @@ export class Crew {
     if (!d) throw new No('dispatch_not_found', '이 터미널에 맡겨진 일이 없습니다.');
     if (d.term !== from) throw new No('dispatch_sender_mismatch', `${d.id} 를 맡은 터미널이 아닙니다.`);
     if (o.task && o.task !== d.task_id) throw new No('invalid_argument', `${d.id} 의 할 일은 ${d.task_id} 입니다.`);
-    if (!active(d)) throw new No('dispatch_already_settled', `이미 끝난 맡김입니다(${d.state}). 보고는 한 번만 보냅니다. 더 알릴 것이 있으면 --type status 로 보내십시오.`);
+    if (!active(d) && !this.#again(d)) throw new No('dispatch_already_settled', `이미 끝난 맡김입니다(${d.state}). 보고는 한 번만 보냅니다. 더 알릴 것이 있으면 --type status 로 보내십시오.`);
     this.#settle(d, o.outcome, o.outcome === 'succeeded' ? 'completed' : 'failed', { report: post(d), result: o.text });
     return this.dispatch(d.id);
   }
@@ -290,7 +317,7 @@ export class Crew {
   async stop(did: string): Promise<Dispatch> {
     const d = this.dispatch(did);
     if (!active(d)) throw new No('dispatch_already_settled', `이미 끝난 맡김입니다(${d.state}). 터미널을 닫으려면 worker-release 를 쓰십시오.`);
-    const why = await this.#taken(d, d.created_at);
+    const why = await this.#taken(d, d.created_at) || this.#asking(d);
     if (why) throw new No('worker_in_use', `${why}. 은석님께 여쭙거나, 맡긴 것만 거두려면 worker-abandon 을 쓰십시오.`);
     if (d.term) await this.#shut(d);
     if (!this.#settle(d, 'stopped', 'blocked', { error: '지휘한 세션이 멈췄습니다' })) throw new No('dispatch_already_settled', '멈추는 사이에 보고가 왔습니다. worker-show 로 보십시오.');
@@ -299,8 +326,9 @@ export class Crew {
   /** 은석님이 손대신 칸인가. 그런 칸은 세션이 닫지 않는다 */
   async #taken(d: Dispatch, since: number): Promise<string> {
     const t = (await this.#mail.live()).get(d.term);
-    return t && t.keyed > since ? '은석님이 이 칸에 직접 글을 치셨습니다' : '';
+    return !t ? '' : t.mine ? '은석님이 되살리신 칸입니다' : t.keyed > since ? '은석님이 이 칸에 직접 글을 치셨습니다' : await this.#mail.drafted(t) ? '은석님이 이 칸에 쓰다 만 글이 있습니다' : '';
   }
+  #asking(d: Dispatch): string { const r = this.#room.row(d.term); return r?.state === 'window' || r?.asks ? '은석님의 답을 기다리는 것이 있습니다' : ''; }
   async #shut(d: Dispatch): Promise<void> {
     await this.#room.close(d.term);
     if (this.#room.row(d.term) || (await this.#mail.live()).has(d.term)) throw new No('stop_unknown', '닫으라고 했지만 꺼졌는지 확인하지 못했습니다. worker-show 로 본 뒤 다시 하십시오.');
@@ -312,7 +340,9 @@ export class Crew {
     if (active(d)) throw new No('dispatch_not_settled', '아직 일하고 있습니다. 보고를 기다리거나 worker-stop 으로 멈추십시오.');
     const r = this.#room.row(d.term);
     if (d.released_at || !d.term || (!r && await this.#room.sure())) return { state: 'already_released' };
-    const why = await this.#taken(d, d.settled_at ?? d.created_at) || (!r || r.state === 'working' || r.state === 'background' ? '아직 도는 것이 있습니다' : r.state === 'window' || r.asks ? '은석님의 답을 기다리는 것이 있습니다' : '');
+    const next = this.workerAt(d.term);
+    if (next) return { state: 'retained', reason: `이 칸에서 이어 맡긴 일(${next.id})을 하고 있습니다` };
+    const why = await this.#taken(d, d.settled_at ?? d.created_at) || (!r || r.state === 'working' || r.state === 'background' ? '아직 도는 것이 있습니다' : this.#asking(d));
     if (why) return { state: 'retained', reason: why };
     await this.#shut(d);
     return { state: 'released' };
@@ -358,34 +388,59 @@ export class Crew {
     return n;
   }
 
-  /** 보고 없이 꺼진 워커를 찾아, 다시 맡길 수 있게 하고 지휘한 세션에 알린다 */
+  /** 보고 없이 꺼지거나 멈춘 워커를 찾아 지휘한 세션에 알린다. 꺼진 것은 다시 맡길 수 있게 돌려 둔다 */
   async tick(): Promise<void> {
     if (this.#busy || this.#closed) return;
     this.#busy = true;
     try {
-      const ds = this.#all<Dispatch>("select * from dispatches where state='ready'");
+      const ds = this.#all<Dispatch>("select * from dispatches where state in ('starting','ready') or (state='failed' and report is null and released_at is null and term<>'')").filter((d) => (d.state === 'starting' ? !this.#starting.has(d.id) : d.state === 'ready' || this.#room.row(d.term)));
       if (!ds.length || !await this.#room.sure()) return;
       const live = await this.#mail.live(), now = Date.now();
       for (const d of ds) {
         if (this.#closed) return;
-        const r = this.#room.row(d.term), sid = live.get(d.term)?.sid;
-        if (sid && sid !== d.sid) this.#do('update dispatches set sid=? where id=?', sid, d.id);
-        const bare = r?.state === 'shell' && now - d.created_at > BOOT;
+        const r = this.#room.row(d.term), t = live.get(d.term), title = this.task(d.task_id).title;
+        // 닫혔던 칸을 되살리셨다. 다른 대화가 앉은 것이면 그 워커가 아니다
+        if (d.state === 'failed') { if (t?.sid && (!d.sid || t.sid === d.sid)) this.#again(d); continue; }
+        if (d.state === 'starting') {
+          // 띄우는 사이에 앱이 꺼졌다. 터미널이 떠 있으면 그 워커가 하고 있다. 또 띄우면 같은 일을 둘이 한다
+          if (r) this.#do("update dispatches set state='ready' where id=?", d.id);
+          else await this.#gone(d, '띄우는 중에 앱이 꺼졌습니다');
+          continue;
+        }
+        if (t?.sid && t.sid !== d.sid) this.#do('update dispatches set sid=? where id=?', t.sid, d.id);
+        const bare = r?.state === 'shell' && now - d.created_at > BOOT, told = (bit: number) => this.#do('update dispatches set warned=warned|? where id=?', bit, d.id);
         if (!bare) this.#bare.delete(d.id); else if (!this.#bare.has(d.id)) this.#bare.set(d.id, now);
-        if ((!r && now - d.created_at > 5000) || (bare && now - this.#bare.get(d.id)! > QUIET)) {
-          const why = r ? '워커가 보고 없이 꺼졌습니다' : '워커의 터미널이 보고 없이 닫혔습니다';
-          this.#lose(d, why);
-          await this.#tell(d, `워커가 보고 없이 끝남: ${this.task(d.task_id).title}`, `${why}. 할 일은 ${this.task(d.task_id).status} 로 돌려 두었습니다.\n까닭을 worker-read --dispatch ${d.id} 로 본 뒤, 고쳤으면 worker-start --task ${d.task_id} --retry-of ${d.id} 로 다시 맡기십시오.`);
-        } else if (r && ['cut', 'lost', 'ended'].includes(r.state)) {
+        if ((!r && now - d.created_at > 5000) || (bare && now - this.#bare.get(d.id)! > QUIET)) await this.#gone(d, r ? '워커가 보고 없이 꺼졌습니다' : '워커의 터미널이 보고 없이 닫혔습니다');
+        else if (r && ['cut', 'lost', 'ended'].includes(r.state)) {
           // 은석님이 되살리시면 이어지는 상태라 실패로 적지 않는다. 한 번만 알린다
-          if (!d.warned) await this.#tell(d, `워커가 멈춤: ${this.task(d.task_id).title}`, `${r.line}\n은석님이 앱에서 되살리시면 이어서 합니다. 기다리지 않으려면 worker-abandon --dispatch ${d.id} 로 거두십시오.`);
-          this.#do('update dispatches set warned=1 where id=?', d.id);
-        } else if (d.warned && r?.state === 'working') this.#do('update dispatches set warned=0 where id=?', d.id);
+          if (!(d.warned & CUT)) await this.#tell(d, `워커가 멈춤: ${title}`, `${r.line}\n은석님이 앱에서 되살리시면 이어서 합니다. 기다리지 않으려면 worker-abandon --dispatch ${d.id} 로 거두십시오.`);
+          told(CUT);
+        } else if (r && t && !(d.warned & (REST_TOLD | TALK)) && this.#resting(d, r, t, now)) {
+          const what = r.state === 'window' ? `은석님의 답을 기다리는 창이 떠 있습니다: ${r.line}` : r.state === 'program' ? '화면이 2분 넘게 멎어 있습니다. 다 했거나, 무언가를 묻고 있습니다.' : `차례를 끝냈는데 worker_done 을 보내지 않았습니다.${r.asks ? ` 은석님께 여쭌 것이 있습니다: ${r.line}` : ''}`;
+          await this.#tell(d, `워커가 보고 없이 쉼: ${title}`, `${what}\n맡김은 아직 열려 있습니다. worker-read --dispatch ${d.id} 로 어디까지 했는지 보십시오. 이어 시키려면 send --to dispatch:${d.id}, 그만두려면 worker-stop --dispatch ${d.id} 를 쓰십시오.\n같은 멈춤은 다시 알리지 않습니다.`);
+          // 은석님이 직접 이야기하시는 칸은 차례마다 쉰다. 그때마다 지휘한 세션을 깨우지 않는다
+          told(REST_TOLD | (t.keyed > d.created_at ? TALK : 0));
+        } else if (d.warned && (r?.state === 'working' || (r?.state === 'program' && now - t!.out < 5000))) this.#do('update dispatches set warned=warned&? where id=?', TALK, d.id);
       }
     } catch (e) { if (!this.#closed) console.error(`워커 살피기 실패: ${(e as Error).message}`); } finally { this.#busy = false; }
   }
+  /** 차례를 끝내고 쉬는데 까닭이 보이지 않는가. 묻고 답을 기다리거나, 읽을 편지가 있거나, 도울 워커를 기다리는 것이면 그대로 둔다 */
+  #resting(d: Dispatch, r: { state: string; since: number }, t: DeskTerm, now: number): boolean {
+    const still = (at: number, ms: number) => now - Math.max(at, d.created_at) > ms;
+    if (!(r.state === 'idle' ? still(r.since, REST) : r.state === 'window' ? still(r.since, ASKING) : r.state === 'program' && still(t.out, STILL))) return false;
+    if (r.state === 'window') return true;
+    return !this.#one('select 1 from mail where to_h=? and read_at is null', d.term)
+      && !this.#one(`select 1 from mail m where from_h=? and created_at>=? and type in ('question','escalation','decision_gate') and coalesce(payload,'') not like '%"by":"ADE"%' and not exists(select 1 from mail a where a.to_h=m.from_h and a.seq>m.seq)`, d.term, d.created_at)
+      && !this.#one(`select 1 from dispatches where boss=? and ${ACTIVE}`, d.term);
+  }
+  async #gone(d: Dispatch, why: string): Promise<void> {
+    this.#lose(d, why);
+    const { title, status } = this.task(d.task_id), open = this.#undecided(d.task_id);
+    await this.#tell(d, `워커가 보고 없이 끝남: ${title}`, `${why}. 할 일은 ${status} 로 돌려 두었습니다.\n까닭을 worker-read --dispatch ${d.id} 로 본 뒤, ${open ? `${open.id} 가 정해지면` : '고쳤으면'} worker-start --task ${d.task_id} --retry-of ${d.id} 로 다시 맡기십시오.`);
+  }
+  /** 워커 대신 앱이 쓰는 편지. by 로 워커가 쓴 것과 가른다 */
   async #tell(d: Dispatch, subject: string, body: string): Promise<void> {
-    this.#mail.add({ from: d.term, to: await this.bossOf(d), subject, body, type: 'escalation', priority: 'high', payload: JSON.stringify({ taskId: d.task_id, dispatchId: d.id }) });
+    this.#mail.add({ from: d.term, to: await this.bossOf(d), subject, body, type: 'escalation', priority: 'high', payload: JSON.stringify({ taskId: d.task_id, dispatchId: d.id, by: 'ADE' }) });
   }
 }
 

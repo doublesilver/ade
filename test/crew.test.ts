@@ -222,3 +222,155 @@ test('이미 있던 편지함에 표를 더해도 편지는 그대로다', async
   assert.equal((await s.ok([O, 'check'], { from: B })).messages[0].subject, '전에 온 편지');
   assert.equal((await start(s, ['--spec', 'x'])).state, 'ready');
 });
+
+/** Claude 의 입력 칸 */
+const box = (draft = '') => `⏺ 다 했습니다\n${'─'.repeat(40)}\n❯ ${draft}\n${'─'.repeat(40)}`;
+const ago = (s: Stage, d: { dispatchId: string }, ms: number) => s.crew().db.prepare('update dispatches set created_at=created_at-? where id=?').run(ms, d.dispatchId);
+const drop = (s: Stage, id: string) => s.terms.splice(s.terms.findIndex((x) => x.id === id), 1);
+const mails = async (s: Stage, from = A) => (await s.ok([O, 'check'], { from })).messages as { type: string; subject: string; body: string; from: string }[];
+
+test('쓰다 만 글이 있는 칸은 닫지 않는다. 보고가 오기 전에 쓰기 시작하셨어도 같다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), v = await start(s, ['--spec', 'y']), release = (d: { dispatchId: string }) => s.ok([O, 'worker-release', '--dispatch', d.dispatchId]), term = s.terms.find((x) => x.id === w.terminal)!;
+  term.keyed = Date.now() - 5000;
+  s.crew().db.prepare('update dispatches set created_at=created_at-10000').run();
+  s.screens.set(w.terminal, box('아 그리고 하나 더'));
+  await s.ok(done(w), { from: w.terminal });
+  assert.deepEqual([(await release(w)).state, s.seen.closed], ['retained', []]);
+  // 우리가 넣어 둔 우편 알림은 쓰다 만 글이 아니다
+  s.screens.set(w.terminal, box(`You have 1 orchestration message. Run \`orca orchestration check --terminal ${w.terminal}\`.`));
+  assert.equal((await release(w)).state, 'released');
+  // 입력 칸을 읽을 수 없는 프로그램은 마지막에 치신 것이 Enter 였는지로 안다
+  const other = s.terms.find((x) => x.id === v.terminal)!;
+  Object.assign(other, { sid: null, half: true });
+  await s.ok(done(v), { from: v.terminal });
+  assert.equal((await release(v)).state, 'retained');
+  other.half = false;
+  assert.equal((await release(v)).state, 'released');
+});
+
+test('이어 맡긴 일이 도는 칸은 앞 번호로 닫히지 않는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), as = { from: w.terminal };
+  await s.ok(done(w), as);
+  const n = await s.ok([O, 'send', '--to', `dispatch:${w.dispatchId}`, '--subject', '하나 더', '--body', '이것도']), r = await s.ok([O, 'worker-release', '--dispatch', w.dispatchId]);
+  assert.equal(r.state, 'retained');
+  assert.match(r.reason, new RegExp(n.dispatchId));
+  assert.deepEqual(s.seen.closed, []);
+});
+
+test('은석님의 답을 기다리는 워커는 멈추지 않는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), stop = () => s.code([O, 'worker-stop', '--dispatch', w.dispatchId]);
+  for (const face of [{ state: 'window' as const }, { state: 'idle' as const, asks: 1 }]) { s.seen.rows.set(w.terminal, face); assert.equal(await stop(), 'worker_in_use'); }
+  s.seen.rows.set(w.terminal, { state: 'working' });
+  assert.equal(await stop(), '');
+});
+
+test('보고 없이 차례를 끝낸 워커는 한 번 알린다. 기다리는 것이 있어 쉬는 것은 알리지 않는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), as = { from: w.terminal }, long = Date.now() - 60_000, tick = async () => { await s.crew().tick(); return mails(s); };
+  const rest = (o = {}) => s.seen.rows.set(w.terminal, { state: 'idle', since: long, ...o });
+  rest({ since: Date.now() });
+  ago(s, w, 60_000);
+  assert.deepEqual(await tick(), [], '방금 쉬기 시작한 것은 다음 말로 넘어가는 틈일 수 있다');
+  rest();
+  // 묻고 답을 기다리는 중
+  const { messageId } = await s.ok([O, 'ask', '--question', '어느 쪽입니까?'], as);
+  assert.deepEqual((await tick()).map((m) => m.type), ['question']);
+  await s.ok([O, 'reply', '--id', messageId, '--body', '왼쪽']);
+  assert.deepEqual(await tick(), [], '답을 아직 읽지 않았다');
+  await mails(s, w.terminal);
+  const [m, ...more] = await tick();
+  assert.deepEqual([m.type, m.from, more], ['escalation', w.terminal, []]);
+  assert.match(m.body, new RegExp(`worker-read --dispatch ${w.dispatchId}`));
+  assert.deepEqual(await tick(), [], '같은 멈춤은 다시 알리지 않는다');
+  // 다시 일하다 또 멈추면 다시 알린다
+  s.seen.rows.set(w.terminal, { state: 'working' });
+  assert.deepEqual(await tick(), []);
+  rest({ asks: 1, line: '지울까요?' });
+  assert.match((await tick())[0].body, /지울까요\?/);
+  // 도울 워커를 기다리는 중
+  s.seen.rows.set(w.terminal, { state: 'working' });
+  await tick();
+  const h = await start(s, ['--spec', 'z'], as);
+  rest();
+  assert.deepEqual(await tick(), []);
+  await s.ok(done(h), { from: h.terminal });
+  await mails(s, w.terminal);
+  assert.equal((await tick()).length, 1);
+  // 은석님이 직접 이야기하시는 칸은 차례마다 알리지 않는다
+  s.terms.find((x) => x.id === w.terminal)!.keyed = Date.now();
+  for (const n of [1, 0]) { s.seen.rows.set(w.terminal, { state: 'working' }); await tick(); rest(); assert.equal((await tick()).length, n); }
+  assert.equal((await s.ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, 'ready', '맡김은 열어 둔다');
+});
+
+test('답을 기다리는 창이 뜬 워커와 화면이 멎은 Codex 도 알린다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), v = await start(s, ['--spec', 'y']), tick = async () => { await s.crew().tick(); return mails(s); };
+  ago(s, w, 600_000); ago(s, v, 600_000);
+  s.seen.rows.set(w.terminal, { state: 'window', since: Date.now() - 90_000, line: '이 명령을 실행할까요?' });
+  s.seen.rows.set(v.terminal, { state: 'program' });
+  s.terms.find((x) => x.id === v.terminal)!.out = Date.now();
+  assert.deepEqual((await tick()).map((m) => [m.from, /실행할까요/.test(m.body)]), [[w.terminal, true]]);
+  s.terms.find((x) => x.id === v.terminal)!.out = Date.now() - 180_000;
+  assert.deepEqual((await tick()).map((m) => m.from), [v.terminal]);
+  assert.deepEqual(await tick(), []);
+});
+
+test('띄우는 중에 앱이 꺼져도 같은 일을 두 번 띄우지 않는다', async (t) => {
+  const s = await stage(t), open = s.room.open;
+  let id = '';
+  s.room.open = async (o) => { id = await open(o); return new Promise<string>(() => {}); };
+  const going = s.start([O, 'worker-start', '--worktree', 'current', '--spec', '돈 계산']);
+  while (!id) await new Promise((ok) => setTimeout(ok, 20));
+  await s.restart();
+  s.room.open = open;
+  assert.equal((await going.done).code, 1);
+  await s.crew().tick();
+  const [d] = (await s.ok([O, 'worker-list'])).workers, run = s.crew().dispatch(d.dispatchId).run_id;
+  assert.deepEqual([d.state, d.terminal, await status(s, run)], ['ready', id, { '돈 계산': 'dispatched' }]);
+  assert.equal(await s.code([O, 'worker-start', '--worktree', 'current', '--task', d.taskId, '--retry-of', d.dispatchId]), 'task_not_startable');
+  assert.equal(await s.code(done(d), { from: id }), '');
+  // 터미널이 열리기 전에 꺼졌으면 다시 맡길 수 있다
+  s.room.open = () => new Promise<string>(() => {});
+  const lost = s.start([O, 'worker-start', '--worktree', 'current', '--spec', '둘째']);
+  while (!(await s.ok([O, 'worker-list'])).workers.some((x: { state: string }) => x.state === 'starting')) await new Promise((ok) => setTimeout(ok, 20));
+  await s.restart();
+  s.room.open = open;
+  await lost.done;
+  await s.crew().tick();
+  assert.deepEqual(await status(s, run), { '돈 계산': 'completed', 둘째: 'ready' });
+});
+
+test('정하지 않은 결정문이 있으면 워커가 꺼져도 다시 시작하지 않는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', '배포']), again = () => s.code([O, 'worker-start', '--worktree', 'current', '--task', w.taskId, '--retry-of', w.dispatchId]);
+  const g = await s.ok([O, 'gate-create', '--task', w.taskId, '--question', '운영에 배포할까요?', '--options', '예,아니오']);
+  ago(s, w, 60_000);
+  drop(s, w.terminal);
+  await s.crew().tick();
+  assert.deepEqual([await status(s, w.runId), await again()], [{ 배포: 'blocked' }, 'task_not_startable']);
+  await s.ok([O, 'task-update', '--id', w.taskId, '--status', 'ready']);
+  assert.equal(await again(), 'task_not_startable', '상태를 손으로 고쳐도 정하기 전에는 시작하지 않는다');
+  await s.ok([O, 'gate-resolve', '--id', g.gateId, '--resolution', '예']);
+  assert.equal(await again(), '');
+});
+
+test('닫혔던 워커가 같은 칸으로 돌아오면 하던 일을 잇고 보고할 수 있다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), v = await start(s, ['--spec', 'y']), gone = [w, v].map((d) => s.terms.find((x) => x.id === d.terminal)!);
+  for (const d of [w, v]) { ago(s, d, 60_000); drop(s, d.terminal); }
+  await s.crew().tick();
+  assert.deepEqual(await status(s, w.runId), { x: 'ready', y: 'ready' });
+  // y 는 그사이 다른 워커에게 맡겼다
+  const next = await start(s, ['--task', v.taskId, '--retry-of', v.dispatchId]);
+  s.terms.push(...gone);
+  await s.crew().tick();
+  assert.deepEqual([await status(s, w.runId), s.crew().dispatch(w.dispatchId).fails], [{ x: 'dispatched', y: 'dispatched' }, 0]);
+  assert.equal(await s.code(done(w), { from: w.terminal }), '');
+  assert.equal(await s.code(done(v), { from: v.terminal }), 'dispatch_already_settled');
+  assert.equal(await s.code(done(next), { from: next.terminal }), '');
+});
+
+test('묶음을 이어받으면 앞 세션이 못 읽은 보고도 넘어온다', async (t) => {
+  const s = await stage(t), r = await s.ok([O, 'run-create', '--objective', '밤새 할 일'], { from: B }), w = await start(s, ['--spec', 'x'], { from: B });
+  await s.ok([O, 'send', '--to', B, '--subject', '다른 이야기']);
+  drop(s, B);
+  await s.ok(done(w), { from: w.terminal });
+  await s.ok([O, 'run-use', r.runId]);
+  assert.deepEqual((await mails(s)).map((m) => [m.type, m.from]), [['worker_done', w.terminal]], '그 묶음의 것만 넘어온다');
+});

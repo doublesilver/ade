@@ -14,8 +14,8 @@ export type Screen = {
   wide: number; high: number;
   /** 확인창이 떠 있으면 크롬이 그림을 주지 않아 null 이다 */
   jpeg: Buffer | null;
-  /** 페이지가 띄운 확인창 */
-  dialog: { type: string; message: string } | null;
+  /** 페이지가 띄운 확인창. 떴는지 묻지 못했으면 없다 */
+  dialog?: { type: string; message: string } | null;
 };
 /** 세션이 지금 쓰는 탭이 맨 앞이다 */
 const own = (terminal: string): Page[] => pages().filter((p) => p.owner === terminal).sort((a, b) => b.at - a.at || a.seq - b.seq);
@@ -34,9 +34,9 @@ export async function screen(terminal: string, want = '', quality = 70): Promise
     ]);
     const { clientWidth: wide = 0, clientHeight: high = 0 } = size?.cssLayoutViewport ?? {};
     // 창의 글은 그 탭에 먼저 붙어 있던 데몬만 안다
-    const d = shot || !page.ab ? null : (await ab(page, ['dialog', 'status'], 5000).catch(() => null))?.data;
+    const d = shot || !page.ab ? null : await ab(page, ['dialog', 'status'], 5000).then((r) => r.data, () => null);
     return {
-      page: page.id, profile: page.profile, url, title, wide, high, jpeg: shot ? Buffer.from(shot.data, 'base64') : null, dialog: d?.hasDialog ? { type: String(d.type), message: String(d.message ?? '') } : null,
+      page: page.id, profile: page.profile, url, title, wide, high, jpeg: shot ? Buffer.from(shot.data, 'base64') : null, dialog: d?.hasDialog ? { type: String(d.type), message: String(d.message ?? '') } : shot || d ? null : undefined,
       tabs: all.sort((a, b) => a.seq - b.seq).map((p) => ({ page: p.id, url: infos.get(p.target)!.url, title: infos.get(p.target)!.title })),
     };
   } catch { return null; } finally { chrome.cdp.close(); }

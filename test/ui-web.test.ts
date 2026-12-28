@@ -87,6 +87,11 @@ test('확인창에 답하고, 새 창으로 열린 탭을 고르고, 주소를 �
   await tap(200, 325);
   await c.until(`document.querySelector('#web .empty').innerText.includes('이 페이지가 확인창을 띄웠습니다: 「지울까요?」')`, 15_000);
   await shot('02-dialog');
+  // 맥이 바빠 창이 떴는지 묻지 못한 동안에도 답할 단추는 그대로 있다
+  await c.js(`window.real = window.fetch; window.asked = 0; window.fetch = (u, o) => (String(u).startsWith('/api/web?') ? window.real(u, o).then((x) => x.json()).then(({ dialog, ...r }) => (window.asked++, Response.json(r))) : window.real(u, o))`);
+  await c.until('window.asked > 1', 15_000);
+  assert.equal(await c.js(`document.querySelectorAll('#web .empty button').length`), 2);
+  await c.js('window.fetch = window.real');
   await p.press('확인', '#web .empty');
   await wait(async () => await head(a).catch(() => '') === '지움', '확인창에 답함', 15_000);
   await c.until(`!document.querySelector('#web .empty').checkVisibility()`, 15_000);

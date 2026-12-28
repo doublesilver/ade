@@ -97,6 +97,13 @@ export class Mail {
     const [solid, plain] = await Promise.all([this.#desk.text(id, LINES, true), this.#desk.text(id, LINES)]);
     return prompt(solid, plain);
   }
+  /** terminal send 로 글만 넣고 Enter 는 아직인 입력칸의 모습(빈칸을 뺀 것) */
+  readonly left = new Map<string, string>();
+  /** 은석님이 쓰다 만 글이 있는가. 치신 때만 보면, 보고가 오기 전에 쓰기 시작하신 글을 놓친다 */
+  async drafted(t: DeskTerm): Promise<boolean> {
+    const draft = t.sid ? (await this.look(t.id)).draft : null, box = squeeze(draft ?? '');
+    return draft === null ? !!t.half : !!box && !ours(box, t.id) && box !== this.left.get(t.id);
+  }
   /** 알림 글은 넣었는데 Enter 를 아직 못 친 터미널인가 */
   unsent(id: string): boolean { return this.#all('select 1 from unsent where id=?', id).length > 0; }
   /** 지금 글을 넣으면 안 되는 까닭. 자판을 멈추신 지 오래여도, 입력칸에 글이 있으면 넣지 않는다 */
@@ -132,6 +139,11 @@ export class Mail {
     return rows;
   }
   read(id: string): void { this.#run('update mail set read_at=? where id=? and read_at is null', Date.now(), id); }
+  /** 안 읽은 편지의 받는 이를 바꾸고, 새 받는 이에게 알린다 */
+  forward(ids: string[], to: string): void {
+    for (const id of ids) this.#run('update mail set to_h=?, notified_at=null where id=? and read_at is null', to, id);
+    if (ids.length) void this.poke(to);
+  }
   giveBack(ids: string[]): void { if (!this.#closed) for (const id of ids) this.#run('update mail set read_at=null where id=?', id); }
   /** 읽음 처리 없이 최신순 */
   history(to: string | null, limit: number): Letter[] {

@@ -20,6 +20,11 @@ export type Meta = {
   born: number;
   /** 마지막으로 이 터미널을 보신 때 */
   seen: number;
+  /** 은석님이 마지막으로 치시거나 답하신 때와, 그때 치신 글을 보내지 않으셨는가. 세션이 이 칸을 닫아도 되는지 가릴 때 본다 */
+  typed?: number;
+  half?: boolean;
+  /** 은석님이 「닫은 세션」에서 되살리신 칸 */
+  mine?: boolean;
   /** 일하던 Claude 가 꺼진 때. 다시 뜨거나 은석님이 그 셸을 만지시면 지운다 */
   cut?: number;
   /** 오르카에서 옮겨 온 것이면 거기서의 칸 번호 */

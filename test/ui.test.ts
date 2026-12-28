@@ -77,7 +77,7 @@ test('세션 글에 섞인 태그는 글자로만 보인다', async () => {
   await say(a, `나쁜 글 ${BAD}`);
   await wait(() => card(a)?.title === BAD, '나쁜 제목');
   await c.until(`document.querySelector('#ask-card h2')?.textContent.includes('onerror')`);
-  assert.deepEqual(await c.js(`[document.title, document.querySelectorAll('img, .card script').length]`), ['ADE', 0]);
+  assert.deepEqual(await c.js(`[document.title, document.querySelectorAll('img:not(#web img), .card script').length]`), ['ADE', 0]);
   assert.deepEqual(c.errors, []);
 });
 

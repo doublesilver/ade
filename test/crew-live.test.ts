@@ -80,3 +80,45 @@ test('봇: 목록에 보이고, 꺼져 있는 봇에게 말을 걸면 띄워서 
   assert.equal((await json(['bot', 'chats', '--bot', '없음'])).error.code, 'bot_not_found');
   assert.match((await orca(['bot', 'create'])).err, /봇 자리에서/);
 });
+
+const done = (w: { dispatchId: string; terminal: string }) => wait(async () => (await ok([O, 'worker-show', '--dispatch', w.dispatchId])).state === 'succeeded' && row(w.terminal)?.state === 'idle', '보고하고 쉼', 20_000);
+
+test('닫으신 워커를 되살리시면 같은 번호로 돌아와, 하던 일을 잇고 보고한다', { timeout: 60_000 }, async () => {
+  const w = await ok([O, 'worker-start', '--worktree', 'current', '--spec', '오래 하는 일']), state = async () => (await ok([O, 'worker-show', '--dispatch', w.dispatchId])).state;
+  await wait(() => row(w.terminal)?.state === 'working', '일하는 중');
+  await hub.close(w.terminal, true);
+  await wait(async () => await state() === 'failed', '꺼진 것으로 적힘', 20_000);
+  assert.equal((await hub.reopen(w.terminal))?.term, w.terminal);
+  await wait(() => row(w.terminal)?.state === 'idle', '되살아남', 20_000);
+  await wait(async () => await state() === 'ready', '하던 일을 이음', 10_000);
+  // 되살리신 칸을 지휘한 세션이 도로 닫지 않는다
+  assert.equal((await json([O, 'worker-stop', '--dispatch', w.dispatchId])).error.code, 'worker_in_use');
+  const said = await json([O, 'send', '--type', 'worker_done', '--subject', '끝', '--body', '이어서 했습니다', '--task-id', w.taskId, '--dispatch-id', w.dispatchId], { from: w.terminal });
+  assert.equal(said.result?.lifecycle, 'completed', JSON.stringify(said));
+  assert.equal((await ok([O, 'worker-release', '--dispatch', w.dispatchId])).state, 'retained');
+  await hub.close(w.terminal, true);
+});
+
+test('은석님이 쓰시던 칸은 앱을 껐다 켜도 닫지 않는다', { timeout: 90_000 }, async () => {
+  const { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts'), type = async (t: string, d: string) => { hub.touch(t, d); await r.terms.type(t, d); };
+  const [w, v] = await Promise.all([1, 2].map(() => ok([O, 'worker-start', '--worktree', 'current', '--spec', '보고까지 하십시오']))), shell = (await ok(['terminal', 'create', '--title', '셸'])).terminal.handle;
+  await done(w);
+  await done(v);
+  // 하나는 쓰다 마셨고, 하나는 카드로 답하셨다
+  await type(w.terminal, '여기');
+  await type(w.terminal, ' 이어서');
+  assert.equal((await hub.answer({ term: v.terminal, sid: row(v.terminal)!.sid, ids: [], text: '하나 더 해 주세요' })).how, 'sent');
+  await wait(() => row(v.terminal)?.state === 'idle', '답을 받고 쉼');
+  await type(shell, 'psql -c "긴 질의');
+  server.close();
+  hub.stop();
+  const terms = new Terms(), next = new Hub(terms);
+  next.start();
+  await next.first();
+  server = await serveCli(sock, next.desk, { watchMs: 500 });
+  try {
+    for (const d of [w, v]) assert.equal((await ok([O, 'worker-release', '--dispatch', d.dispatchId])).state, 'retained');
+    assert.equal((await json(['terminal', 'close', '--terminal', shell])).error.code, 'terminal_busy');
+    assert.deepEqual((await next.desk.list()).filter((t) => [w.terminal, shell].includes(t.id)).map((t) => t.half), [true, true]);
+  } finally { next.stop(); terms.close(); }
+});

@@ -23,7 +23,7 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
     ...desk, autos,
     open: async (o) => {
       if (seen.fail) throw new Error(seen.fail);
-      const id = `term_${randomUUID()}`;
+      const id = o.id ?? `term_${randomUUID()}`;
       seen.opened.push({ ...o, id });
       terms.push({ id, title: o.title ?? '셸', folder: o.folder, branch: '', tab: terms.find((t) => t.id === o.near)?.tab ?? id, sid: o.agent ? `sid-${id}` : null, pid: 1, busy: false, out: 1, keyed: 0 });
       seen.rows.set(id, { state: o.agent ? 'idle' : 'shell' });
@@ -66,13 +66,15 @@ export async function stage(t: TestContext) {
   mkdirSync(state);
   mkdirSync(join(dir, 'projects'));
   const terms: DeskTerm[] = [A, B].map((id, i) => ({ id, title: '가나'[i], folder: dir, branch: '', tab: `tab${i}`, sid: `s${i}`, pid: 1, busy: false, out: 1, keyed: 0 })), typed: { id: string; d: string }[] = [];
-  const f = fake({ list: async () => terms.slice(), hold: async () => '', text: async () => '화면', type: async (id, d) => { typed.push({ id, d }); } }, terms);
+  /** 화면을 정해 둔 터미널 */
+  const screens = new Map<string, string>();
+  const f = fake({ list: async () => terms.slice(), hold: async () => '', text: async (id) => screens.get(id) ?? '화면', type: async (id, d) => { typed.push({ id, d }); } }, terms);
   const sock = join(state, 'cli.sock');
   let server = await serveCli(sock, f.room, { watchMs: 3600_000 });
   const c = caller({ cwd: dir, from: A, env: { ADE_SOCK: sock, ADE_REAL_ORCA: join(dir, 'none') } });
   t.after(() => { c.kill(); server.close(); });
   return {
-    dir, terms, typed, ...f, ...c, crew: () => server.crew, mail: () => server.mail,
+    dir, terms, typed, screens, ...f, ...c, crew: () => server.crew, mail: () => server.mail,
     restart: async () => { server.close(); server = await serveCli(sock, f.room, { watchMs: 3600_000 }); },
     /** 실패의 갈래. 됐으면 '' */
     code: async (args: string[], o?: How): Promise<string> => (await c.json(args, o)).error?.code ?? '',

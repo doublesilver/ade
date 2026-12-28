@@ -91,6 +91,8 @@ export class WebView {
     if (r.error) return this.#draw(r.error);
     // 고르신 탭이 닫혔으면 세션이 쓰는 탭으로 돌아간다
     if (this.#want && r.page !== this.#want) this.#want = '';
+    // 창이 떴는지 묻지 못했으면 앞서 안 것을 둔다. 답하시려는데 단추가 사라지면 안 된다
+    if (!r.jpeg && r.dialog === undefined && r.page === this.#now?.page) r.dialog = this.#now.dialog;
     this.#now = r;
     if (document.activeElement !== this.#url) this.#url.value = /^about:blank$/.test(r.url) ? '' : r.url;
     if (r.jpeg) this.#img.src = `data:image/jpeg;base64,${r.jpeg}`;

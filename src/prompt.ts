@@ -36,6 +36,13 @@ export function prompt(solid: string, plain = solid): Prompt {
   };
 }
 
+/** d 를 치신 뒤 보내지 않은 글이 남았는가. 입력 칸을 읽을 수 없는 셸이나 프로그램에서 쓴다. was 는 치시기 전의 답 */
+export function halfway(d: string, was: boolean): boolean {
+  // 붙여 넣은 글 속의 줄바꿈과 ⌥Enter 는 보낸 것이 아니고, 화살표 같은 것은 글이 아니다
+  const s = d.replace(/\x1b\[200~[\s\S]*?\x1b\[201~|\x1b\r/g, 'x').replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)/g, ''), sent = Math.max(...['\r', '\x03', '\x15'].map((c) => s.lastIndexOf(c)));
+  return /[^\x00-\x1f\x7f]/.test(s.slice(sent + 1)) || (sent < 0 && was);
+}
+
 const lines = new Map<string, Promise<unknown>>();
 /** 한 터미널에 기계가 글을 넣는 일은 한 번에 하나씩만 한다. 답과 우편 알림이 함께 들어가면 글이 섞인다 */
 export function inTurn<T>(term: string, f: () => Promise<T>): Promise<T> {

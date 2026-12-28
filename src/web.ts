@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { screen } from './browser/stream.ts';
 
 /** 화면에 보일 것. 연 화면이 없으면 page 가 비어 있다 */
-export type Web = { page: string; url: string; title: string; tabs: { page: string; url: string; title: string }[]; wide: number; high: number; jpeg: string; dialog: { type: string; message: string } | null };
+export type Web = { page: string; url: string; title: string; tabs: { page: string; url: string; title: string }[]; wide: number; high: number; jpeg: string; dialog?: { type: string; message: string } | null };
 export async function web(term: string, page: string): Promise<Web> {
   const s = await screen(term, page);
   return s ? { page: s.page, url: s.url, title: s.title, tabs: s.tabs, wide: s.wide, high: s.high, jpeg: s.jpeg?.toString('base64') ?? '', dialog: s.dialog } : { page: '', url: '', title: '', tabs: [], wide: 0, high: 0, jpeg: '', dialog: null };

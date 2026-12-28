@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { prompt } from '../src/prompt.ts';
+import { halfway, prompt } from '../src/prompt.ts';
 import { clean, send, type Door } from '../src/send.ts';
 import { LEAD, lead } from '../src/words.ts';
 import { rig } from './rig.ts';
@@ -159,4 +159,10 @@ test('한 터미널에 둘을 함께 보내도 글이 섞이지 않는다', asyn
   const t = await r.claude(), all = ['첫째 답', '둘째 답', '셋째 답'];
   assert.deepEqual((await Promise.all(all.map((s) => answer(t, s)))).map((x) => x.how), ['sent', 'sent', 'sent']);
   assert.deepEqual(said(t), all);
+});
+
+test('치신 글을 보내셨는지: Enter·⌃C·⌃U 뒤에는 남은 글이 없고, 화살표나 붙여 넣은 글 속의 줄바꿈은 세지 않는다', () => {
+  const after = (...keys: string[]) => keys.reduce((was, d) => halfway(d, was), false);
+  for (const keys of [['ls'], ['ls', '\x1b[D'], ['ls\r', 'c'], ['\x1b[200~한 줄\r두 줄\x1b[201~'], ['가', '\x1b\r'], ['ls\r', '\x1bb', 'x', '\x1b[97;1:3u']]) assert.equal(after(...keys), true, JSON.stringify(keys));
+  for (const keys of [['ls\r'], ['ls', '\r'], ['ls', '\x03'], ['ls', '\x15'], ['\x1b[A'], ['\x1b'], ['\x1b[200~가\r나\x1b[201~', '\r']]) assert.equal(after(...keys), false, JSON.stringify(keys));
 });

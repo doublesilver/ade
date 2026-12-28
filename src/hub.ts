@@ -14,7 +14,7 @@ import { command, spec, typeWhenReady } from './launch.ts';
 import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
-import { inTurn } from './prompt.ts';
+import { halfway, inTurn } from './prompt.ts';
 import { send, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
@@ -59,7 +59,7 @@ export type View = {
 export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
 export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
-export type Open = { folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
+export type Open = { id?: string; folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
   /** 봇을 띄울 때 그 이름 */
   bot?: string;
   /** 자동 처리가 띄울 때: 그 이름과 셸에 칠 줄 */
@@ -96,6 +96,9 @@ export class Hub {
   readonly terms: Terms;
   /** 은석님이 자판을 치신 때 */
   readonly keyed = new Map<string, number>();
+  /** 은석님이 마지막으로 치시거나 답하신 때와, 보내지 않은 글이 남았는가. 곧 배치 파일에 적는다 */
+  #used = new Map<string, { typed: number; half: boolean }>();
+  #noting = new Map<string, NodeJS.Timeout>();
   /** 화면마다 지금 보고 계신 터미널 */
   readonly looking = new Map<object, { terms: string[]; front: boolean }>();
   on: (p: Push) => void = () => {};
@@ -164,7 +167,7 @@ export class Hub {
     this.#stop.push(() => clearInterval(t), () => clearInterval(auto), () => { if (timer) clearTimeout(timer); }, () => { this.#awake?.kill(); });
     void this.first();
   }
-  stop(): void { this.terms.on = () => {}; for (const f of this.#stop) f(); this.#stop = []; }
+  stop(): void { this.terms.on = () => {}; for (const f of this.#stop) f(); this.#stop = []; for (const t of [...this.#noting.keys()]) this.#note(t); }
 
   /** 겹쳐 부르면 하나로 합치고, 도는 중에 또 부르면 끝난 뒤 한 번 더 돈다 */
   refresh(): Promise<void> {
@@ -409,7 +412,7 @@ export class Hub {
   /** 새 터미널. claude 면 셸이 뜬 뒤 ccr 를 친다. sid 를 주면 그 대화를 잇는다 */
   open = async (o: Open): Promise<string> => (await this.#open(o)).term;
   async #open(o: Open, meta: Partial<Meta> = {}): Promise<{ term: string; note: string }> {
-    const term = `term_${randomUUID()}`;
+    const term = o.id ?? `term_${randomUUID()}`;
     const note = await this.#start(term, this.tabs.tabOf(o.near ?? '')?.id ?? randomUUID(), o, () => this.tabs.add(term, { folder: untilde(o.folder), auto: o.auto?.name, ...meta }, o.near, o.dir));
     return { term, note };
   }
@@ -441,6 +444,24 @@ export class Hub {
     this.#gone.delete(term);
     if (sid) this.#tried.set(term, { sid, failed: false });
     this.tabs.set(term, { cut: 0 });
+  }
+  /** 은석님이 이 칸에 글을 치셨다 */
+  touch(term: string, d: string): void {
+    this.keyed.set(term, Date.now());
+    this.#use(term, halfway(d, !!this.#lately(term).half));
+  }
+  #lately = (term: string): Pick<Meta, 'typed' | 'half'> => this.#used.get(term) ?? this.tabs.terms[term] ?? {};
+  /** 이 칸을 쓰셨다. 앱을 껐다 켜도 알아야 세션이 이 칸을 닫지 않는다. 글자마다 디스크에 적지 않고 2초에 한 번 적는다 */
+  #use(term: string, half: boolean): void {
+    const typed = Date.now();
+    this.#used.set(term, { typed, half });
+    if (this.#noting.has(term)) return;
+    if (typed - (this.tabs.terms[term]?.typed ?? 0) > 2000) this.#note(term); else this.#noting.set(term, setTimeout(() => this.#note(term), 2000).unref());
+  }
+  #note(term: string): void {
+    clearTimeout(this.#noting.get(term));
+    this.#noting.delete(term);
+    this.tabs.set(term, this.#used.get(term)!);
   }
   /** 은석님이 치신 글을 쥐고 있어야 하면 받아 두고 true */
   hold(term: string, d: string): boolean { return !!this.#held.get(term)?.push(d); }
@@ -514,13 +535,15 @@ export class Hub {
     void this.refresh();
     return null;
   }
-  /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것 */
+  /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것. 번호는 그대로다. 바뀌면 그 세션이 맡은 일을 보고하지 못하고, 세션끼리 알던 주소도 끊긴다 */
   async reopen(term = ''): Promise<{ term: string; note: string } | null> {
     const c: Closed | undefined = this.tabs.closed.find((x) => !this.#reopening.has(x.term) && (term ? x.term === term : !x.term.startsWith('other_') && !this.#lives.some((l) => l.sid === x.sid)));
     if (!c) return null;
     this.#reopening.add(c.term);
     try {
-      const r = await this.#open({ folder: c.folder, claude: true, sid: c.sid }, { name: c.name, title: c.title, sid: c.sid });
+      // 닫은 것이 목록에서 빠진 것을 보고 나서 연다. 같은 번호라 먼저 열면 새 칸까지 닫는 중으로 보인다
+      await this.latest();
+      const r = await this.#open({ id: c.term.startsWith('other_') ? undefined : c.term, folder: c.folder, claude: true, sid: c.sid }, { name: c.name, title: c.title, sid: c.sid, typed: Date.now(), mine: true });
       this.tabs.take(c.term);
       return r;
     } finally { this.#reopening.delete(c.term); }
@@ -650,6 +673,7 @@ export class Hub {
     // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
     try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t: at }); } catch { /* 위에 적은 까닭 */ }
     if (r.queued) this.#queued.push({ term: o.term, pid: l.pid, keys, at, text: o.text });
+    if (r.how !== 'refused') this.#use(o.term, false);
     log(`답:${r.how}`, o.sid);
     // 바뀐 카드가 먼저 가고 결과가 뒤에 가야, 화면이 답한 물음을 다시 그리지 않는다
     await this.latest();
@@ -660,7 +684,7 @@ export class Hub {
   readonly desk: Room = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, keyed: this.keyed.get(r.term) ?? 0 }] : [];
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
     }),
     text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
@@ -671,8 +695,8 @@ export class Hub {
       if (l.odd) return `이 앱이 모르는 상태(${l.odd})입니다`;
       return Date.now() - (this.keyed.get(id) ?? 0) < 3000 ? '은석님이 글을 쓰고 계십니다' : '';
     },
-    open: async ({ folder, title = '', line = '', agent = false, near, dir }) => {
-      const term = await this.open({ folder, claude: agent, near, dir, ...(agent ? { auto: { name: title, line } } : {}) });
+    open: async ({ id, folder, title = '', line = '', agent = false, near, dir }) => {
+      const term = await this.open({ id, folder, claude: agent, near, dir, ...(agent ? { auto: { name: title, line } } : {}) });
       if (title) this.name(term, title);
       if (line && !agent) void typeWhenReady(this.terms, term, line).catch(() => {});
       await this.latest();
