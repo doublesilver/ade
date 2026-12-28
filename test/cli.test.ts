@@ -250,7 +250,7 @@ test('정품이 있어도 번호를 안 적은 명령은 우리가 한다. 정�
 
 test('정품이 없으면 우리가 만들지 않은 명령은 대신할 길을 알려 주며 실패한다', async (t) => {
   const s = await setup(t), env = { ADE_REAL_ORCA: join(s.dir, 'none') };
-  for (const [args, why] of [[['jira', 'list'], /Atlassian/], [['slack', 'send'], /Buzz/], [['emulator', 'tap'], /simctl/], [['account', 'list'], /ccr status/], [['nope', 'x'], /orca --help/], [['worktree', 'nope'], /list, ps, show/], [['terminal', 'show', '--terminal', 'term_orca'], /새 앱에서 연 세션이 아닙니다/]] as const) {
+  for (const [args, why] of [[['jira', 'list'], /Atlassian/], [['slack', 'send'], /Buzz/], [['emulator', 'tap'], /simctl/], [['account', 'list'], /상태 줄/], [['nope', 'x'], /orca --help/], [['worktree', 'nope'], /list, ps, show/], [['terminal', 'show', '--terminal', 'term_orca'], /새 앱에서 연 세션이 아닙니다/]] as const) {
     const r = await s.orca([...args], { env });
     assert.deepEqual([r.code, r.out], [1, ''], args.join(' '));
     assert.match(r.err, why);
