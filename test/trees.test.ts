@@ -273,6 +273,19 @@ test('T9: 통째로 무시된 out·build·dist·vendor·coverage 안에 다시 �
   await s.gone(w);
 });
 
+test('T9: 빌드가 낸 것이 없는 out·test-results 는 사람이 모아 둔 폴더로 보고, 도구가 낸 것뿐이면 넘긴다', async (t) => {
+  const s = await shop(t);
+  writeFileSync(join(s.main, '.git/info/exclude'), 'out/\nvendor/\ntest-results/\nplaywright-report/\n');
+  for (const [i, file] of ['out/보고.md', 'out/a/사진.png', 'dist/녹화.mov', 'out/자료.json', 'test-results/결제-증거.png', 'test-results/메모/본 것.md'].entries()) {
+    const w = await s.mk(`kept${i}`);
+    s.put(join(w, file), '여기에만');
+    await s.kept(w, new RegExp(file.replaceAll('.', '\\.')));
+  }
+  const w = await s.mk('made');
+  for (const file of ['out/index.html', 'out/_next/a.js', 'out/logo.png', 'test-results/.last-run.json', 'test-results/pay-chromium/test-failed-1.png', 'test-results/pay-chromium/trace.zip', 'test-results/pay-chromium/video.webm', 'test-results/pay-chromium/home-actual.png', 'playwright-report/index.html', 'vendor/autoload.php', 'vendor/composer/ca-bundle/res/cacert.pem', 'vendor/x/schema.sql']) s.put(join(w, file), 'x');
+  await s.gone(w);
+});
+
 test('T9: 섞인 이름의 폴더를 다 훑지 못하면 남긴다', async (t) => {
   const s = await shop(t), w = await s.mk('huge'), { tools } = await import('../src/trees.ts'), was = tools.seen;
   t.after(() => { tools.seen = was; });

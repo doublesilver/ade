@@ -166,10 +166,15 @@ async function hidden(t: Tree): Promise<string[]> {
 // 다시 만들 수 있는 것을 가리는 목록과, 무시된 파일을 본디 폴더의 사본과 견주는 방식은
 // 정품(MIT, patches/LICENSE-orca.txt)의 regenerable-local-paths.ts·worktree-at-risk-local-files.ts 에서 옮겨 줄였다
 // 도구만 쓰는 이름은 통째로 넘긴다. 그 안에는 남의 꾸러미가 넣은 열쇠·문서 예시가 많아 훑지 않는다
-const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nyc_output', 'test-results', 'playwright-report']);
+const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nyc_output', 'playwright-report']);
+/** 시험 도구(Playwright)가 test-results 에 적는 이름. 이 밖의 것은 사람이 모아 둔 증거일 수 있다 */
+const TESTED = /^(?:\.last-run\.json|trace\.zip|error-context\.md|test-(?:failed|finished)-\d+\.png|video(?:-\d+)?\.webm|[\w-]+-(?:actual|expected|diff|previous)\.png|.+\.(?:json|xml|html))$/;
 // 사람이 파일을 넣어 두기도 하는 이름은 안을 훑어 PRECIOUS 만 견준다
-const MIXED = new Set(['dist', 'build', 'out', 'vendor', 'coverage']);
+const MIXED = new Set(['dist', 'build', 'out', 'vendor', 'coverage', 'test-results']);
 const PRECIOUS = /^\.env|\.(pem|key|p8|p12|jks|keystore|hwpx?|docx?|xlsx?|pptx?|pdf|db|sqlite3?|sql|csv)$/i;
+/** 빌드가 낸 것. 이런 것이 하나도 없는 out·build 는 사람이 모아 둔 폴더라, 그때는 KEPT 도 아깝다 */
+const MADE = /\.(?:[cm]?[jt]sx?|css|map|wasm|node|woff2?|ttf|o|a|so|dylib|dll|exe|class|jar|aar|dex|apk|aab|ipa|dmg|pyc?|rb|go|rs|php|java|kt|swift|cc?|cpp|h|hpp|xml|info|plist)$/i;
+const KEPT = /\.(?:md|txt|jsonl?|html?|zip|t?gz|png|jpe?g|gif|webp|heic|svg|mov|mp4|webm|m4a|mp3|wav)$/i;
 const REMADE = ['.DS_Store', 'Thumbs.db', 'desktop.ini', '.eslintcache', 'next-env.d.ts', '.flutter-plugins', '.flutter-plugins-dependencies', 'Generated.xcconfig', 'flutter_export_environment.sh'];
 // .omc 는 기록(state·logs)만 넘긴다. 계획·인계·메모는 사람이 읽는 것이다
 const rebuilt = (rel: string, dir: boolean) => (dir ? REBUILT.has(basename(rel)) || /(^|\/)\.omc\/(state|logs)$/.test(rel) : REMADE.includes(basename(rel)) || /\.(pyc|pyo|tsbuildinfo|log)$/.test(rel));
@@ -219,16 +224,27 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
     return dir && MIXED.has(basename(rel)) ? sift(rel) : see(rel);
   };
   /** 섞인 이름의 폴더는 다시 만들 수 없는 모양의 파일만 견준다 */
-  const sift = async (dir: string): Promise<void> => {
-    try {
-      for (const x of await readdir(join(at, dir), { withFileTypes: true })) {
-        if (lost.length > 3 || unsure) return;
-        const rel = join(dir, x.name);
-        if (--seen < 0 || Date.now() > end) unsure = dir;
-        else if (x.isDirectory()) { if (!rebuilt(rel, true)) await sift(rel); }
-        else if (PRECIOUS.test(x.name)) await see(rel);
-      }
-    } catch { unsure = dir; }
+  const sift = async (top: string): Promise<void> => {
+    const kept: string[] = [];
+    let made = false;
+    const into = async (dir: string): Promise<void> => {
+      try {
+        // 꾸러미 관리자(composer·go)가 받은 것이다. 그 안의 열쇠·문서는 남의 예시다
+        if (basename(top) === 'vendor' && dir === top && ['autoload.php', 'modules.txt'].some((f) => existsSync(join(at, top, f)))) return;
+        for (const x of await readdir(join(at, dir), { withFileTypes: true })) {
+          if (lost.length > 3 || unsure) return;
+          const rel = join(dir, x.name);
+          if (--seen < 0 || Date.now() > end) unsure = dir;
+          else if (basename(top) === 'test-results' && TESTED.test(x.name)) continue;
+          else if (x.isDirectory()) { if (rebuilt(rel, true)) made = true; else await into(rel); }
+          else if (PRECIOUS.test(x.name)) await see(rel);
+          else if (MADE.test(x.name)) made = true;
+          else if (KEPT.test(x.name)) kept.push(rel);
+        }
+      } catch { unsure = dir; }
+    };
+    await into(top);
+    if (!made) for (const rel of kept) await see(rel);
   };
   // git 은 통째로 무시된 폴더만 폴더로 댄다. 추적되는 build/ 안의 .env 는 낱개로 나오므로 위 폴더 이름으로 넘기지 않는다
   const rows = (await git(t.path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory')).split('\0').filter(Boolean);
