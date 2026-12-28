@@ -1,4 +1,4 @@
-// 폰의 대화 보기: 은석님 말씀과 세션의 글을 차례로 그린다. 도구를 부른 것은 한 줄로 접는다.
+// 대화 보기: 은석님 말씀과 세션의 글을 차례로 그린다. 도구를 부른 것은 한 줄로 접는다.
 import type { Said, Talk } from '../src/talk.ts';
 import { el, kst, markdown } from './dom.ts';
 import { request } from './key.ts';
@@ -8,13 +8,14 @@ export class TalkView {
   readonly el: HTMLElement;
   /** 구르는 상자 */
   #box: HTMLElement;
-  #term = '';
+  term = '';
   #sid = '';
   #from = 0;
   #to = 0;
   /** 화면의 한 덩이씩. 도구는 잇달아 부른 것끼리 한 덩이다 */
   #parts: { items: Said[]; el: HTMLElement }[] = [];
-  #busy = false;
+  /** 묻고 있는 일. 다른 세션으로 옮기시면 버린다 */
+  #busy: object | null = null;
   #list = el('div');
   #more = el('button', { type: 'button', class: 'earlier', hidden: true, onclick: () => void this.#back() }, '앞 대화 더 보기');
   #state = el('p', { class: 'empty', role: 'status' });
@@ -22,38 +23,43 @@ export class TalkView {
 
   /** 대화가 보이고 있는가. 그러면 카드에 보고 원문을 또 싣지 않는다 */
   get read(): boolean { return this.#parts.length > 0; }
+  /** 맨 아래를 보고 계신가. 그러면 새로 붙는 것을 따라 내려간다 */
+  get low(): boolean { const b = this.#box; return b.scrollHeight - b.scrollTop - b.clientHeight < 60; }
+  bottom(): void { this.#box.scrollTop = this.#box.scrollHeight; }
   /** 마지막으로 하신 말씀 뒤의 첫 글. 여시면 여기부터 보인다 */
   get start(): HTMLElement | null {
     const at = this.#parts.findLastIndex((p) => p.items[0].who === 'me');
     return this.#parts.slice(at + 1).findLast((p) => p.items[0].who === 'claude')?.el ?? this.#parts.at(-1)?.el ?? null;
   }
   open(term: string): void {
-    if (term === this.#term) return;
-    [this.#term, this.#sid, this.#from, this.#to, this.#parts] = [term, '', 0, 0, []];
+    if (term === this.term) return;
+    [this.term, this.#sid, this.#from, this.#to, this.#parts, this.#busy] = [term, '', 0, 0, [], null];
     this.#list.replaceChildren();
     this.#more.hidden = true;
     this.#state.hidden = !term;
     this.#state.textContent = '대화를 읽는 중입니다…';
   }
-  async #get(q: string): Promise<Got | null> {
-    const term = this.#term;
-    const r = await request(`/api/talk?term=${term}&sid=${this.#sid}${q}`, { signal: AbortSignal.timeout(20_000) }).then((x) => x.json() as Promise<Got>).catch(() => null);
-    return term === this.#term ? r : null;
+  /** undefined: 묻는 사이에 다른 세션으로 옮기셨다 */
+  async #get(q: string): Promise<Got | null | undefined> {
+    const mine = this.#busy = {}, r = await request(`/api/talk?term=${this.term}&sid=${this.#sid}${q}`, { signal: AbortSignal.timeout(20_000) }).then((x) => x.json() as Promise<Got>).catch(() => null);
+    if (this.#busy !== mine) return undefined;
+    this.#busy = null;
+    return r;
   }
   /** 새로 붙은 말을 받는다. 처음 그렸으면 true */
   async pull(): Promise<boolean> {
-    if (!this.#term || this.#busy) return false;
-    this.#busy = true;
-    const r = await this.#get(this.#sid ? `&after=${this.#to}` : '').finally(() => { this.#busy = false; });
+    if (!this.term || this.#busy) return false;
+    const r = await this.#get(this.#sid ? `&after=${this.#to}` : '');
+    if (r === undefined) return false;
     if (!r || r.error) { if (!this.read) this.#state.textContent = r?.error ?? '맥과 이어지지 않아 대화를 읽지 못했습니다. 이어지면 다시 읽습니다.'; return false; }
     // 대화가 바뀌었거나 너무 밀려 끝에서부터 새로 읽어 온 것이면 처음부터 그린다
     const first = r.sid !== this.#sid || r.from !== this.#to;
     if (first) { this.#list.replaceChildren(); [this.#parts, this.#from] = [[], r.from]; }
     [this.#sid, this.#to] = [r.sid, r.to];
-    // 맨 아래를 보고 계셨으면 따라 내려간다. 위를 읽고 계시면 보시던 줄을 지킨다
-    const b = this.#box, low = !first && b.scrollHeight - b.scrollTop - b.clientHeight < 60;
+    // 위를 읽고 계시면 보시던 줄을 지킨다
+    const low = !first && this.low;
     this.#add(r.items);
-    if (low && r.items.length) b.scrollTop = b.scrollHeight;
+    if (low && r.items.length) this.bottom();
     this.#more.hidden = this.#from <= 0;
     this.#state.hidden = this.read;
     this.#state.textContent = r.sid ? '아직 나눈 대화가 없습니다.' : '';
@@ -61,8 +67,9 @@ export class TalkView {
   }
   async #back(): Promise<void> {
     if (this.#busy) return;
-    this.#busy = this.#more.disabled = true;
-    const r = await this.#get(`&before=${this.#from}`).finally(() => { this.#busy = this.#more.disabled = false; });
+    this.#more.disabled = true;
+    const r = await this.#get(`&before=${this.#from}`);
+    this.#more.disabled = false;
     if (!r || r.error || r.sid !== this.#sid || r.to !== this.#from) return;
     const b = this.#box, up = b.scrollHeight - b.scrollTop, all = [...r.items, ...this.#parts.flatMap((p) => p.items)];
     [this.#parts, this.#from] = [[], r.from === r.to ? 0 : r.from];

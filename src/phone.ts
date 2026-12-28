@@ -7,16 +7,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { WebSocketServer, type WebSocket } from 'ws';
 import { body, Refuse, replier, same, savePicture } from './http.ts';
 import type { Hub, Push } from './hub.ts';
-import { sys, untilde } from './live.ts';
+import { sys } from './live.ts';
 import { mask } from './mask.ts';
 import type { Choice } from './pick.ts';
 import { inTurn } from './prompt.ts';
 import { checked, push, vapid, type Sub, type Vapid } from './push.ts';
 import type { Sent } from './send.ts';
-import { folders, transcriptOf } from './sources.ts';
+import { folders } from './sources.ts';
 import { log, readState, writeState, type Reason } from './state.ts';
 import { me, nodeAt, serve, serving, unserve } from './tail.ts';
-import { screenText, talk } from './talk.ts';
+import { screenText } from './talk.ts';
 
 /** hash: 열쇠의 지문. 열쇠 자체는 폰에만 있다 · ips: 연결하실 때 그 기기가 쓰던 Tailscale 주소. 열쇠가 새도 다른 기기에서는 쓸 수 없다 */
 type Device = { id: string; hash: string; name: string; os: string; ips: string[]; born: number; seen: number; push?: Sub };
@@ -250,7 +250,7 @@ export class Phone {
       if (get) {
         if (pathname === '/api/me') return give(200, { name: d.name, push: !!d.push, vapid: this.#vapid().pub });
         if (pathname === '/api/folders') return give(200, { folders: await folders() });
-        if (pathname === '/api/talk') return give(200, await this.#talk(searchParams));
+        if (pathname === '/api/talk') return give(200, await this.#hub.talk(this.#row(searchParams.get('term')).term, searchParams));
         if (pathname === '/api/screen') return give(200, await this.#screen(searchParams.get('term') ?? ''));
         return json(res, 404, { error: '없는 기능' });
       }
@@ -315,6 +315,7 @@ export class Phone {
     bot: (b) => this.#hub.openBot(text(b.name, 200)),
     revive: (b) => { const r = this.#row(b.term); if (!r.sid) throw new Error('하던 대화가 없는 셸이라 폰에서는 열지 않습니다'); return this.#hub.revive(r.term); },
     name: (b) => this.#hub.name(this.#row(b.term).term, text(b.name, 200)),
+    halt: (b) => this.#hub.halt(this.#row(b.term).term, text(b.sid, 100)),
     put: (b) => this.#hub.clear(text(b.id, 200), text(b.key, 200), (['이미 처리함', '물음이 아님'] as Reason[]).find((x) => x === b.why) ?? null),
     auto: (b) => this.#hub.autos.turn(text(b.id, 200), b.on === true),
     send: (b): Promise<Sent> | Sent => {
@@ -341,12 +342,6 @@ export class Phone {
     },
   };
   #row(term: unknown) { const r = this.#hub.view.rows.find((x) => x.term === term); if (!r) throw new Error('목록에 없는 세션입니다'); return r; }
-  async #talk(q: URLSearchParams): Promise<object> {
-    const r = this.#row(q.get('term')), path = r.sid ? await transcriptOf(r.sid, untilde(r.folder)) : null, at = (k: string) => (/^\d{1,15}$/.test(q.get(k) ?? '') ? Number(q.get(k)) : undefined);
-    // 계정이 바뀌면 같은 터미널의 기록이 다른 파일이 된다. 앞서 읽은 자리는 그 파일에서 뜻이 없다
-    const near = q.get('sid') === r.sid ? { after: at('after'), before: at('before') } : {};
-    return { sid: r.sid, ...(path ? await talk(path, near) : { from: 0, to: 0, items: [] }) };
-  }
   /** 지금 화면을 글로만. 크기를 바꾸지도 자판을 넘기지도 않는다 */
   async #screen(term: string): Promise<object> {
     const r = this.#row(term), cols = (await this.#hub.terms.list()).find((i) => i.id === r.term)?.cols;

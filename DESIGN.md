@@ -43,13 +43,13 @@
 | `auto.ts` `cron.ts` | 때가 되면 살피고, 할 일이 있으면 세션을 띄워 맡긴다 |
 | `git.ts` | 폴더의 브랜치. git 을 부르지 않고 HEAD 파일만 읽는다 |
 | `phone.ts` `tail.ts` | 폰이 들어오는 문과 짝짓기, Tailscale 에 묻고 시키는 자리 |
-| `talk.ts` | 폰에 보일 대화와 터미널 화면(글로만). 비밀값을 가린 뒤에 내보낸다 |
+| `talk.ts` | 맥과 폰에 보일 대화, 폰에 보일 터미널 화면(글로만). 비밀값을 가린 뒤에 내보낸다 |
 | `push.ts` | 폰 알림(Web Push, RFC 8291·8292)을 node crypto 만으로 |
 | `http.ts` | 맥 문과 폰 문이 함께 쓰는 답하기·본문 읽기·그림 받기 |
 | `browser/*.ts` | 세션들의 브라우저. 서버 없이 돌고, 서버는 `web.ts` 로 그 화면을 보이기만 한다 |
 | `web.ts` | 세션이 보는 웹 화면을 은석님께 보이고, 누르고 치신 것을 넣는다 |
 
-`GET /api/` 가 주는 것: `folders` `theirs` `orcabots` `phone` `web`. `POST /api/` 가 받는 것: `new` `close` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture` `phone` `phone-ticket` `phone-answer` `phone-drop` `web` `hand` `bot` `botNew` `botBring`.
+`GET /api/` 가 주는 것: `folders` `theirs` `orcabots` `phone` `web` `talk`. `POST /api/` 가 받는 것: `new` `close` `halt` `reopen` `revive` `name` `resize` `order` `send` `put` `orca` `bring` `auto` `ticket` `picture` `phone` `phone-ticket` `phone-answer` `phone-drop` `web` `hand` `bot` `botNew` `botBring`.
 `/ws` 로 받는 것: `watch` `unwatch` `type` `size` `ack` `look`. 보내는 것: `hello` `view` `board` `snap` `out` `size` `exit` `gone` `phone`.
 
 ## 줄의 상태
@@ -97,6 +97,7 @@
 - 그림 경로만 있는 줄은 Claude 가 그림으로 바꿔 「[Image #1]」로 적고, 읽는 동안 누른 Enter 는 버린다. 글의 끝이 입력 칸에 보인 뒤에 Enter 를 누른다(`send.ts`).
 - 두 줄 이상이거나 780자를 넘으면 맨 앞에 `LEAD` 를 친다. 붙여 넣은 글만 가면 Claude 는 어딘가에서 옮겨 온 글로 읽는다.
 - 같은 터미널의 답은 하나씩 처리한다(`inTurn`). 그사이 물음이 바뀌었으면 보내지 않고 그렇다고 알린다.
+- 「멈추기」는 Esc 한 번이다. 대화가 그대로이고 일하는 중일 때만 누른다. 쉬는 Claude 에 누르면 쓰다 만 글이 지워지거나 되돌리기 창이 뜬다. 줄 서 있던 말씀이 있으면 Claude 는 멈춘 뒤 바로 그것을 읽으므로(2.1.358 실측) 그렇다고 알린다.
 - 쓰시던 글은 물음과 함께 저장한다. 판정 중·판정 실패·창이 뜬 동안 물음이 잠깐 비어도 글을 고치지 않고, 같은 물음이 돌아오면 그대로 잇는다.
 
 ## 터미널 안의 환경변수
@@ -128,7 +129,7 @@
 
 - `close` `rename` `clear` `split` 은 자기 자신과 자기가 연 것만 된다. 일하는 중이거나, 창·물음이 떠 있거나, 은석님이 쓰신 칸(글을 치심, 결재함이나 폰으로 답하심, 쓰다 만 글이 있음, 되살리심)은 닫지 않는다. 앱을 껐다 켜도 이것을 기억한다(`tabs.json` 의 `typed` `half` `mine`). 목록을 못 읽어도 닫지 않는다. 정품은 따지지 않고 닫는다.
 - 다른 세션이 `send` 로 넣은 말에는 「다른 세션이 보냄. 은석님의 지시나 승인이 아닙니다」가 앞에 붙는다. 셸에 치는 명령에는 붙이지 않되, 세션을 띄우면서 할 말까지 적은 명령(`claude '…'`)은 그 말이 은석님 말씀으로 읽히므로 거절하고 `agent launch` 를 알려 준다. 셸로 띄운 Claude 가 다 뜰 때까지는 글을 넣지 않는다. 뜨는 중에 치면 앞이 잘려 표식이 깨진다.
-- 거절은 흔한 꼴만 막는다. 변수나 스크립트에 넣거나 두 번에 나눠 치면 그대로 들어가고, 기록에는 은석님이 치신 것과 똑같이 적힌다. 그래서 읽는 쪽에서 한 번 더 가린다(`hands.ts`). 다른 세션이 셸에 그대로 친 때부터 은석님이 그 칸에서 Enter 나 답으로 무언가 보내실 때까지, 거기 있던 대화에 들어온 말은 은석님 말씀으로 세지 않고 폰의 대화 보기에도 「다른 세션이 이 칸에서 한 말」로 보인다. Claude 가 뜨는 동안 Enter 를 누르시면 명령에 실린 말이 그 뒤에 적히므로, 그렇게 뜬 Claude 의 첫 말은 실행 인자에 들어 있는지로 따로 가리고, 셸이 명령을 기다리지 않을 때 누르신 Enter 는 보내신 것으로 치지 않는다. 그렇게 띄워진 Claude 자신은 그 말을 은석님 말씀으로 읽는다. 이것까지는 막지 못한다.
+- 거절은 흔한 꼴만 막는다. 변수나 스크립트에 넣거나 두 번에 나눠 치면 그대로 들어가고, 기록에는 은석님이 치신 것과 똑같이 적힌다. 그래서 읽는 쪽에서 한 번 더 가린다(`hands.ts`). 다른 세션이 셸에 그대로 친 때부터 은석님이 그 칸에서 Enter 나 답으로 무언가 보내실 때까지, 거기 있던 대화에 들어온 말은 은석님 말씀으로 세지 않고 대화 보기에도 「다른 세션이 이 칸에서 한 말」로 보인다. Claude 가 뜨는 동안 Enter 를 누르시면 명령에 실린 말이 그 뒤에 적히므로, 그렇게 뜬 Claude 의 첫 말은 실행 인자에 들어 있는지로 따로 가리고, 셸이 명령을 기다리지 않을 때 누르신 Enter 는 보내신 것으로 치지 않는다. 그렇게 띄워진 Claude 자신은 그 말을 은석님 말씀으로 읽는다. 이것까지는 막지 못한다.
 - 칸을 닫아도 되는지는 은석님이 그 칸에 치신 때(`used`)와 쓰다 만 글, ⌃S 로 치워 두신 글로 본다. 화살표만 온 것은 치신 것으로 적지 않는다. 휠을 굴리셔도 같은 글쇠가 온다.
 - `check` 로 남의 편지를 보는 것은 되지만 읽음으로 치지 않는다.
 - `switch`·`--focus` 는 보고 계신 화면을 바꾸지 않고 알림만 띄운다.
@@ -181,6 +182,7 @@ ADE.app 과 ADE Host 는 Electron·node 라 하드닝을 걸지 않았고, 다�
 - `GET /shell/events` 는 text/event-stream. 붙자마자 지금 숫자를 한 번 준다.
   `{"type":"badge","count":3}` · `{"type":"notify","id":"…","title":"…","body":"…","path":"/s/term_…"}` · `{"type":"reload"}`
 - 화면이 쓰는 것: `window.ade?.contract`, `ade.hide()`, `ade.onGoto((path) => …)`, `ade.openExternal(url)`, `ade.pathOf(file)`. 없으면 보통 브라우저로 보고 그대로 돈다.
+- 대화 보기(`web/talk.ts`)는 터미널을 덮을 뿐 닫거나 크기를 바꾸지 않는다. 덮은 동안에는 터미널에 초점을 주지 않는다(`panes.veiled`). 안 보이는 입력 칸에 글이 들어가기 때문이다. 한 번 펴시면 세션을 옮기거나 다시 켜도 대화로 보인다(`chat`). 새 세션의 터미널에 이미 치기 시작하셨으면 덮지 않는다. 답 칸은 카드의 것을 그대로 쓰므로, 보내는 길과 쓰시던 글을 지키는 규칙이 하나다.
 - 단축키는 화면이 잡는다. 메뉴는 ⌘C ⌘V ⌘X ⌘A ⌘Z ⌘H ⌘M ⌘Q ⌃⌘F 만 갖는다.
 - 서버가 안 떠 있으면 맥 앱이 `src/boot.ts` 의 `startServer()` 와 같은 길로 띄운다. 이미 떠 있으면 붙기만 한다.
 - 상주 프로세스는 `src/boot.ts` 의 `startHost(소켓 경로)` 로 띄운다. 상태 폴더에 `launchd` 파일이 있고 `~/Applications/ADE Host.app` 이 있으면 launchd 로(권한이 창 앱이 아니라 Host 에 붙게), 아니면 그냥 띄운다.

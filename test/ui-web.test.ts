@@ -50,10 +50,10 @@ const go = async (t: string) => { await click(`.sess[data-term="${t}"]`); await 
 test('세션이 연 웹 화면이 보이고, 직접 눌러 로그인하면 세션도 그 상태를 본다', { timeout: 90_000 }, async () => {
   await p.go();
   await go(a);
-  assert.equal(await c.js(`!!document.querySelector('#head .tool')`), false, '연 것이 없으면 단추도 없다');
+  assert.equal(await c.js(`!!document.querySelector('#head .web')`), false, '연 것이 없으면 단추도 없다');
   await orca(a, 'tab', 'create', '--url', `${base}/first`);
   await hub.latest();
-  await click('#head .tool');
+  await click('#head .web');
   await c.until(shown, 15_000);
   assert.equal(await c.js(`document.querySelector('.webbar input').value`), `${base}/first`);
   await shot('01-open');
@@ -115,8 +115,25 @@ test('확인창에 답하고, 새 창으로 열린 탭을 고르고, 주소를 �
   assert.equal((await orca(a, 'tab', 'list')).tabs.length, 2, '탭은 그대로 있다');
 });
 
+test('대화로 보시던 중에 웹 화면을 여시면 비켜서고, 닫으시면 대화로 돌아온다', { timeout: 60_000 }, async () => {
+  const talking = `document.querySelector('#drawer.talking')?.checkVisibility() === true`;
+  await go(a);
+  await p.say(a, '안녕');
+  await wait(() => p.card(a), '카드');
+  await key('KeyJ', 'meta', 'shift');
+  await c.until(talking);
+  await click('#head .web');
+  await c.until(`${shown} && !(${talking})`, 15_000);
+  // 여신 뒤 아무것도 누르지 않으셔도 ⌘W 는 세션이 아니라 이 칸을 닫는다
+  await key('KeyW', 'meta');
+  await c.until(`document.querySelector('#web').hidden && ${talking} && document.querySelector('#drawer').contains(document.activeElement)`);
+  assert.ok(row(a));
+  await key('KeyJ', 'meta', 'shift');
+  await c.until(`!(${talking})`);
+});
+
 test('다른 세션의 화면은 섞이지 않는다. 없는 세션이나 남의 탭은 열리지 않는다', { timeout: 90_000 }, async () => {
-  await click('#head .tool');
+  await click('#head .web');
   await c.until(shown, 15_000);
   await go(b);
   assert.equal(await c.js(`document.querySelector('#web').hidden`), true, '연 것이 없는 세션으로 옮기면 접힌다');
@@ -152,7 +169,7 @@ test('비밀번호 칸을 처음 누르시면 한 번만 알린다', { timeout: 
   await go(d);
   one = (await orca(d, 'tab', 'create', '--url', `${base}/one`)).browserPageId;
   await hub.latest();
-  await click('#head .tool');
+  await click('#head .web');
   await c.until(shown, 15_000);
   await tap(250, 120);
   await sleep(1500);
@@ -177,7 +194,7 @@ test('누르거나 치기 시작하시면 그 탭에 붙든다. 세션이 옮기
   one = (await orca(d, 'tab', 'create', '--url', `${base}/one`)).browserPageId;
   const two = (await orca(d, 'tab', 'create', '--url', `${base}/two`)).browserPageId;
   await hub.latest();
-  if (await c.js(`document.querySelector('#web').hidden`)) await click('#head .tool');
+  if (await c.js(`document.querySelector('#web').hidden`)) await click('#head .web');
   await c.until(shown, 15_000);
   await sleep(1500);
   await tap(250, 120);

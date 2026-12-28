@@ -21,6 +21,7 @@ import { clean, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
 import { Tabs, type Closed, type Meta, type Tab } from './tabs.ts';
+import { talk, type Talk } from './talk.ts';
 import type { Terms } from './terms.ts';
 import { digest, effortOf, within } from './transcript.ts';
 
@@ -656,6 +657,23 @@ export class Hub {
     log(why ? `치움:${why}` : '되돌림', c.sid);
     await this.latest();
   }
+  /** 이 칸에서 나눈 대화. after·before 는 앞서 읽은 자리다 */
+  async talk(term: string, q: URLSearchParams): Promise<Talk & { sid: string }> {
+    const r = this.view.rows.find((x) => x.term === term), sid = r?.sid ?? '', path = sid ? await transcriptOf(sid, untilde(r!.folder)) : null, at = (k: string) => (/^\d{1,15}$/.test(q.get(k) ?? '') ? Number(q.get(k)) : undefined);
+    // 계정이 바뀌면 같은 터미널의 기록이 다른 파일이 된다. 앞서 읽은 자리는 그 파일에서 뜻이 없다
+    return { sid, ...(path ? await talk(path, q.get('sid') === sid ? { after: at('after'), before: at('before') } : {}) : { from: 0, to: 0, items: [] }) };
+  }
+  /** 하던 일을 멈춘다. 터미널의 Esc 와 같다. 창이 떠 있을 때 누르면 그 물음이 답 없이 닫히므로 일하는 중에만 누른다 */
+  halt = (term: string, sid: string): Promise<{ note: string }> => inTurn(term, async () => {
+    const busy = async () => { await this.latest(); const l = this.#liveOf(term); if (l?.sid !== sid) throw new Error('그사이 이 칸의 대화가 바뀌었습니다'); return l.status === 'busy'; };
+    if (!await busy()) throw new Error('지금은 일하는 중이 아닙니다');
+    await this.terms.type(term, '\x1b');
+    this.#use(term, !!this.#lately(term).half);
+    log('멈춤', sid);
+    // 2.1.358 은 0.3초 안에 멈춘다. 줄 서 있던 말씀이 있으면 멈추고 바로 그것을 읽는다
+    for (const end = Date.now() + 2000; Date.now() < end; await sleep(200)) if (!await busy()) return { note: '' };
+    return { note: '멈추라고 했고, 지금도 일하는 중입니다. 줄 서 있던 말씀이 있으면 그것을 이어서 합니다.' };
+  });
   /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다. n 은 화면이 이 보내기에 붙인 번호다 */
   answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> { return this.#once(o, () => this.#answer(o)); }
   /** 선택지 창에 카드에서 고르신 것을 넣는다. ask 는 보시던 창의 번호이고, picks 는 물음마다 하나씩이다 */

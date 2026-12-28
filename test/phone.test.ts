@@ -281,6 +281,8 @@ test('폰에서 되는 일과 안 되는 일', async () => {
   assert.equal((await act('revive', { term: s })).status, 500, '하던 대화가 없는 셸');
 
   await act('name', { term: t, name: '폰에서 지은 이름' });
+  // 멈추기는 목록에 있는 세션이 일하는 중일 때만
+  assert.deepEqual([(await act('halt', { term: 'term_none', sid: 'x' })).body.error, (await act('halt', { term: t, sid: '남의 대화' })).body.error], ['목록에 없는 세션입니다', '그사이 이 칸의 대화가 바뀌었습니다']);
   await wait(() => row(t)?.name === '폰에서 지은 이름', '이름');
   for (const what of ['close', 'name', 'revive']) assert.equal((await act(what, { term: 'term_none', sure: true })).status, 500, what);
   assert.equal((await act('close', { term: s, sure: true })).body.ask, null);

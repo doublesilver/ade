@@ -59,6 +59,24 @@ test('결재함에서 물음을 열어 대화를 보고 답한다', async () => 
   await w.until(`location.pathname === '/' && document.querySelector('#home').checkVisibility()`);
 });
 
+test('일하는 세션은 「⋯」에서 멈추고, 쉬는 세션에는 그 줄이 없다', async () => {
+  await open(t);
+  await write('오래 걸리는 일');
+  await tap('.out .go');
+  await wait(() => row(t)?.state === 'working', '일하는 중');
+  assert.ok(!(await w.js(`document.querySelector('.out').textContent`) as string).includes('멈추기'), '보내기 옆에는 두지 않는다');
+  await w.until(`document.querySelector('#head small').textContent.includes('일하는 중')`);
+  await tap('.more');
+  await tap('.acts button', '하던 일 멈추기');
+  await see('멈췄습니다');
+  await wait(() => row(t)?.state === 'idle', '멈춤');
+  await w.until(`[...document.querySelectorAll('#talk .aside')].some((x) => x.textContent === '직접 멈추셨습니다') && !document.querySelector('#head small').textContent.includes('일하는 중')`);
+  await tap('.more');
+  assert.ok(!(await w.js(`document.querySelector('dialog .acts').textContent`) as string).includes('멈추기'));
+  await w.js(`document.querySelector('dialog[open]').close()`);
+  await hush();
+});
+
 test('자판이 올라와도 답 칸과 보내기가 보이고, 누를 것은 모두 48px 이상이다', async () => {
   await open(t);
   await write('한 줄');

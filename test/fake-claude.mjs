@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Ask } from './fake-ask.mjs';
 const born = Date.now(), home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
-let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [], loading = false, images = 0;
+let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', doing = 0, history = false, queue = [], loading = false, images = 0;
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 if (again > 0 && !existsSync(`${dir}/${sid}.jsonl`)) { console.log(`No conversation found with session ID: ${sid}`); process.exit(1); }
@@ -66,7 +66,7 @@ function submit(t) {
   line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: long ? t.replace(long, () => `\n\n<pasted_content id="b3c0">\n${long}\n</pasted_content id="b3c0">`) : t } });
   mark('busy');
   print(`받음: ${t.replaceAll('\n', '⏎')}`);
-  setTimeout(() => {
+  doing = setTimeout(() => {
     // 워커 지시서를 받으면 적힌 번호로 직접 보고한다
     const job = /할 일 번호 (task_\w+), 맡김 번호 (ctx_\w+)/.exec(t);
     if (job && t.includes('보고까지')) { say('했습니다'); return execFile('orca', ['orchestration', 'send', '--type', 'worker_done', '--subject', '끝', '--body', `여기서 했습니다: ${process.cwd()}`, '--task-id', job[1], '--dispatch-id', job[2], '--outcome', 'succeeded'], (e, _o, err) => { print(`보고: ${e ? err : '됨'}`); mark('idle'); }); }
@@ -120,6 +120,7 @@ process.stdin.on('data', (b) => {
     else if (p === '\r' && loading) continue;
     else if (p === '\x13' && asking && text) { [text, stash] = ['', text]; soon = setTimeout(() => { wipe(); soon = 0; paint(); }, 300); }
     else if (p === '\x13') { if (text) [text, stash] = ['', text]; else [text, stash] = [stash, '']; }
+    else if (p === '\x1b' && status === 'busy') { clearTimeout(doing); line({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }); mark('idle'); if (queue.length) submit(queue.shift()); }
     else if (p === '\x7f') text = [...text].slice(0, -1).join('');
     else if (p === '\r' && !pasting && text.endsWith('\\')) text = `${text.slice(0, -1)}\n`;
     else if (p === '\r' && !pasting) { const t = text; if (t) { text = stash; stash = ''; submit(t); } }

@@ -8,7 +8,7 @@ import { choices, LEAD, lead as leadOf, plain, read, say } from '../src/words.ts
 import { before, deliver, due, el, isOutside, kst, link, markdown, onPhone, post, today } from './dom.ts';
 import { answer, answers, carry, drafts, picks, type Going } from './draft.ts';
 import { filesIn, pathsOf, type FileHooks } from './files.ts';
-import { rowOf } from './model.ts';
+import { ask, note, rowOf } from './model.ts';
 
 export type CardHooks = FileHooks & {
   /** 그 세션의 터미널로 간다 */
@@ -27,6 +27,8 @@ export const keyOf = (c: Card) => c.terminal || c.id;
 const idsOf = (items: { id: string }[]) => items.map((i) => i.id).join();
 /** 결재함의 두 묶음. 앞엣것은 펴 두고 뒤엣것은 접는다 */
 export const SHOWN = ['답할 것', '손이 필요한 것', '묵은 물음'], REST = ['읽는 중', '도는 중', '끝남'];
+/** 세션이 하던 일을 멈춘다 */
+export async function halt(term: string, sid: string): Promise<void> { const r = await ask<{ note: string }>('halt', { term, sid }); if (r) note(r.note || '멈췄습니다. 이어서 시키실 것이 있으면 쓰시면 됩니다.'); }
 /** 결재함의 한 줄 */
 export function entry(c: Card, now: boolean, go: () => void): HTMLElement {
   const first = c.items.find((i) => i.kind !== '손') ?? c.items[0], hot = c.items.map((i) => i.deadline).filter(Boolean).sort()[0], r = rowOf(c.terminal);
@@ -67,6 +69,9 @@ export class CardView {
   #meta = el('p', { class: 'meta' });
   #text = el('textarea');
   #note = el('span', { role: 'status' });
+  #halt: HTMLElement | null = null;
+  /** 대화 아래에 붙어 있다. 늘 답 칸에 계시므로, 빈 칸이면 새로 그리고 그 칸으로 돌려놓는다 */
+  live = false;
   #label = () => {};
   /** 선택지 창의 카드에서 숫자를 누르셨다. 고를 것이 없는 번호면 false */
   digit: (n: number) => boolean = () => false;
@@ -80,7 +85,7 @@ export class CardView {
     const go = () => this.el.querySelector<HTMLButtonElement>('.go')?.click();
     this.el.addEventListener('keydown', (e) => {
       // 칸에서 나오면 화살표로 다른 카드에 가실 수 있다. 쓰시던 글은 그대로 둔다
-      if (e.key === 'Escape' && !e.isComposing && this.typing) return this.el.focus({ preventScroll: true });
+      if (e.key === 'Escape' && !e.isComposing && /^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) return (this.live ? this.el.parentElement! : this.el).focus({ preventScroll: true });
       if (e.code !== 'Enter' && e.key !== 'Enter') return;
       if (!e.metaKey) return;
       clearTimeout(soon);
@@ -104,9 +109,13 @@ export class CardView {
   /** 시각만 흐른 것은 다시 그리지 않는다 */
   #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.report, c.origin.length, c.items]);
   /** 글자를 치는 중인가. 이때 다시 그리면 조합하던 한글과 초점을 잃는다 */
-  get typing(): boolean { return this.held || /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement); }
+  get typing(): boolean { return this.held || (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement) && !this.#bare); }
   /** 보이는 칸에 쓰시던 것이 있는가. 창이 떠 있는 동안은 답 칸이 없다 */
   get begun(): boolean { return !!this.#card && (this.typing || (this.#text.isConnected && !!this.#text.value.trim())); }
+  /** 빈 답 칸에 초점만 있다 */
+  get #bare(): boolean { return this.live && document.activeElement === this.#text && !this.#text.value; }
+  /** 이어 쓰실 칸으로. 답 칸이 없으면(고르는 창) false */
+  focus(): boolean { if (!this.#text.isConnected) return false; this.#text.focus({ preventScroll: true }); return true; }
   /** lost: 목록을 제대로 읽었는데 이 세션이 없다 · next: 답을 보낸 뒤 스스로 넘어왔다 */
   show(c: Card | null, o: { lost?: boolean; next?: boolean } = {}): void {
     const was = this.#card, same = !!c && !!was && keyOf(c) === keyOf(was);
@@ -142,12 +151,13 @@ export class CardView {
       if (this.#next) this.#banner.hidden = !(this.#next = null);
       if (this.typing) { this.#card = c; this.#time(); return; }
     }
-    const top = same ? this.el.scrollTop : 0;
+    const top = same ? this.el.scrollTop : 0, bare = this.#bare;
     if (!same) this.#strange = o.next ? Date.now() : 0;
     this.#card = c;
     this.#drawn = key;
     this.#draw(c);
     this.el.scrollTop = top;
+    if (bare) this.focus();
   }
   #say(text: string, button = '', act?: () => void): void {
     this.#banner.hidden = false;
@@ -157,6 +167,7 @@ export class CardView {
   #changed(text: string): void { this.#say(text, '새로 보기', () => { const c = this.#next; this.#card = null; this.show(c); this.#text.focus({ preventScroll: true }); }); }
   #time(): void {
     const c = this.#card!;
+    if (this.#halt) this.#halt.hidden = !c.working;
     this.#meta.textContent = [c.name !== c.title && `세션 「${c.name}」`, c.folder, c.at && `${kst(c.at)} (${before(c.at)})`, c.working && '지금 일하는 중', !c.terminal && '오르카에서 연 세션'].filter(Boolean).join(' · ');
   }
 
@@ -166,6 +177,8 @@ export class CardView {
     this.#lost = false;
     this.#next = this.#away = null;
     this.#banner = el('p', { class: 'fresh', role: 'status', hidden: true });
+    // 폰에서는 「보내기」 옆에 두면 잘못 누르시기 쉬워 「⋯」 안에 있다
+    this.#halt = onPhone || !c.terminal ? null : el('button', { type: 'button', title: '하던 일을 멈춥니다. 터미널의 Esc 와 같습니다', onclick: () => void halt(c.terminal, c.sid) }, '멈추기');
     this.#time();
     const text = this.#text = el('textarea', { 'aria-label': '보낼 글', rows: '3', placeholder: c.items.length ? '위에서 고르시면 여기에 답이 만들어집니다. 바로 쓰셔도 됩니다.' : '이 세션에 하실 말을 쓰세요.' });
     const go = el('button', { class: 'go', type: 'button' }), note = this.#note = el('span', { role: 'status' }), lead = el('p', { class: 'src lead', hidden: true }, `여러 줄이라 맨 앞에 「${LEAD.trim()}」 한 줄을 붙여 보냅니다. 없으면 Claude 가 남의 글로 읽습니다.`);
@@ -238,7 +251,7 @@ export class CardView {
       back ? el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: () => this.#sure() && back() }, '이어서 되살리기'), open)
         : picker ? picker.out
         : window ? el('p', { class: 'bar' }, open ?? go, el('span', {}, onPhone ? '이 창은 맥에서 직접 골라 주세요. 폰에서는 터미널을 보기만 합니다.' : '이 창은 터미널에서 직접 골라 주세요.'))
-        : el('section', { class: 'out' }, text, lead, el('p', { class: 'bar' }, picture, file, go, onPhone ? null : open, again, note)),
+        : el('section', { class: 'out' }, text, lead, el('p', { class: 'bar' }, picture, file, go, onPhone ? null : open, again, this.#halt, note)),
       ...(c.put ? [el('p', { class: 'bar quiet' }, el('span', {}, `「${c.put}」로 치운 카드입니다.`), el('button', { type: 'button', onclick: () => this.#put(c, null) }, '되돌리기'))]
         : c.items.length && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
       ...(c.report ? [el('section', { class: 'body said' }, el('h3', {}, '보고 원문'), markdown(c.report))] : []),

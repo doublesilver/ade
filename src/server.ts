@@ -70,6 +70,7 @@ export function app(port: number, hub: Hub, token: string): App {
     order: (b: { tabs: string[] }) => hub.order(b.tabs),
     send: (b: { n?: string; term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
     pick: (b: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }) => hub.choose(b),
+    halt: (b: { term: string; sid: string }) => hub.halt(listed(b.term), b.sid),
     put: (b: { id: string; key: string; why: Reason | null }) => hub.clear(b.id, b.key, b.why),
     orca: async (b: { pid: number }) => {
       const c = hub.board.cards.find((x) => x.pid === b.pid && !x.terminal);
@@ -126,6 +127,7 @@ export function app(port: number, hub: Hub, token: string): App {
         if (pathname === '/api/orcabots') return json(res, 200, { bots: orcaBots() });
         if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
         if (pathname === '/api/phone') return json(res, 200, phone.view);
+        if (pathname === '/api/talk') return json(res, 200, await hub.talk(listed(searchParams.get('term')), searchParams));
         if (pathname === '/api/web') return json(res, 200, await web(listed(searchParams.get('term')), searchParams.get('page') ?? ''));
         return plain(res, 404, '');
       }

@@ -27,6 +27,8 @@ export class Panes {
   focus = '';
   /** 한 칸만 크게 보는 중이면 그 터미널 */
   big = '';
+  /** 대화가 덮고 있다. 보이지 않는 터미널에 치시게 되지 않도록 초점을 주지 않는다 */
+  veiled = false;
 
   constructor(wire: Wire, hooks: TermHooks, on: PaneHooks, px: number) {
     this.#wire = wire;
@@ -38,6 +40,8 @@ export class Panes {
   }
   get terms(): string[] { return this.#tab ? termsIn(this.#tab.layout) : []; }
   view(term = this.focus): TermView | undefined { return this.#panes.get(term)?.view; }
+  /** 그 터미널에 이어 치시게 한다 */
+  enter(term = this.focus): void { if (!this.veiled) this.view(term)?.focus(); }
 
   #make(term: string): Pane {
     const view = openTerm(term, this.#wire, this.#hooks, this.#px);
@@ -72,7 +76,7 @@ export class Panes {
     const next = focus || (terms.includes(this.focus) ? this.focus : terms[0] ?? '');
     this.#set(next);
     // 칸을 옮겨 붙이면 초점이 풀린다. 치던 자리에서 이어 치실 수 있게 돌려준다
-    if (focus || moved || (held && !this.el.contains(document.activeElement))) this.view(next)?.focus();
+    if (focus || moved || (held && !this.el.contains(document.activeElement))) this.enter(next);
   }
   #build(l: Layout, path: number[]): HTMLElement {
     if ('term' in l) return this.#panes.get(l.term)!.box;
@@ -103,7 +107,7 @@ export class Panes {
     p.view = openTerm(t, this.#wire, this.#hooks, this.#px);
     p.box.querySelector('.pane-term')!.append(p.view.el);
     p.view.fit();
-    if (held) p.view.focus();
+    if (held) this.enter(t);
   }
   /** 칸마다 이름을 적고, 끊기거나 끝난 칸에는 까닭과 할 수 있는 일을 덮어 보인다 */
   label(rows: Row[]): void {
@@ -124,7 +128,7 @@ export class Panes {
     const ts = this.terms;
     if (ts.length < 2) return;
     const next = ts[(ts.indexOf(this.focus) + by + ts.length) % ts.length];
-    if (this.big) { this.big = next; this.show(this.#tab, next); } else { this.#set(next); this.view(next)?.focus(); }
+    if (this.big) { this.big = next; this.show(this.#tab, next); } else { this.#set(next); this.enter(next); }
   }
   enlarge(): void { this.big = this.big || this.terms.length < 2 ? '' : this.focus; this.show(this.#tab, this.focus); }
   zoom(px: number): void { this.#px = px; for (const p of this.#panes.values()) p.view.zoom(px); }

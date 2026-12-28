@@ -72,22 +72,12 @@ textarea, input { font-size: 16px; }
 .picks button { flex: 1 1 auto; max-width: 100%; text-align: left; }
 .picks button, .picks input, .bar button, .fresh button, dialog input[type="text"] { min-height: 48px; padding: 10px 16px; }
 .picks input { flex: 1 0 100%; }
-.read .body.said { display: none; }
 #plain:not(:empty) { margin-top: auto; padding: 14px 0 16px; border-top: 1px solid var(--line); }
 #plain p { margin: 0 0 10px; }
-.earlier { display: block; width: 100%; min-height: 48px; margin: 4px 0 12px; border: 1px solid var(--edge); border-radius: var(--r); background: none; color: var(--soft); }
-#talk > .empty { padding: 32px 0; }
-.me { margin: 20px 0 20px 32px; padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: var(--pick); }
-.me p { margin: 0; white-space: pre-wrap; user-select: text; }
-.claude { margin: 14px 0; }
-.claude .md { padding: 0; border: 0; }
-.claude .md > :first-child { margin-top: 0; }
-#talk time { display: block; margin-top: 4px; color: var(--dim); font-size: 12.5px; }
-.me time { text-align: right; }
-.tool { margin: 4px 0; color: var(--dim); font-size: 13.5px; }
-.tool summary { min-height: 32px; padding: 5px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tool p { margin: 0; padding: 4px 0 4px 14px; border-left: 2px solid var(--line); }
-.aside { margin: 12px 0; color: var(--soft); font-size: 14px; text-align: center; }
+.earlier { min-height: 48px; }
+#talk .tool { font-size: 13.5px; }
+.tool summary { min-height: 32px; padding: 5px 0; }
+.aside { font-size: 14px; }
 .md th, .md td { min-width: 6em; }
 
 /* ── 덮어 뜨는 것은 엄지가 닿는 아래에서 올라온다 */

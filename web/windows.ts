@@ -91,7 +91,7 @@ export async function palette(only: keyof typeof ASK): Promise<void> {
   d.classList.add('palette');
   const sessions: Choice[] = only !== 'all' ? [] : S.view.rows.map((r) => ({ text: r.name, sub: `${r.folder}${r.line ? ` · ${r.line}` : ''}`, key: `${r.name} ${r.folder} ${r.line}${r.bot ? ' 봇 bot' : ''}`, act: () => nav.term(r.term) }));
   const closed: Choice[] = only !== 'all' && only !== 'closed' ? [] : S.view.closed.map((c) => ({ text: c.name, sub: `${before(c.at).replace(/전$/, '전에')} ${c.term.startsWith('other_') ? '오르카에서 ' : ''}닫음 · ${c.folder}`, key: `${c.name} ${c.folder} 닫은`, act: () => void reopen(c.term) }));
-  const move: Choice[] = only !== 'all' ? [] : [{ text: '웹 화면 열기', sub: '지금 세션이 브라우저로 보는 화면입니다. 없으면 주소를 넣어 여십니다', key: '웹 화면 열기 브라우저 로그인 web browser', act: () => nav.web() }, { text: '오르카에서 옮겨 오기', sub: '오르카에 두신 세션을 골라 여기서 잇습니다', key: '오르카에서 옮겨 오기 orca', act: () => nav.theirs() }];
+  const move: Choice[] = only !== 'all' ? [] : [{ text: '대화로 보기', sub: '지금 세션과 나눈 대화를 글로 봅니다 (⇧⌘J)', key: '대화로 보기 채팅 chat', act: () => nav.talk() }, { text: '웹 화면 열기', sub: '지금 세션이 브라우저로 보는 화면입니다. 없으면 주소를 넣어 여십니다', key: '웹 화면 열기 브라우저 로그인 web browser', act: () => nav.web() }, { text: '오르카에서 옮겨 오기', sub: '오르카에 두신 세션을 골라 여기서 잇습니다', key: '오르카에서 옮겨 오기 orca', act: () => nav.theirs() }];
   const place = (f: string): Choice => ({ text: f.split('/').at(-1) || f, sub: `${only === 'all' ? '새 터미널 · ' : ''}${f}${f === now ? ' · 지금 폴더' : ''}`, key: `${f} 폴더`, act: () => nav.open(run, f) });
   let folders: Choice[] = only === 'closed' ? [] : [place(now)], at = 0, shown: Choice[] = [];
   const draw = () => {

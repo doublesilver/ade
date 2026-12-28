@@ -76,6 +76,8 @@ export const nav = {
   open: (_run: 'shell' | 'claude', _folder?: string): void => {},
   /** 지금 보고 계신 세션의 웹 화면 */
   web: (): void => {},
+  /** 지금 보고 계신 세션의 대화 */
+  talk: (): void => {},
   /** 오르카에서 옮겨 오는 창 */
   theirs: (): void => {},
   /** 창을 띄우기 바로 전에. 치던 자리를 지켜 둔다 */

@@ -2,7 +2,7 @@
 import type { Row } from '../src/hub.ts';
 import { bell, rejoin } from './bell.ts';
 import { pressBot, sleeping } from './bots.ts';
-import { CardView, entry, mine, REST, SHOWN } from './card.ts';
+import { CardView, entry, halt, mine, REST, SHOWN } from './card.ts';
 import { $, el, fill } from './dom.ts';
 import { request } from './key.ts';
 import { ask, board, BOTS, broken, cardOf, groups, lost, MARK, nav, note, nothing, rowOf, S } from './model.ts';
@@ -151,7 +151,7 @@ function choices(title: string, all: [string, () => void, string?][]): void {
 }
 function sheet(t: string): void {
   const r = rowOf(t);
-  if (r) choices(r.name, [['터미널 보기', () => void screen(t)], ...(r.bot ? [] : [['이름 바꾸기', () => rename(t)] as [string, () => void]]), ...(broken(r) && r.sid && !r.twin ? [['이어서 되살리기', () => void revive(t)] as [string, () => void]] : []), ['세션 닫기', () => shutDown(r), 'warn']]);
+  if (r) choices(r.name, [...(r.state === 'working' ? [['하던 일 멈추기', () => void halt(t, r.sid)] as [string, () => void]] : []), ['터미널 보기', () => void screen(t)], ...(r.bot ? [] : [['이름 바꾸기', () => rename(t)] as [string, () => void]]), ...(broken(r) && r.sid && !r.twin ? [['이어서 되살리기', () => void revive(t)] as [string, () => void]] : []), ['세션 닫기', () => shutDown(r), 'warn']]);
 }
 /** 도는 일이나 물음이 있으면 맥이 무엇이 남았는지 되묻는다. 조용한 세션은 묻지 않고 닫히므로 여기서 한 번 여쭙는다 */
 function shutDown(r: Row): void {

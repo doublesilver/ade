@@ -1,4 +1,4 @@
-// 폰의 대화 보기: 기록에서 은석님 말씀과 Claude 의 글을 차례로 뽑는다. 기록은 100MB 를 넘기도 해서 끝에서부터 조금씩 읽는다.
+// 대화 보기: 기록에서 은석님 말씀과 Claude 의 글을 차례로 뽑는다. 기록은 100MB 를 넘기도 해서 끝에서부터 조금씩 읽는다.
 import { open } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { strange } from './hands.ts';
