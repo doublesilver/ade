@@ -1,7 +1,7 @@
 // 작업 폴더 지우기: 되돌릴 수 없으므로 잃는 것이 있거나 모르면 남긴다. 저장소도 프로세스도 진짜이고 모두 임시 폴더다.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { git, repo, stage } from './room.ts';
@@ -268,7 +268,7 @@ test('T9: 통째로 무시된 out·build·dist·vendor·coverage 안에 다시 �
     await s.kept(w, new RegExp(top.join('/').replaceAll('.', '\\.')));
   }
   const w = await s.mk('toolonly');
-  for (const file of ['node_modules/p/key.pem', 'target/a.db', '.venv/cacert.pem', '.next/cache/a.sql', 'Pods/d.pdf', 'out/node_modules/p/x.pem', 'out/app.js', 'build/main.o']) s.put(join(w, file), 'x');
+  for (const file of ['node_modules/p/key.pem', 'target/a.db', '.venv/cacert.pem', '.next/cache/a.sql', 'Pods/d.pdf', 'out/node_modules/p/x.pem', 'out/app.js', 'out/app.js.map', 'build/main.o']) s.put(join(w, file), 'x');
   for (const p of [s.main, w]) s.put(join(p, 'out', 'same.pdf'), 'same');
   await s.gone(w);
 });
@@ -286,6 +286,120 @@ test('T9: 빌드가 낸 것이 없는 out·test-results 는 사람이 모아 둔
   await s.gone(w);
 });
 
+/** 지우지 않고 판정만 묻는다. files 만 있는 폴더로 만든 뒤 본다 */
+async function judge(s: Awaited<ReturnType<typeof shop>>, w: string, files: string[]): Promise<string> {
+  const { treeAt, wouldLose } = await import('../src/trees.ts');
+  for (const d of ['out', 'build', 'dist', 'vendor', 'coverage', 'test-results']) rmSync(join(w, d), { recursive: true, force: true });
+  for (const f of files) s.put(join(w, f), f);
+  return wouldLose((await treeAt(w))!);
+}
+const MIXED = 'out/\nbuild/\nvendor/\ncoverage/\ntest-results/\n';
+
+test('T12: 무엇인지 모르는 파일은 빌드가 낸 것 옆에 있어도 남긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('unknown');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  const names = ['id_rsa', 'id_ed25519', 'prod.env', 'x.pfx', 'x.kdbx', 'x.mobileprovision', 'service-account.json', 'dump.tar', 'a.7z', 'a.tar.bz2', 'a.zst', 'a.dump', 'a.bak', 'a.patch', 'a.diff', 'a.yaml', 'a.toml', 'a.sh', 'a.ipynb', 'a.parquet', 'a.tsv', 'a.psd', 'a.numbers', 'a.pages', 'a.drawio', 'a.har', 'a.eml', 'a.mkv', '메모', '보고서.html', '정리 1.png', 'report.md', 'demo.mov', 'src.zip', 'signed.dmg'];
+  for (let i = 0; i < names.length; i += 3) for (const top of ['out', 'dist']) {
+    const some = names.slice(i, i + 3), said = await judge(s, w, [`${top}/index.html`, `${top}/app.js`, `${top}/app.js.map`, ...some.map((n) => `${top}/${n}`)]);
+    for (const n of some) assert.ok(said.includes(`${top}/${n}`), `${top}/${n}: ${said || '지울 수 있음'}`);
+  }
+  mkdirSync(join(w, 'out'), { recursive: true });
+  git(s.dir, 'init', '-q', '--bare', join(w, 'out', 'repo.git'));
+  await s.kept(w, /out\/repo\.git/);
+});
+
+test('T12: 손으로 쓴 소스와 캐시 폴더는 빌드의 증거가 아니다. 옆의 보고서도 남긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('byhand');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const ext of ['py', 'go', 'rs', 'rb', 'ts', 'tsx', 'java', 'kt', 'swift', 'c', 'cpp', 'h', 'php', 'mjs']) assert.match(await judge(s, w, [`out/fix.${ext}`]), new RegExp(`out/fix\\.${ext}`));
+  for (const [files, want] of [
+    [['out/analyze.py', 'out/report.md'], ['out/analyze.py', 'out/report.md']],
+    [['out/report.html', 'out/style.css'], ['out/report.html', 'out/style.css']],
+    [['out/report.md', 'out/.cache/x'], ['out/report.md']],
+    [['out/shot.png', 'out/node_modules/a/i.js'], ['out/shot.png']],
+    [['dist/report.html', 'dist/style.css', 'dist/run.js'], ['dist/report.html']],
+  ]) {
+    const said = await judge(s, w, files);
+    for (const f of want) assert.ok(said.includes(f), `${f}: ${said || '지울 수 있음'}`);
+  }
+});
+
+test('T12: 흔한 빌드 산출물뿐이면 여전히 지울 수 있다', async (t) => {
+  const s = await shop(t), w = await s.mk('built');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const files of [
+    ['dist/a.js', 'dist/b.cjs', 'dist/c.css'],
+    ['dist/a.js', 'dist/a.d.ts', 'dist/a.js.map', 'dist/data.json', 'dist/a.tsbuildinfo'],
+    ['out/index.html', 'out/index.txt', 'out/favicon.ico', 'out/logo.svg', 'out/sitemap.xml', 'out/_next/static/chunks/a.js', 'out/_next/static/media/a.woff2'],
+    ['dist/index.html', 'dist/manifest.webmanifest', 'dist/logo.png', 'dist/assets/index-BdJxkQab.js', 'dist/assets/index-C3Ow5GDi.css'],
+    ['out/main/index.js', 'out/preload/pos.cjs', 'out/main/chunks/src-C3Ow5GDi.js', 'out/renderer/index.html'],
+    ['build/index.html', 'build/static/js/main.3f2a1b4c.js', 'build/static/js/main.3f2a1b4c.js.LICENSE.txt', 'build/static/media/a.png'],
+    ['build/A.class', 'build/main.o', 'build/.DS_Store', 'build/run.log'],
+    ['coverage/lcov.info', 'coverage/clover.xml', 'coverage/coverage-final.json', 'coverage/lcov-report/index.html', 'coverage/lcov-report/base.css', 'coverage/lcov-report/block-navigation.js', 'coverage/lcov-report/favicon.png'],
+  ]) assert.equal(await judge(s, w, files), '', files.join(' '));
+});
+
+test('T13: test-results 에서는 시험 도구가 스스로 쓰는 이름만 넘긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('evidence');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const file of ['결과정리.html', 'qa.json', 'summary.xml', 'ev/login-diff.png', 'ev/home-actual.png']) {
+    const said = await judge(s, w, ['test-results/.last-run.json', 'test-results/pay/error-context.md', `test-results/${file}`]);
+    assert.ok(said.includes(`test-results/${file}`), `${file}: ${said || '지울 수 있음'}`);
+  }
+  assert.equal(await judge(s, w, ['.last-run.json', 'junit.xml', 'results.json', 'pay/error-context.md', 'pay/home-actual.png', 'pay/home-expected.png', 'pay/home-diff.png', 'pay/test-failed-1.png', 'pay/trace.zip', 'pay/video-1.webm'].map((f) => `test-results/${f}`)), '');
+});
+
+test('T14: composer·go 가 받은 vendor 안에서도 .env 와 열쇠는 남긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('vendored');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const [mark, file] of [['autoload.php', 'vendor/.env'], ['autoload.php', 'vendor/acme/pay/prod.env'], ['modules.txt', 'vendor/deep/a/b/id_rsa'], ['modules.txt', 'vendor/x/release.p12']]) {
+    const said = await judge(s, w, [`vendor/${mark}`, 'vendor/x/a.go', file]);
+    assert.ok(said.includes(file), `${file}: ${said || '지울 수 있음'}`);
+  }
+  assert.equal(await judge(s, w, ['vendor/autoload.php', 'vendor/composer/ca-bundle/res/cacert.pem', 'vendor/a/b/.env.example', 'vendor/a/b/README.md', 'vendor/a/b/x.php']), '');
+});
+
+test('T15: 떨어진 HEAD 에 쌓고 떠난 커밋은 남긴다. 브랜치에 담으면 지운다', async (t) => {
+  const s = await shop(t);
+  for (const [name, ...leave] of [['left', 'checkout', '-q', '--detach', 'main'], ['switched', 'switch', '-q', '-c', 'other', 'main']]) {
+    const w = await s.mk(name);
+    git(w, 'checkout', '-q', '--detach');
+    const sha = commit(w, 'only-here');
+    git(w, ...leave);
+    await s.kept(w, new RegExp(`어느 브랜치에도 없는 커밋.*${sha.slice(0, 10)}`));
+    git(w, 'branch', `saved-${name}`, sha);
+    await s.gone(w);
+  }
+});
+
+test('T15: refs/worktree 에만 있는 것은 HEAD 가 브랜치에 있어도 남긴다', async (t) => {
+  const s = await shop(t), w = await s.mk('pinned');
+  git(w, 'checkout', '-q', '--detach');
+  const sha = commit(w, 'only-here');
+  git(w, 'update-ref', 'refs/worktree/keep', sha);
+  git(w, 'checkout', '-q', 'pinned');
+  // 기록이 지워져도 ref 만으로 안다
+  git(w, 'reflog', 'expire', '--expire=all', 'HEAD');
+  await s.kept(w, new RegExp(`어느 브랜치에도 없는 커밋.*${sha.slice(0, 10)}`));
+  git(w, 'branch', 'saved', sha);
+  git(w, 'update-ref', 'refs/worktree/note', git(w, 'hash-object', '-w', 'a.txt'));
+  await s.kept(w, /refs\/worktree\/note/);
+  git(w, 'update-ref', '-d', 'refs/worktree/note');
+  await s.gone(w);
+});
+
+test('T15: amend·rebase 가 남긴 옛 커밋과 이미 합친 커밋은 잃는 것으로 치지 않는다', async (t) => {
+  const s = await shop(t), w = await s.mk('rewritten');
+  commit(w, 'one');
+  git(w, 'commit', '-q', '--amend', '-m', 'again');
+  git(w, 'checkout', '-q', '-b', 'side', 'main');
+  commit(w, 'two');
+  git(w, 'rebase', '-q', 'rewritten');
+  git(w, 'checkout', '-q', '--detach', 'side');
+  git(w, 'checkout', '-q', 'side');
+  await s.gone(w);
+});
+
 test('T9: 섞인 이름의 폴더를 다 훑지 못하면 남긴다', async (t) => {
   const s = await shop(t), w = await s.mk('huge'), { tools } = await import('../src/trees.ts'), was = tools.seen;
   t.after(() => { tools.seen = was; });
@@ -296,7 +410,7 @@ test('T9: 섞인 이름의 폴더를 다 훑지 못하면 남긴다', async (t) 
   await s.gone(w);
 });
 
-const ALWAYS = ['next-env.d.ts', 'web/tsconfig.tsbuildinfo', '.DS_Store', '.flutter-plugins', '.flutter-plugins-dependencies', 'ios/Flutter/Generated.xcconfig', 'ios/Flutter/flutter_export_environment.sh', 'test-results/r.json', 'e2e/playwright-report/index.html', '.omc/state/x.json', '.omc/logs/a.jsonl', 'app/.omc/state/y.json', 'notes/.omc/logs/z'];
+const ALWAYS = ['next-env.d.ts', 'web/tsconfig.tsbuildinfo', '.DS_Store', '.flutter-plugins', '.flutter-plugins-dependencies', 'ios/Flutter/Generated.xcconfig', 'ios/Flutter/flutter_export_environment.sh', 'test-results/results.json', 'e2e/playwright-report/index.html', '.omc/state/x.json', '.omc/logs/a.jsonl', 'app/.omc/state/y.json', 'notes/.omc/logs/z'];
 test('T10: 늘 다시 만들어지는 파일만 있으면 지운다. .omc 의 나머지와 개인 설정은 남긴다', async (t) => {
   const s = await shop(t);
   writeFileSync(join(s.main, '.git/info/exclude'), 'next-env.d.ts\n*.tsbuildinfo\n.DS_Store\n.flutter-plugins\n.flutter-plugins-dependencies\nGenerated.xcconfig\nflutter_export_environment.sh\ntest-results/\nplaywright-report/\n.omc/\n.claude/settings.local.json\n.vercel/\n');
