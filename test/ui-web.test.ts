@@ -2,11 +2,12 @@
 // WEB_SHOTS=<폴더> 를 주면 화면을 찍어 둔다
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { root, shortHash } from '../src/browser/state.ts';
 import { sealOf } from '../src/state.ts';
 import { page, sleep } from './page.ts';
 import { BIN } from './room.ts';
@@ -27,6 +28,8 @@ after(async () => {
   }
   site.close();
   await p.end();
+  // 상태 폴더가 깊어 소켓만 /tmp 에 따로 두었다
+  rmSync(`/tmp/ade-ab-${process.getuid!()}-${shortHash(root())}`, { recursive: true, force: true });
 });
 /** 세션이 하듯 명령을 부른다 */
 const orca = (term: string, ...args: string[]) => new Promise<any>((ok, no) => { execFile(BIN, [...args, '--json'], { env: { ...process.env, ORCA_TERMINAL_HANDLE: term, ADE_SEAL: sealOf(term) } }, (_e, out) => { const r = JSON.parse(out); if (r.ok) ok(r.result); else no(new Error(r.error.message)); }); });
