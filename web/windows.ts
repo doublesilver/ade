@@ -188,21 +188,33 @@ async function bringAll(all: Coming[], changed: () => void): Promise<void> {
   note([`${done}개를 옮겨 왔습니다.`, stop, ...bad].filter(Boolean).join(' '));
 }
 
-/** 자동 처리 하나를 보고 켜거나 끈다 */
+/** 자동 처리 하나를 보고 켜거나 끄고, 한 번 띄우거나 지운다. 띄우기와 지우기는 맥에서만 */
 export function auto(id: string): void {
   const a = S.view.autos.find((x) => x.id === id)!, say = el('span', { role: 'status' });
-  const turn = el('button', { type: 'button', class: a.on ? '' : 'go', onclick: async () => {
-    turn.disabled = true;
-    say.textContent = a.on ? '끄는 중입니다…' : a.theirs ? '오르카 쪽을 확인하고 켜는 중입니다…' : '켜는 중입니다…';
-    const r = await post('auto', { id, on: !a.on });
-    if (r.error) { say.textContent = r.error; turn.disabled = false; } else d.close();
-  } }, a.on ? '끄기' : '켜기');
+  const act = (cls: string, label: string, doing: string, go: () => ReturnType<typeof post<{ term?: string }>>) => el('button', { type: 'button', class: cls, onclick: async () => {
+    const all = d.querySelectorAll('button');
+    for (const b of all) b.disabled = true;
+    say.textContent = doing;
+    const r = await go();
+    if (r.error) { say.textContent = r.error; for (const b of all) b.disabled = false; } else { d.close(); nav.come(r.term); }
+  } }, label);
   const d = dialog(a.name,
     el('p', {}, [a.when, a.check ? '살피다가 할 일이 있으면' : '', '세션을 하나 띄워 맡깁니다.', !a.on ? '지금은 꺼져 있습니다.' : a.at ? `마지막으로 ${a.check ? '살핀' : '띄운'} 때: ${before(a.at)}.` : a.check ? '곧 처음 살핍니다.' : ''].filter(Boolean).join(' ')),
     a.why ? el('p', { class: 'warn' }, a.why) : null,
     // 무엇을 켜는지 보고 정하시게 한다
     el('div', { class: 'job' }, a.check && el('h4', {}, '살피는 명령'), a.check && el('code', {}, a.check), el('h4', {}, '세션에 맡기는 말'), el('p', {}, a.prompt)),
     a.on || !a.theirs ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
-    el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null, say));
+    el('p', { class: 'bar' },
+      act(a.on ? '' : 'go', a.on ? '끄기' : '켜기', a.on ? '끄는 중입니다…' : a.theirs ? '오르카 쪽을 확인하고 켜는 중입니다…' : '켜는 중입니다…', () => post('auto', { id, on: !a.on })),
+      onPhone ? null : act('', '지금 한 번 띄우기', '띄우는 중입니다…', () => post('auto-run', { id })),
+      a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null,
+      onPhone ? null : el('button', { type: 'button', onclick: () => { d.close(); drop(a); } }, '지우기'), say));
+}
+/** 맡기는 말과 살피는 명령은 여기에만 적혀 있다 */
+function drop(a: (typeof S.view.autos)[number]): void {
+  const say = el('span', { role: 'status' }), no = el('button', { type: 'button', class: 'go', onclick: () => d.close() }, '그대로 두기');
+  const yes = el('button', { type: 'button', onclick: async () => { yes.disabled = true; const r = await post('auto-drop', { id: a.id }); if (r.error) { say.textContent = r.error; yes.disabled = false; } else d.close(); } }, '지우기');
+  const d = dialog(`「${a.name}」 자동 처리를 지울까요?`, el('p', {}, `맡기는 말과 살피는 명령이 함께 지워지고, 되살릴 수 없습니다. 이미 띄운 세션은 그대로 남습니다.${a.theirs ? ' 오르카에 걸린 같은 자동화도 그대로입니다.' : ''}`), el('p', { class: 'bar' }, no, yes, say));
+  no.focus();
 }
 export const autoLine = (a: (typeof S.view.autos)[number]) => { const bad = a.bad >= (a.every >= 60 ? 1 : 3) || (!a.on && !!a.why); return { bad, text: bad ? (a.on ? (a.check ? '살피지 못함' : '띄우지 못함') : '멈춤') : a.on ? (a.at ? ago(a.at) : a.check ? '곧' : '켜짐') : '꺼짐' }; };

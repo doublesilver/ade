@@ -1,11 +1,11 @@
 // 때맞춰 살피다가 할 일이 있을 때만 세션을 하나 띄워 맡긴다. 은석님이 켜시거나, 세션이 `orca automations create` 로 만든다.
 // 세션은 다른 세션과 똑같이 목록에 보이고, 물을 것이 있으면 결재함에 올라온다.
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { line, type Agent } from './agents.ts';
+import { AGENTS, line, type Agent } from './agents.ts';
 import { next } from './cron.ts';
 import { mask } from './mask.ts';
 import { orca, ORCA_CLI } from './orca.ts';
@@ -42,8 +42,8 @@ export type Auto = {
   moved?: number;
   /** 마지막으로 띄울 때 살피는 명령이 낸 말의 지문 */
   said?: string;
-  /** 띄운 세션. 최근 것이 앞이다 */
-  ran: { term: string; at: number }[];
+  /** 띄운 세션. 최근 것이 앞이다. slot 은 정해진 때이고, 한도는 이것으로 센다. 띄운 때로 세면 늦게 깬 날이나 몇 초 어긋난 날에 한도에 딱 맞는 규칙이 멈춘다 */
+  ran: { term: string; at: number; slot?: number }[];
 };
 /** 살피거나 띄운 기록. 할 일이 없어 넘어간 것은 잇달아 나오므로 한 줄에 센다(times, last) */
 export type Ran = {
@@ -103,16 +103,23 @@ export function tooMany(rule: string, zone: string, now = Date.now()): 'two' | '
   return '';
 }
 
+/** 살피는 명령을 돌린다. 시간이 지나면 그것이 낳은 것까지 끈다. bash 만 끄면 멈춘 curl 같은 것이 돌 때마다 하나씩 쌓인다 */
 const look = (cmd: string, folder: string, seconds: number) => new Promise<{ code: number; out: string; why: string; late: boolean }>((ok) => {
   const me = userInfo().username, env = { HOME: homedir(), USER: me, LOGNAME: me, LANG: 'ko_KR.UTF-8', PATH: `${homedir()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` };
-  execFile('/bin/bash', ['-c', cmd], { timeout: seconds * 1000, killSignal: 'SIGKILL', env, cwd: existsSync(folder) ? folder : homedir() }, (e, out, err) => {
-    const code = !e ? 0 : typeof e.code === 'number' ? e.code : -1;
+  const p = spawn('/bin/bash', ['-c', cmd], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env, cwd: existsSync(folder) ? folder : homedir() }), said = { out: '', err: '' };
+  let late = false;
+  const timer = setTimeout(() => { late = true; try { process.kill(-p.pid!, 'SIGKILL'); } catch { /* 그사이 끝났다 */ } }, seconds * 1000);
+  for (const [k, from] of [['out', p.stdout], ['err', p.stderr]] as const) from.setEncoding('utf8').on('data', (x: string) => { if (said[k].length < 1024 * 1024) said[k] += x; });
+  p.on('error', (e) => { said.err ||= e.message; });
+  p.on('close', (n) => {
+    clearTimeout(timer);
+    const code = late ? -1 : n ?? -1, err = said.err.trim();
     // 파이썬·노드는 터져도, 없는 명령을 파이프에 넣어도 1 이다. 표준오류에 글이 있으면 「없음」이 아니다
-    ok({ code, out, late: !!e?.killed, why: code === 0 || (code === 1 && !err.trim()) ? '' : e!.killed ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.trim().split('\n').at(-1)!) || `끝난 코드 ${code}` });
+    ok({ code, out: said.out, late, why: code === 0 || (code === 1 && !err) ? '' : late ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.split('\n').at(-1)!) || `끝난 코드 ${code}` });
   });
 });
 
-type Theirs = { id: string; name: string; enabled: boolean; prompt: string; rrule?: string; extraAgentArgs?: string; workspaceId?: string; precheck?: { command?: string } | null };
+type Theirs = { id: string; name: string; enabled: boolean; prompt: string; rrule?: string; extraAgentArgs?: string; workspaceId?: string; agentId?: string; precheck?: { command?: string; timeoutSeconds?: number } | null };
 async function inOrca(): Promise<Theirs[]> {
   const r = await orca('automations', 'list').catch(() => null) as { ok?: boolean; result?: { automations?: Theirs[] } } | null;
   if (!r?.ok || !r.result?.automations) throw new Error('오르카에 물어보지 못했습니다. 오르카를 켠 뒤 다시 해 주세요');
@@ -155,7 +162,7 @@ export class Autos {
         if (said && ((r.code === 1 && !r.why) || (r.code === 0 && a.said && a.said !== said))) a.moved = now;
         let why = r.why, what = '살피지';
         if (r.code !== 0) this.#note(a, 'skipped_precheck', slot, 'scheduled', { error: why, check });
-        else if (a.on) try { await this.#start(a, now, 'scheduled', check, said); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
+        else if (a.on) try { await this.#start(a, now, 'scheduled', check, said, minutes(a.rule) === 0 ? slot : now); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
         if (a.on) {
           a.bad = why ? a.bad + 1 : 0;
           a.why = why;
@@ -173,19 +180,21 @@ export class Autos {
     this.#do.tell(`「${a.name}」을 멈췄습니다`, why);
   }
   /** 띄우면 안 되는 까닭. wait 는 기다리면 풀리는 것, halt 는 스스로 멈춰야 하는 것, held 는 세션이 다시 켜지 못하는 것 */
-  async #block(a: Auto, now: number): Promise<{ wait?: string; halt?: string; held?: boolean }> {
+  async #block(a: Auto, slot: number): Promise<{ wait?: string; halt?: string; held?: boolean }> {
+    const ran = (within: number, from = 0) => a.ran.filter((r) => slot - (r.slot ?? r.at) < within && r.at >= from).length;
     if (a.ran[0] && this.#do.busy(a.ran[0].term)) return { wait: '앞서 띄운 세션이 아직 일하고 있습니다' };
-    if (a.ran.filter((r) => now - r.at < WITHIN && r.at >= (a.moved ?? 0)).length >= MANY) return { held: true, halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
-    if (a.ran.filter((r) => now - r.at < DAY).length >= MOST) return { held: true, halt: `하루에 ${MOST}번 띄워 멈췄습니다. 할 일이 정말 많은 날이면 다시 켜 주세요` };
+    if (ran(WITHIN, a.moved) >= MANY) return { held: true, halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
+    if (ran(DAY) >= MOST) return { held: true, halt: `하루에 ${MOST}번 띄워 멈췄습니다. 할 일이 정말 많은 날이면 다시 켜 주세요` };
     // 오르카가 꺼져 있으면 답이 없고, 그러면 오르카 쪽 자동화도 돌지 않는다
     return await this.there(a.id) ? { halt: '오르카에서도 같은 자동화가 켜져 있어 멈췄습니다. 한쪽만 켜 주세요' } : {};
   }
   /** 오르카에 같은 것이 켜져 있는가. 오르카가 꺼져 있어 모르면 아니라고 본다 */
   there = async (id: string): Promise<boolean> => this.orca() && (await inOrca().catch(() => [])).some((x) => x.id === id && x.enabled);
-  async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null, said?: string): Promise<Ran | null> {
-    const { wait, halt, held } = await this.#block(a, now);
-    // 묻는 사이에 꺼졌으면(다른 세션이 고친 때) 새 지침으로 띄우지 않는다
+  async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null, said?: string, slot = now): Promise<Ran | null> {
+    const { wait, halt, held } = await this.#block(a, slot);
+    // 묻는 사이에 꺼졌으면(다른 세션이 고쳤거나 지운 때) 새 지침으로 띄우지 않는다
     if (trigger === 'scheduled' && !a.on) return null;
+    this.#find(a.id);
     // 손으로 돌리는 것은 부른 쪽에 까닭을 말하면 되고, 켜 둔 것까지 끌 일은 아니다
     if (trigger === 'manual' && (wait || halt)) throw new Error(wait ?? halt);
     if (wait) { this.#note(a, 'skipped_unavailable', now, trigger, { error: wait, check }); return null; }
@@ -194,7 +203,7 @@ export class Autos {
     writeFileSync(file, `${autoMark(a.name)}\n${a.prompt}`, { mode: 0o600 });
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다
     const term = await this.#do.open(a, line(a.agent ?? 'claude', { args: a.args }, file));
-    a.ran = [{ term, at: now }, ...a.ran].slice(0, MOST);
+    a.ran = [{ term, at: now, ...(slot !== now ? { slot } : {}) }, ...a.ran].slice(0, MOST);
     if (said) a.said = said;
     log('자동 처리', '');
     return this.#note(a, 'dispatched', now, trigger, { term, check });
@@ -205,6 +214,8 @@ export class Autos {
     const mine = this.#ran.filter((r) => r.auto === a.id), was = mine[0];
     if (was && was.status === status && status.startsWith('skipped') && was.error === (more.error ?? '')) { Object.assign(was, { times: was.times + 1, last: at, check: more.check ?? null }); keep('auto-runs.json', this.#ran); return was; }
     const n = (was?.n ?? 0) + 1, r: Ran = { id: randomUUID(), auto: a.id, n, title: `${a.name} run ${n}`, status, trigger, at, times: 1, last: at, term: '', error: '', check: null, ...more };
+    // 살피거나 띄우는 사이에 지워졌으면 적을 데가 없다
+    if (!this.#all.includes(a)) return r;
     const old = new Set(mine.slice(KEEP_RUNS - 1));
     this.#ran = [r, ...this.#ran.filter((x) => !old.has(x))];
     keep('auto-runs.json', this.#ran);
@@ -255,7 +266,8 @@ export class Autos {
     return Math.round((two - one) / 60_000);
   }
   remove(id: string): void {
-    this.#find(id);
+    // 지금 살피는 중이면 끝난 뒤에 띄우지 않게 한다
+    this.#find(id).on = false;
     this.#all = this.#all.filter((a) => a.id !== id);
     this.#ran = this.#ran.filter((r) => r.auto !== id);
     rmSync(this.#file(id), { force: true });
@@ -273,7 +285,7 @@ export class Autos {
     }
     Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now() } : {});
     // 띄운 셈은 은석님이 앱에서 켜실 때만 처음부터다. 세션이 껐다 켜서 한도를 늘리지 못하게
-    if (on && app) a.ran = a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - DAY) }));
+    if (on && app) a.ran = a.ran.map((r) => ({ term: r.term, at: Math.min(r.at, Date.now() - DAY) }));
     log(on ? '자동 처리 켬' : '자동 처리 끔', '');
     this.#save();
     if (on) void this.tick();
@@ -284,8 +296,9 @@ export class Autos {
   async bring(): Promise<void> {
     for (const o of await inOrca()) {
       const every = minutes(o.rrule || 'x'), folder = o.workspaceId?.split('::')[1];
-      if (!every || !folder || !o.precheck?.command || this.#all.some((a) => a.id === o.id)) continue;
-      this.#all.push({ id: o.id, name: o.name.replace(/\s*\(\d+분\)$/, ''), on: false, every, rule: o.rrule, check: o.precheck.command, folder, args: o.extraAgentArgs ?? '', prompt: o.prompt.replace('Orca 자동화', 'ADE 자동 처리'), at: 0, bad: 0, why: '', ran: [] });
+      const agent = (o.agentId ?? 'claude') as Agent;
+      if (!every || !folder || !o.precheck?.command || !(agent in AGENTS) || this.#all.some((a) => a.id === o.id)) continue;
+      this.#all.push({ id: o.id, name: o.name.replace(/\s*\(\d+분\)$/, ''), on: false, every, rule: o.rrule, check: o.precheck.command, wait: o.precheck.timeoutSeconds ?? 30, agent, folder, args: o.extraAgentArgs ?? '', prompt: o.prompt.replace('Orca 자동화', 'ADE 자동 처리'), at: 0, bad: 0, why: '', ran: [] });
     }
     this.#save();
   }

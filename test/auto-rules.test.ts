@@ -72,7 +72,8 @@ test('A2: 남의 자동화는 켜거나 지우지 못하고, 고치면 꺼진 �
   await s.ok(['automations', 'edit', id, '--enabled']);
   assert.equal(told() - n, 3);
   n = told();
-  await s.ok(['automations', 'run', id], other);
+  // 켜자마자 살피는 것이 끝날 때까지는 「지금 살피는 중」이라 한다
+  for (let i = 0; i < 200 && (await s.json(['automations', 'run', id], other)).error?.message.includes('살피는 중'); i++) await new Promise((ok) => setTimeout(ok, 30));
   assert.equal(told() - n, 1, '남이 돌리면 알린다');
   await s.ok(['automations', 'remove', id]);
   assert.deepEqual([autos.all.length, told() - n], [0, 2]);
@@ -278,4 +279,61 @@ test('A13: 살피는 명령 없이 하루 서른 번을 넘는 규칙은 만들�
   assert.equal(await warned('*/30 * * * *', '--precheck', 'exit 1'), '');
   const id = (await make('daily')).automation.id;
   assert.match((await s.ok(['automations', 'edit', id, '--trigger', '*/30 * * * *'])).warnings.join(' '), /하루에 서른 번/);
+});
+
+test('A14: 살피거나 띄우는 사이에 지운 것은 띄우지 않고, 기록도 지침 파일도 남기지 않는다', async (t) => {
+  const s = await stage(t), { autos } = s.room, begun = join(s.dir, 'begun'), go = join(s.dir, 'go');
+  for (const end of ['echo received=1', 'exit 1', 'exit 2']) {
+    const id = (await s.ok(['automations', 'create', '--name', '접수', '--trigger', '*/5 * * * *', '--prompt', '봐 주세요', '--precheck', `touch '${begun}'; until test -e '${go}'; do sleep 0.02; done; ${end}`, '--disabled'])).automation.id;
+    Object.assign(autos.all[0], { on: true, at: 1 });
+    const n = s.seen.told.length, going = autos.tick();
+    while (!existsSync(begun)) await new Promise((ok) => setTimeout(ok, 10));
+    await s.ok(['automations', 'remove', id]);
+    writeFileSync(go, '');
+    await going;
+    assert.deepEqual([s.seen.opened.length, autos.all.length, autos.runs().length, existsSync(join(s.dir, 'state/autos', `${id}.txt`)), s.seen.told.length - n], [0, 0, 0, false, 1], end);
+    for (const f of [begun, go]) rmSync(f);
+  }
+  // 앞서 남은 주인 없는 기록이 있어도 목록은 나온다
+  const id = (await s.ok(create)).automation.id;
+  await s.ok(['automations', 'run', id]);
+  (autos.runs() as unknown as { auto: string }[]).push({ ...autos.runs()[0], auto: 'gone' });
+  assert.equal((await s.ok(['automations', 'runs'])).runs.length, 1);
+});
+
+test('A15: 한도에 딱 맞는 규칙은 살피는 때가 몇 초 어긋나거나 맥이 늦게 깨도 멈추지 않는다', async (t) => {
+  for (const [rule, slots] of [['*/20 9-18 * * *', 8], ['*/30 9-23 * * *', 32]] as const) for (const [first, last] of [[19, 2], [2, 19], [600, 1]]) {
+    const s = await stage(t), { autos } = s.room, a = autos.make(draft(s.dir, { rule }));
+    let slot = at('2027-01-04T09:00:00');
+    Object.assign(a, { on: true, since: slot - 60_000 });
+    for (let i = 0; i < slots; i++) { await autos.tick(slot + (i ? last : first) * 1000); slot = nextAt(a)!; }
+    assert.deepEqual([s.seen.opened.length, a.on, a.why], [slots, true, ''], `${rule} 첫 때 +${first}초, 그 뒤 +${last}초`);
+  }
+});
+
+test('A16: 띄운 한도로 멈춘 것은 만든 세션이 지우고 새로 만들어 처음부터 세지 못한다. 앱에서는 지워진다', async (t) => {
+  const s = await stage(t), { autos } = s.room, id = (await s.ok(['automations', 'create', '--name', '잦은 것', '--trigger', '*/5 * * * *', '--prompt', '해 주세요'])).automation.id, a = autos.all[0], now = Date.now();
+  a.ran = Array.from({ length: 6 }, (_, i) => ({ term: `term_${i}`, at: now - i * 1000 }));
+  await autos.tick(now + 6 * 60_000);
+  assert.equal(a.held, true);
+  const r = await s.json(['automations', 'remove', id]);
+  assert.equal(r.error?.code, 'not_your_automation');
+  assert.match(r.error.message, /두 시간에 6번.*앱에서 지워 주시라고/);
+  assert.equal(autos.all.length, 1);
+  autos.remove(id);
+  assert.equal(autos.all.length, 0);
+});
+
+test('A17: 살피는 명령이 제때 끝나지 않으면 그것이 낳은 것까지 끈다', async (t) => {
+  const s = await stage(t), { autos } = s.room, pid = join(s.dir, 'pid'), late = join(s.dir, 'late');
+  const a = autos.make(draft(s.dir, { rule: '*/5 * * * *', check: `(sleep 30; touch '${late}') & echo $! > '${pid}'; (sleep 30) | cat; echo received=1`, wait: 1 }));
+  Object.assign(a, { on: true, at: 1 });
+  const from = Date.now();
+  await autos.tick();
+  assert.ok(Date.now() - from < 10_000);
+  assert.deepEqual([a.why, autos.runs(a.id)[0].check!.timedOut, s.seen.opened.length], ['1초 안에 끝나지 않았습니다', true, 0]);
+  // 꺼진 것을 launchd 가 거두기까지 잠깐 걸린다
+  const left = () => { try { process.kill(Number(readFileSync(pid, 'utf8')), 0); return true; } catch { return false; } };
+  for (let i = 0; i < 100 && left(); i++) await new Promise((ok) => setTimeout(ok, 30));
+  assert.equal(left(), false);
 });

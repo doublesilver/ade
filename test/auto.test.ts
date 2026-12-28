@@ -23,7 +23,8 @@ sys.run = async (cmd, args) => {
   if (theirs.down) return JSON.stringify({ ok: false });
   if (args[1] === 'edit') { if (!theirs.stuck) theirs.enabled = false; return '{"ok":true}'; }
   return JSON.stringify({ ok: true, result: { automations: [
-    { id: ID, name: 'Buzz 티켓 처리 (5분)', enabled: theirs.enabled, prompt: '[티켓 처리 — Orca 자동화]\n1) "따옴표"와 $HOME 이 든 지침을 천천히 하고 물어봐', rrule: '*/5 * * * *', extraAgentArgs: '--model opus --effort high', workspaceId: `x::${join(r.home, 'projects/가나')}`, precheck: { command: `cat ${r.home}/why >&2; exit $(cat ${r.home}/code)` } },
+    { id: ID, name: 'Buzz 티켓 처리 (5분)', enabled: theirs.enabled, prompt: '[티켓 처리 — Orca 자동화]\n1) "따옴표"와 $HOME 이 든 지침을 천천히 하고 물어봐', rrule: '*/5 * * * *', extraAgentArgs: '--model opus --effort high', workspaceId: `x::${join(r.home, 'projects/가나')}`, agentId: 'claude', precheck: { command: `cat ${r.home}/why >&2; exit $(cat ${r.home}/code)`, timeoutSeconds: 45 } },
+    { id: 'odd', name: '모르는 에이전트', enabled: true, prompt: '봐 주세요', rrule: '*/5 * * * *', agentId: 'grok', workspaceId: 'x::/tmp', precheck: { command: 'exit 0' } },
     { id: 'daily', name: '매일 하는 것', enabled: true, prompt: '아침 보고', rrule: '0 9 * * *', workspaceId: 'x::/tmp', precheck: null },
   ] } });
 };
@@ -35,7 +36,7 @@ test('오르카 것은 꺼진 채로 옮겨 오고, 오르카 쪽이 꺼진 것�
   says(1);
   await autos.bring();
   await autos.bring();
-  assert.deepEqual(autos.all.map((a) => [a.id, a.name, a.on, a.every, a.args]), [[ID, 'Buzz 티켓 처리', false, 5, '--model opus --effort high']], '두 번 불러도 하나이고, 살피는 명령이 없는 것은 옮기지 않는다');
+  assert.deepEqual(autos.all.map((a) => [a.id, a.name, a.on, a.every, a.args, a.wait, a.agent]), [[ID, 'Buzz 티켓 처리', false, 5, '--model opus --effort high', 45, 'claude']], '두 번 불러도 하나이고, 살피는 명령이 없거나 띄울 줄 모르는 것은 옮기지 않는다');
   await autos.tick();
   assert.equal(it().at, 0, '꺼져 있으면 살피지 않는다');
   theirs.down = true;

@@ -98,7 +98,7 @@ export function automationCommands(k: Kit): Commands {
   최근 것이 앞입니다. 할 일이 없어 잇달아 넘어간 것은 한 줄에 셉니다(occurrenceCount).`,
       flags: ['id', 'limit'], pos: 'id',
       run: async (c) => {
-        const only = str(c.flags, 'id') ? find(c).id : '', runs = autos.runs(only).slice(0, count(c.flags, 'limit', 100)).map((r) => run(r, autos.all.find((a) => a.id === r.auto)!));
+        const only = str(c.flags, 'id') ? find(c).id : '', runs = autos.runs(only).flatMap((r) => { const a = autos.all.find((x) => x.id === r.auto); return a ? [run(r, a)] : []; }).slice(0, count(c.flags, 'limit', 100));
         return wrap(c.flags, { runs }, runs.map(runText).join('\n') || '실행 기록이 없습니다.');
       },
     },
@@ -127,7 +127,7 @@ export function automationCommands(k: Kit): Commands {
       use: `<id> [create 의 인자] [--enabled | --disabled] [--json]
   --precheck '' 는 살피는 명령을 없앱니다. 고치면 은석님께 알림이 갑니다.
   만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않고, 꺼진 동안 run 으로 돌리지도 못합니다.
-  띄운 한도로 멈춘 것은 만든 세션도 켜지 못합니다.`,
+  띄운 한도로 멈춘 것은 만든 세션도 켜거나 지우지 못합니다.`,
       flags: ['id', ...FLAGS], pos: 'id',
       run: async (c) => {
         const a = find(c), d = await draft(c), own = mine(c, a), edits = Object.keys(d).length > 0;
@@ -151,6 +151,8 @@ export function automationCommands(k: Kit): Commands {
       run: async (c) => {
         const a = find(c);
         if (!mine(c, a)) throw theirs('지울');
+        // 지우고 똑같이 새로 만들면 셈이 처음부터가 된다
+        if (a.held) throw new Fail('not_your_automation', `은석님이 앱에서 보셔야 하는 자동화라(${a.why}) 지우지 않습니다. 이미 꺼져 있으니 그대로 두고, 필요 없는 것이면 앱에서 지워 주시라고 말씀드리십시오.`);
         const still = await autos.there(a.id);
         autos.remove(a.id);
         room.tell(`자동화를 지웠습니다: ${a.name}`, `${await who(c)}이 지웠습니다.`, '/');

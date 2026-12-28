@@ -1,7 +1,7 @@
 // 이 맥에서만 열리는 서버. 화면·맥 앱·대역 명령이 모두 여기에 붙는다. 다시 켜도 세션은 산다(host.ts 가 붙들고 있다).
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -80,6 +80,8 @@ export function app(port: number, hub: Hub, token: string): App {
     },
     bring: (b: { key: string; sid: string }) => hub.bring(b.key, b.sid),
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
+    'auto-run': async (b: { id: string }) => ({ term: (await hub.autos.run(b.id)).term }),
+    'auto-drop': (b: { id: string }) => hub.autos.remove(b.id),
     ticket: () => ({ url: url() }),
     ...botActs(hub),
     web: (b: { term: string; go: string; page?: string; text?: string }) => steer(listed(b.term), String(b.go), String(b.page ?? ''), String(b.text ?? '')),
@@ -218,8 +220,8 @@ if (process.argv[1] === import.meta.filename) {
     writeState('conn.json', { url: at, token });
     hub.start();
     await serveCli(join(stateDir(), 'cli.sock'), hub.desk);
-    // 처음 켰을 때 한 번, 오르카에 걸어 두신 자동화를 꺼진 채로 옮겨 적는다
-    if (!process.env.GYEOLJAE_STATE && !hub.autos.all.length && hub.autos.orca()) void hub.autos.bring().catch((e: Error) => console.error(e.message));
+    // 처음 켰을 때 한 번, 오르카에 걸어 두신 자동화를 꺼진 채로 옮겨 적는다. 적은 것이 있으면 다 지우셨더라도 다시 적지 않는다
+    if (!process.env.GYEOLJAE_STATE && !existsSync(join(stateDir(), 'autos.json')) && hub.autos.orca()) void hub.autos.bring().catch((e: Error) => console.error(e.message));
     console.log(`ADE: ${at}/`);
     show(url());
   });
