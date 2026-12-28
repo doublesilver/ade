@@ -1,9 +1,9 @@
 // 자동 처리가 말없이 바뀌거나 때를 놓치지 않는가. 책상은 가짜이고, 오르카도 없다.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { nextAt, spoken } from '../src/auto.ts';
+import { Autos, nextAt, spoken } from '../src/auto.ts';
 import { sys } from '../src/live.ts';
 import { RELAYED } from '../src/words.ts';
 import { A, B, stage } from './room.ts';
@@ -149,4 +149,73 @@ test('A8: 지운 자동화의 지침 파일은 남지 않는다', async (t) => {
   assert.ok(existsSync(file));
   await s.ok(['automations', 'remove', id]);
   assert.equal(existsSync(file), false);
+});
+
+/** 5분마다 살피는 것 하나. flag 파일의 글이 살피는 명령의 표준출력이고, 파일이 없으면 「할 일 없음」이다 */
+async function ticking(t: TestContext) {
+  const s = await stage(t), flag = join(s.dir, 'ticket'), id = s.room.autos.make(draft(s.dir, { rule: '*/5 * * * *', check: `test -e '${flag}' && cat '${flag}'` })).id;
+  const start = at('2027-01-04T09:00:00');
+  let autos = s.room.autos, step = 0;
+  Object.assign(autos.all[0], { on: true, since: start - 60_000 });
+  return {
+    s, one: () => autos.all[0], opened: () => s.seen.opened.length,
+    /** 한 번 살핀다. out 이 null 이면 할 일이 없는 것이다 */
+    tick: async (out: string | null) => { if (out === null) rmSync(flag, { force: true }); else writeFileSync(flag, `${out}\n`); await autos.tick(start + step++ * 5 * 60_000 + 1000); },
+    /** 앱을 껐다 켠 것처럼 디스크에서 다시 읽는다 */
+    restart: () => { autos = new Autos({ open: async (a) => s.room.open({ folder: a.folder, title: a.name, agent: true }), busy: () => false, tell: (...x) => { s.seen.told.push(x); }, changed() {} }); autos.orca = () => false; },
+  };
+}
+
+test('A9: 할 일이 그때그때 끝나면 두 시간에 여섯 번을 넘겨 띄워도 멈추지 않는다', async (t) => {
+  const x = await ticking(t);
+  for (let i = 0; i < 8; i++) { await x.tick('received=1'); await x.tick(null); await x.tick(null); }
+  assert.deepEqual([x.opened(), x.one().on, x.one().why], [8, true, '']);
+});
+
+test('A9: 살피는 명령의 말이 지난번 띄울 때와 달라졌으면 나아간 것이다', async (t) => {
+  const x = await ticking(t);
+  for (let i = 0; i < 14; i++) await x.tick(`received=${14 - i}`);
+  assert.deepEqual([x.opened(), x.one().on], [14, true]);
+});
+
+test('A9: 나아감 없이 여섯 번이면 멈춘다. 살피지 못한 것은 나아감이 아니고, 셈은 껐다 켜도 이어진다', async (t) => {
+  const x = await ticking(t);
+  for (let i = 0; i < 4; i++) await x.tick('received=1');
+  x.restart();
+  x.one().check += '; exit 2';
+  await x.tick('received=2');
+  x.one().check = x.one().check.replace('; exit 2', '');
+  for (let i = 0; i < 2; i++) await x.tick('received=1');
+  assert.deepEqual([x.opened(), x.one().on], [6, true]);
+  await x.tick('received=1');
+  assert.deepEqual([x.opened(), x.one().on], [6, false]);
+  assert.match(x.one().why, /두 시간에 6번/);
+});
+
+test('A9: 껐다 켠 뒤에 본 달라짐도 나아감이다', async (t) => {
+  const x = await ticking(t);
+  for (let i = 0; i < 6; i++) await x.tick('received=2');
+  x.restart();
+  for (let i = 0; i < 6; i++) await x.tick('received=1');
+  assert.deepEqual([x.opened(), x.one().on], [12, true]);
+});
+
+test('A9: 살피는 명령이 없는 것은 여섯 번이면 멈춘다', async (t) => {
+  const s = await stage(t), { autos } = s.room, a = autos.make(draft(s.dir, { rule: '*/5 * * * *' })), start = at('2027-01-04T09:00:00');
+  Object.assign(a, { on: true, since: start - 60_000 });
+  for (let i = 0; i < 7; i++) await autos.tick(start + i * 5 * 60_000 + 1000);
+  assert.deepEqual([s.seen.opened.length, a.on], [6, false]);
+});
+
+test('A10: 다른 곳에서 고쳐 꺼 둔 것은 만든 세션이 아니면 바로 돌리지도 못한다', async (t) => {
+  const s = await stage(t), { autos } = s.room, id = (await s.ok(create)).automation.id;
+  await s.ok(['automations', 'edit', id, '--prompt', '남이 고친 지침'], { from: B });
+  for (const from of [B, '']) {
+    const r = await s.json(['automations', 'run', id], { from });
+    assert.equal(r.error?.code, 'not_your_automation', from);
+    assert.match(r.error.message, /고쳐 꺼 둔.*은석님/);
+  }
+  assert.equal(s.seen.opened.length, 0);
+  // 은석님이 앱에서 돌리시는 길
+  assert.equal((await autos.run(id)).status, 'dispatched');
 });

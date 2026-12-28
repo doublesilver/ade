@@ -5,7 +5,7 @@ import type { Room } from '../desk.ts';
 import { clean, type Mail } from '../mail.ts';
 
 export type Flags = Record<string, string | true>;
-export type Call = { flags: Flags; from: string; cwd: string; stdin: string | null; signal: AbortSignal; err: (s: string) => void; /** 이 요청의 번호와, 같은 번호로 앞서 해 둔 것(terminal send 만 본다) */ request: string; again: string | null };
+export type Call = { flags: Flags; from: string; cwd: string; stdin: string | null; signal: AbortSignal; err: (s: string) => void; /** 이 요청의 번호와, 같은 번호로 앞서 해 둔 것(terminal send 만 본다) */ request: string; again: string | null; /** 표가 있는 터미널의 번호인데 그 표 없이 불렀다 */ unproven: (term: string) => boolean };
 /** taken 은 이번에 읽은 것으로 친 편지. 답을 못 건네면 되돌린다. fail 이 있으면 결과를 내면서도 실패로 끝난다. keep 은 요청 번호에 적어 둘 것(없으면 out) */
 export type Done = { out: string; taken?: string[]; code?: number; fail?: { code: string; message: string }; keep?: string };
 export type Command = {

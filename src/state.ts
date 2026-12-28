@@ -1,6 +1,6 @@
 // 이 맥에만, 본인만 읽을 수 있게(0600) 남기는 작은 기록들. 보고 전문은 저장하지 않는다. 판정 결과에는 물음 문장이 가린 채로 들어 있다.
 import { createHmac, randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -58,8 +58,23 @@ export function secret(): string {
   save('token', randomBytes(24).toString('hex'));
   return readFileSync(p, 'utf8');
 }
+/** 표를 만드는 열쇠. 화면 열쇠(token)를 새로 내도 돌던 세션의 표는 맞아야 해서 따로 둔다 */
+function sealKey(): string {
+  const p = join(dir(), 'seal'), read = () => (existsSync(p) ? readFileSync(p, 'utf8') : ''), whole = (k: string) => /^[0-9a-f]{48}$/.test(k);
+  const now = read();
+  if (whole(now)) return now;
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, randomBytes(24).toString('hex'), { mode: 0o600 });
+  // rename 은 덮어써서, 동시에 처음 만든 둘이 서로 다른 열쇠를 쥘 수 있다. link 는 먼저 놓은 것이 남는다. rename 은 깨진 것을 갈 때만 쓴다
+  try { linkSync(tmp, p); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    if (!whole(read())) renameSync(tmp, p);
+  }
+  rmSync(tmp, { force: true });
+  return read();
+}
 /** 그 터미널 안에서 부른 명령임을 보이는 표. 번호만 바꿔 적은 명령이 남의 세션 행세를 하지 못한다 */
-export const sealOf = (term: string): string => createHmac('sha256', secret()).update(`seal ${term}`).digest('hex').slice(0, 32);
+export const sealOf = (term: string): string => createHmac('sha256', sealKey()).update(`seal ${term}`).digest('hex').slice(0, 32);
 /** 쓰임을 재기 위한 한 줄 기록: 언제, 무엇을, 어느 세션(앞 8자)에. 내용은 남기지 않는다 */
 export function log(what: string, sid: string): void {
   try { appendFileSync(join(dir(), 'events.jsonl'), `${JSON.stringify({ t: Date.now(), what, sid: sid.slice(0, 8) })}\n`, { mode: 0o600 }); } catch { /* 디스크가 차도 하던 일은 한다 */ }

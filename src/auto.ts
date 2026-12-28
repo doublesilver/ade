@@ -1,7 +1,7 @@
 // 때맞춰 살피다가 할 일이 있을 때만 세션을 하나 띄워 맡긴다. 은석님이 켜시거나, 세션이 `orca automations create` 로 만든다.
 // 세션은 다른 세션과 똑같이 목록에 보이고, 물을 것이 있으면 결재함에 올라온다.
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,10 @@ export type Auto = {
   held?: boolean;
   /** 잇달아 살피지 못한 횟수와, 살피지 못했거나 스스로 멈춘 까닭 */
   bad: number; why: string;
+  /** 살핀 결과로 할 일이 나아간 것을 마지막으로 본 때. 그 전에 띄운 것은 한도에 세지 않는다 */
+  moved?: number;
+  /** 마지막으로 띄울 때 살피는 명령이 낸 말의 지문 */
+  said?: string;
   /** 띄운 세션. 최근 것이 앞이다 */
   ran: { term: string; at: number }[];
 };
@@ -56,7 +60,7 @@ export type Doer = {
   changed(): void;
 };
 
-/** 두 시간에 이만큼 띄웠는데도 할 일이 줄지 않으면 무언가 잘못된 것이다. 토큰만 쓰며 끝없이 띄우지 않게 멈춘다 */
+/** 두 시간에 이만큼 띄웠는데도 나아감이 없으면 무언가 잘못된 것이다. 토큰만 쓰며 끝없이 띄우지 않게 멈춘다 */
 const MANY = 6, WITHIN = 2 * 3600_000;
 /** 맥이 자느라 지나친 때는 이 안에 깨면 한 번 한다. 정품과 같은 12시간 */
 const LATE = 12 * 3600_000;
@@ -93,11 +97,11 @@ export function often(rule: string, zone: string, now = Date.now()): number {
   return n;
 }
 
-const look = (cmd: string, folder: string, seconds: number) => new Promise<{ code: number; why: string; late: boolean }>((ok) => {
+const look = (cmd: string, folder: string, seconds: number) => new Promise<{ code: number; out: string; why: string; late: boolean }>((ok) => {
   const me = userInfo().username, env = { HOME: homedir(), USER: me, LOGNAME: me, LANG: 'ko_KR.UTF-8', PATH: `${homedir()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` };
-  execFile('/bin/bash', ['-c', cmd], { timeout: seconds * 1000, killSignal: 'SIGKILL', env, cwd: existsSync(folder) ? folder : homedir() }, (e, _out, err) => {
+  execFile('/bin/bash', ['-c', cmd], { timeout: seconds * 1000, killSignal: 'SIGKILL', env, cwd: existsSync(folder) ? folder : homedir() }, (e, out, err) => {
     const code = !e ? 0 : typeof e.code === 'number' ? e.code : -1;
-    ok({ code, late: !!e?.killed, why: code === 0 || code === 1 ? '' : e!.killed ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.trim().split('\n').at(-1)!) || `끝난 코드 ${code}` });
+    ok({ code, out, late: !!e?.killed, why: code === 0 || code === 1 ? '' : e!.killed ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.trim().split('\n').at(-1)!) || `끝난 코드 ${code}` });
   });
 });
 
@@ -137,11 +141,14 @@ export class Autos {
           if (recent === null || recent > now) return this.#note(a, 'skipped_missed', due, 'scheduled', { error: '맥이 꺼져 있거나 자는 사이에 12시간 넘게 지났습니다' });
           slot = recent;
         }
-        const from = Date.now(), r = a.check ? await look(a.check, a.folder, a.wait ?? 30) : { code: 0, why: '', late: false };
+        const from = Date.now(), r = a.check ? await look(a.check, a.folder, a.wait ?? 30) : { code: 0, out: '', why: '', late: false };
         const check = a.check ? { command: a.check, exitCode: r.code, timedOut: r.late, durationMs: Date.now() - from } : null;
+        // 할 일이 없었거나 말이 지난번 띄울 때와 다르면, 남은 것은 같은 일이 아니다. 여기부터 다시 센다
+        const said = a.check ? createHash('sha256').update(r.out).digest('hex') : undefined;
+        if (said && (r.code === 1 || (r.code === 0 && a.said && a.said !== said))) a.moved = now;
         let why = r.why, what = '살피지';
         if (r.code !== 0) this.#note(a, 'skipped_precheck', slot, 'scheduled', { error: why, check });
-        else if (a.on) try { await this.#start(a, now, 'scheduled', check); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
+        else if (a.on) try { await this.#start(a, now, 'scheduled', check, said); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
         if (a.on) {
           a.bad = why ? a.bad + 1 : 0;
           a.why = why;
@@ -161,13 +168,13 @@ export class Autos {
   /** 띄우면 안 되는 까닭. wait 는 기다리면 풀리는 것, halt 는 스스로 멈춰야 하는 것 */
   async #block(a: Auto, now: number): Promise<{ wait?: string; halt?: string }> {
     if (a.ran[0] && this.#do.busy(a.ran[0].term)) return { wait: '앞서 띄운 세션이 아직 일하고 있습니다' };
-    if (a.ran.filter((r) => now - r.at < WITHIN).length >= MANY) return { halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
+    if (a.ran.filter((r) => now - r.at < WITHIN && r.at >= (a.moved ?? 0)).length >= MANY) return { halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
     // 오르카가 꺼져 있으면 답이 없고, 그러면 오르카 쪽 자동화도 돌지 않는다
     return await this.there(a.id) ? { halt: '오르카에서도 같은 자동화가 켜져 있어 멈췄습니다. 한쪽만 켜 주세요' } : {};
   }
   /** 오르카에 같은 것이 켜져 있는가. 오르카가 꺼져 있어 모르면 아니라고 본다 */
   there = async (id: string): Promise<boolean> => this.orca() && (await inOrca().catch(() => [])).some((x) => x.id === id && x.enabled);
-  async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null): Promise<Ran | null> {
+  async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null, said?: string): Promise<Ran | null> {
     const { wait, halt } = await this.#block(a, now);
     // 묻는 사이에 꺼졌으면(다른 세션이 고친 때) 새 지침으로 띄우지 않는다
     if (trigger === 'scheduled' && !a.on) return null;
@@ -180,6 +187,7 @@ export class Autos {
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다
     const term = await this.#do.open(a, line(a.agent ?? 'claude', { args: a.args }, file));
     a.ran = [{ term, at: now }, ...a.ran].slice(0, 20);
+    if (said) a.said = said;
     log('자동 처리', '');
     return this.#note(a, 'dispatched', now, trigger, { term, check });
   }

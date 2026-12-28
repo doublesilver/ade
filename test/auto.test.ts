@@ -77,9 +77,9 @@ test('잇달아 못 살피면 한 번만 알리고, 할 일이 끝없이 남으�
   says(1);
   await autos.tick(t += 5 * MIN);
   assert.deepEqual([it().bad, it().why], [0, '']);
-  // 띄워도 띄워도 할 일이 줄지 않는다
+  // 띄워도 띄워도 할 일이 줄지 않는다. 앞의 「없음」 뒤에 띄운 것만 센다
   says(0);
-  (autos as unknown as { all: { ran: object[] }[] }).all[0].ran = Array.from({ length: 6 }, (_, i) => ({ term: `term_${i}`, at: t - i * MIN }));
+  (autos as unknown as { all: { ran: object[] }[] }).all[0].ran = Array.from({ length: 6 }, (_, i) => ({ term: `term_${i}`, at: t + MIN - i * 1000 }));
   await autos.tick(t += 5 * MIN);
   assert.equal(it().on, false);
   assert.match(it().why, /두 시간에 6번/);

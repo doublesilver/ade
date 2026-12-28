@@ -103,7 +103,8 @@ export async function serveCli(path: string, room: Room, opts: { keepaliveMs?: n
       if (real && !ALWAYS.has(name) && group !== 'skills' && await theirs(name, argv, from)) return pass();
       const cmd = all[name], flags = parse(cmd, rest), retry = str(flags, 'retry-request'), id = retry ?? request, as = str(flags, 'from') || from;
       if (from && as !== from && HANDLE.test(as)) throw new Fail('not_this_terminal', `--from 에는 이 터미널의 주소만 적을 수 있습니다: ${from}`);
-      if (room.sealed(as) && seal !== sealOf(as) && (from || !OUTSIDE.has(name))) throw new Fail('not_this_terminal', `${as} 안에서 부른 것이 아닙니다. 번호는 ORCA_TERMINAL_HANDLE 에 있는 것을 그대로 쓰십시오.`);
+      const unproven = (term: string) => room.sealed(term) && seal !== sealOf(term);
+      if (unproven(as) && (from || !OUTSIDE.has(name))) throw new Fail('not_this_terminal', `${as} 안에서 부른 것이 아닙니다. 번호는 ORCA_TERMINAL_HANDLE 에 있는 것을 그대로 쓰십시오.`);
       // 보는 방법만 바꾸는 인자는 같은 명령인지를 가를 때 뺀다
       const key = createHash('sha256').update(JSON.stringify([name, Object.entries(flags).filter(([k]) => !['retry-request', 'wait-submit'].includes(k)).sort(), from, stdin])).digest('hex');
       let again: string | null = null;
@@ -118,7 +119,7 @@ export async function serveCli(path: string, room: Room, opts: { keepaliveMs?: n
       }
       let done: Done;
       try {
-        done = await cmd.run({ flags, from, cwd: cwd || '/', stdin, signal: gone.signal, request: id, again, err: (s) => { if (!res.destroyed) res.write(line({ err: s })); } });
+        done = await cmd.run({ flags, from, cwd: cwd || '/', stdin, signal: gone.signal, request: id, again, unproven, err: (s) => { if (!res.destroyed) res.write(line({ err: s })); } });
       } catch (e) { if (cmd.once && again === null) crew.unasked(id); throw e; }
       if (cmd.once) { if (done.fail) crew.unasked(id); else crew.asked(id, key, name, done.keep ?? done.out); }
       const giveBack = () => mail.giveBack(done.taken ?? []);
