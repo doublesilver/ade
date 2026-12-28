@@ -31,7 +31,7 @@ const SHAPES: [RegExp, (...m: string[]) => string][] = [
   // 명령줄에 쓴 값: sshpass -p 값, redis-cli -a 값, docker login -p 값, mysql -p값, curl -u 이름:값
   [new RegExp(String.raw`(\bsshpass(?:\s|\\\r?\n){1,99}-p(?:\s|\\\r?\n){0,99})${NOVALUE}${VALUE}`, 'g'), (_, a) => a + MASKED],
   command('redis-cli', String.raw`\s(?:-a|--pass)${GAP}${NOVALUE}`),
-  command(String.raw`(?:(?:docker|podman)[\s\\]{1,99}login|mongo(?:sh|dump|restore)?)`, String.raw`\s(?:-p|--password)${GAP}${NOVALUE}`),
+  command(String.raw`(?:(?:docker|podman)(?:[\s\\]{1,99}--?[\w-]{1,40}(?:[ =][\w.:/@-]{1,200})?){0,5}[\s\\]{1,99}login|mongo(?:sh|dump|restore)?)`, String.raw`\s(?:-p|--password)${GAP}${NOVALUE}`),
   command('(?:mysql(?:dump|admin|import|check)?|mariadb(?:-dump|-admin)?)', String.raw`\s-p(?!\\\r?\n|(?:ort(?:=\d+)?|rint0?|ath|rune)(?:\s|$)|\\?"?\$(?:\(|(?:[A-Z_]+|\{[A-Z_]+\})\\?"?(?:\s|$)))`),
   command('curl', String.raw`\s(?:-[A-Za-z]{0,9}u|--user)${GAP}\\?["']?[\w.@+-]{1,200}:`, String.raw`(?:(?<="[\w.@+-]{1,200}:)[^"\n]+|(?<='[\w.@+-]{1,200}:)[^'\n]+|[^\s"']+)`),
   [/(\s(?:-u|--user)[ =]["']?[\w.@-]+:)[^\s"']+/g, (_, a) => a + MASKED],
@@ -58,10 +58,12 @@ const KO = `(?:API|액세스|인증|접근|개인|서비스|배포)\\s*키|비�
 const EQ = String.raw`["'\x60*)\]\\]{0,99}\s{0,400}[:=]\s{0,400}(?:str(?:ing)?\s{0,9}=\s{0,99})?["'\x60*\\]{0,99}`;
 // 따옴표로 연 값은 빈칸이 있어도 닫는 따옴표까지. 빈 따옴표("")의 뒤쪽이나 grep 'PW=' 의 닫는 것을 여는 것으로 보면 다음 글이 가려진다
 const INSIDE = ['"', "'", '\\x60'].map((q) => String.raw`(?<=${q})(?<!${q}\\?${q})(?![가-힣〔\s,;)\]}]|\$[({]|\\?${q})[^${q}\n]{3,}(?=${q})`).join('|');
+/** 값 안에 낀 구분 글자(DB_PASSWORD=a,b;c*d). 뒤에 딴 글이 붙어 있으면 값이 이어지는 것이고, 「;Database=」 처럼 다음 이름이 오면 거기서 끝난다 */
+const INNER = String.raw`[*|,;](?=[^\s"'\x60*|,;〔〕])(?![\w.-]{1,40}\s?[:=])`;
 // clientSecret, dbPassword, dbpass 처럼 붙여 쓴 이름. 대소문자를 가려야 해서 따로 본다. bypass·compass 는 낱말이다
-const CAMEL = new RegExp(String.raw`(\b[A-Za-z][A-Za-z0-9]*(?:(?<!(?:[Bb]y|[Cc]om|[Ss]ur|[Tt]res))[Pp]ass(?:word|wd|phrase|code)?|[Pp]wd|[Pp]w|[Ss]ecret|[Tt]oken|(?:[Aa]pi|[Ss]ecret|[Aa]ccess|[Pp]rivate|[Ss]ervice|[Aa]ccount|[Ss]igning|[Ee]ncryption)[Kk]ey)${EQ})(${INSIDE}|[^\s"'\x60*|,;〔〕]{4,})`, 'g');
+const CAMEL = new RegExp(String.raw`(\b[A-Za-z][A-Za-z0-9]*(?:(?<!(?:[Bb]y|[Cc]om|[Ss]ur|[Tt]res))[Pp]ass(?:word|wd|phrase|code)?|[Pp]wd|[Pp]w|[Ss]ecret|[Tt]oken|(?:[Aa]pi|[Ss]ecret|[Aa]ccess|[Pp]rivate|[Ss]ervice|[Aa]ccount|[Ss]igning|[Ee]ncryption)[Kk]ey)${EQ})(${INSIDE}|[^\s"'\x60*|,;〔〕](?:[^\s"'\x60*|,;〔〕]|${INNER}){3,})`, 'g');
 // PGPASSWORD, ENCRYPTION_KEY 처럼 붙여 쓴 대문자 이름. …_KEY 는 정렬 기준 같은 것도 있어 값처럼 생겼을 때만. DB_PASS 처럼 떨어진 것은 아래 ASSIGNED 가 쉼표까지 본다
-const UPPER = new RegExp(String.raw`(\b[A-Z][A-Z0-9_]*(PASSWORD|PASSWD|PASSPHRASE|(?<!_|BY|COM)PASS|(?<!_)(?:PWD|PW)|SECRET|TOKEN|(?:API|SECRET|ACCESS|PRIVATE|SERVICE|ACCOUNT)KEY|_AUTH|_KEY)${EQ})(?![$<{])(${INSIDE}|[^\s"'\x60*|,;가-힣〔〕]{4,})`, 'g');
+const UPPER = new RegExp(String.raw`(\b[A-Z][A-Z0-9_]*(PASSWORD|PASSWD|PASSPHRASE|(?<!_|BY|COM)PASS|(?<!_)(?:PWD|PW)|SECRET|TOKEN|(?:API|SECRET|ACCESS|PRIVATE|SERVICE|ACCOUNT)KEY|_AUTH|_KEY)${EQ})(?![$<{])(${INSIDE}|[^\s"'\x60*|,;가-힣〔〕](?:[^\s"'\x60*|,;가-힣〔〕]|${INNER}){3,})`, 'g');
 // 이름과 값이 둘 다 따옴표나 태그에 든 꼴: 'password' => '값', define('DB_PASS', '값'), token := "값", <password>값</password>
 const NAMED = String.raw`[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)?|pwd|pw|secret|token|(?:api|access|private|service|secret|account|auth|signing|encryption)[_-]?key)`;
 const LITERAL = new RegExp(String.raw`(\bdefine\(\s{0,9}["']${NAMED}["']\s{0,9},\s{0,9}|["']${NAMED}["']\s{0,9}=>\s{0,9}|(?<![\w.-])${NAMED}\s{0,9}(?::=|[!=]==?)\s{0,9})("[^"\n]{3,}"|'[^'\n]{3,}')`, 'gi');
@@ -71,9 +73,9 @@ const meant = (v: string) => /^(?:[가-힣〔$%{]|(?:required|nullable|sometimes
 const LABEL = `(?:${EN}|${KO})`;
 const UNIT = '\\s?(?:개|건|원|번|년|월|일|분|초|시간|시|회|자|명|만|천|억|배|%|k\\b)';
 // 이름표 바로 뒤에 : 나 = 로 붙은 값은 모양을 따지지 않는다. 다만 한 낱말짜리 이름(지역·환경)은 뺀다
-const ASSIGNED = new RegExp(`(${LABEL}${EQ})(?![\\d,.]+${UNIT})(${INSIDE}|[^\\s"'\`*|가-힣〔〕]{3,})`, 'gi');
+const ASSIGNED = new RegExp(`(${LABEL}${EQ})(?![\\d,.]+${UNIT})(${INSIDE}|[^\\s"'\`*|가-힣〔〕](?:[^\\s"'\`*|가-힣〔〕]|${INNER}){2,})`, 'gi');
 // 「비밀번호는 a1b2」처럼 조사나 빈칸으로 이어진 값은 값처럼 생겼을 때만
-const ADJACENT = new RegExp(`(${LABEL}(?:은|는|이|가|을|를)?["'\`*(]{0,99}\\s{0,400}["'\`*(]{0,99})([A-Za-z0-9!@#$%^&+=~?_.-]{3,})(?![A-Za-z0-9!@#$%^&+=~?_.-])(?!${UNIT})(?=(\\s?(?:입니다|이에요|예요|이다)(?![가-힣]))?)`, 'gi');
+const ADJACENT = new RegExp(`(${LABEL}(?:은|는|이|가|을|를)?["'\`*(]{0,99}\\s{0,400}["'\`*(]{0,99})((?:[A-Za-z0-9!@#$%^&+=~?_.-]|(?<=\\w)\\*(?=\\w)){3,})(?![A-Za-z0-9!@#$%^&+=~?_.-])(?!${UNIT})(?=(\\s?(?:입니다|이에요|예요|이다)(?![가-힣]))?)`, 'gi');
 // 한글로 시작하는 비밀번호. 숫자가 둘 이상 섞였을 때만
 const HANGUL = new RegExp(`(${LABEL}["'\`*)\\]]{0,99}\\s{0,400}[:=]\\s{0,400}["'\`*]{0,99})(?=[^\\s]{0,200}\\d{2})([가-힣][가-힣A-Za-z0-9!@#$%^&+=~?_.-]{3,})`, 'gi');
 // 사람이 쓰는 비밀번호 이름. 영문만으로 된 값은 뜻이 있는 낱말과 구별되지 않으므로, 값이라고 말하는 꼴(「…로 바꿨습니다」, 따옴표로 감싸고 끝남)일 때만 가린다
@@ -82,7 +84,7 @@ const WORD = /^(?:password|passwd|passcode|pw|pass|token|secret|null|none|true|f
 const CHANGED = new RegExp(`(${PW}(?:은|는|이|가|을|를)?\\s*)([A-Za-z][A-Za-z0-9!@#$%^&+=~?_.-]{3,})(?=(?:으?로)\\s*(?:바꿨|바꾸|바꿔|변경|설정|맞췄|통일|초기화|재설정|정했|했))`, 'g');
 const QUOTED = new RegExp(`(${PW}(?:은|는|이|가)?\\s*([\`'"]))([A-Za-z][A-Za-z0-9!@#$%^&+=~?_.-]{3,})(?=\\2\\s*(?:$|[.,)]|입니다|이에요|예요|이고))`, 'gm');
 const KOREAN = new RegExp(`(${PW}(?:은|는|이|가)\\s*)[가-힣]{2,}\\d{2,}[A-Za-z0-9!@#$%^&+=~?_-]*(?=\\s*(?:입니다|이에요|예요|이고|로 바|[.,]?$))`, 'gm');
-const KEYPAD = new RegExp(`(${PW}(?:은|는|이|가)?\\s{0,400}(?:[:=]\\s{0,400})?)(?:[#*]\\d{3,}[#*]|\\d{3,}[#*]|[#*]\\d{3,}(?=\\s*(?:입니다|이에요|예요|이고)))`, 'g');
+const KEYPAD = new RegExp(`(${PW}(?:은|는|이|가)?\\s{0,400}(?:[:=]\\s{0,400})?)(?:[#*]?\\d{3,}[#*][A-Za-z0-9!@#$%^&+=~?_.-]*|[#*]\\d{3,}(?=\\s*(?:입니다|이에요|예요|이고)))`, 'g');
 /** 계정: 메일 / 값 */
 const PAIR = /((?:계정|아이디|로그인|\bID)\s{0,400}(?:[:：]\s{0,400})?[\w.+-]{1,80}@[\w.-]{1,80}\s{0,400}\/\s{0,400})([^\s/|]{4,})/gi;
 const NEAR = /비밀\s*번호|비번|패스워드|암호(?!화)|(?<![A-Za-z])(?:password|passwd|pwd|pw)(?![A-Za-z])|(?:접속|계정|로그인)\s*정보|팀뷰어|teamviewer|anydesk/i;
@@ -96,9 +98,11 @@ function valueLike(raw: string, near = false): boolean {
 }
 /** 값이 아니라 코드인가: 꼴 이름, 환경변수 읽기, row.login_pw 처럼 비밀값 이름으로 끝나는 속성, z.string().min(8) 같은 부름. 뒤에 딴 글이 이어지면 값이 숨어 있을 수 있어 코드로 보지 않는다 */
 const code = (s: string) => /^(?:(?:string|str|number|boolean|bool|int|unknown|any|null|none|nil|undefined|true|false)(?:\[\])?|process\.env\.\w+|[a-z_]\w*(?:\??\.[a-z_]\w*)*\??\.\w*(?:pass(?:word|wd|phrase)?|pwd|pw|secret|token|key)|[a-z_]+(?:\.[a-z_]+(?:\(\d{0,9}\))?)*\.[a-z_]+\((?:\d{0,9}\)|\{))[()[\]{};,.:>?\\]*$/i.test(s);
+/** 따옴표 없이 쓴 값에서 첫 구분 글자까지. 여기까지가 코드면(password: string|null) 뒤에 무엇이 붙었든 코드다 */
+const upto = (a: string, v: string, stop: RegExp) => (/["'\x60]$/.test(a) ? v : v.split(stop, 1)[0]);
 const region = (s: string) => /^[a-z]{2}-[a-z]+-\d$/.test(s);
 const digits = (s: string) => /^\d{3,}$/.test(s.replace(/(?<![.,])[.,]+$/, ''));
-const loose = (line: string) => line.replace(/(https?:\/\/\S+)|(?<![\w.-])[A-Za-z0-9!@#$%^&+=~?_-][A-Za-z0-9!@#$%^&+=~?_.-]{3,}/g, (t, url) => (url || !valueLike(t) ? t : MASKED));
+const loose = (line: string) => line.replace(/(https?:\/\/\S+)|(?<![\w.-])[A-Za-z0-9!@#$%^&+=~?_-](?:[A-Za-z0-9!@#$%^&+=~?_.-]|(?<=\w)\*(?=\w)){3,}/g, (t, url) => (url || !valueLike(t) ? t : MASKED));
 
 /** 표: 머리글이 비밀번호인 열, 또는 첫 칸이 비밀번호인 줄의 값을 가린다 */
 function table(rows: string[]): string[] {
@@ -117,12 +121,12 @@ export function mask(text: string): string {
   // pass === "yes" 처럼 짧은 낱말과 견주는 것은 결과를 보는 코드다
   s = s.replace(LITERAL, (all, a: string, v: string) => (meant(v.slice(1, -1)) || (/==?\s*$/.test(a) && /^.[a-z]{1,5}.$/i.test(v)) ? all : a + v[0] + MASKED + v[0]));
   s = s.replace(TAGGED, (all, a: string, v: string) => (meant(v.trim()) ? all : a + MASKED));
-  s = s.replace(CAMEL, (all, a: string, v: string) => (code(v) || /^(?:process\.|\$[{(]|\$[A-Z_]+[;)]*$)/.test(v) ? all : a + MASKED));
-  s = s.replace(UPPER, (all, a: string, name: string, v: string) => (code(v) || /^(?:process\.|\/|\()/.test(v) || /^[\d,.]+$/.test(v) || (name === '_KEY' && !valueLike(v, true)) ? all : a + MASKED));
+  s = s.replace(CAMEL, (all, a: string, v: string) => (code(upto(a, v, /[*|,;]/)) || /^(?:process\.|\$[{(]|\$[A-Z_]+[;)]*$)/.test(v) ? all : a + MASKED));
+  s = s.replace(UPPER, (all, a: string, name: string, w: string) => { const v = upto(a, w, /[*|,;]/); return code(v) || /^(?:process\.|\/|\()/.test(v) || /^[\d,.]+$/.test(v) || (name === '_KEY' && !valueLike(v, true)) ? all : a + MASKED; });
   s = s.replace(PAIR, (all, a: string, v: string) => (valueLike(v) ? a + MASKED : all));
   s = s.replace(CHANGED, (all, a: string, v: string) => (WORD.test(v) ? all : a + MASKED)).replace(QUOTED, (all, a: string, _q: string, v: string) => (WORD.test(v) ? all : a + MASKED));
   s = s.replace(KOREAN, (_, a: string) => a + MASKED).replace(KEYPAD, (_, a: string) => a + MASKED);
-  s = s.replace(ASSIGNED, (all, a: string, v: string) => (code(v) || region(v) || /^[A-Z]{2,4}$/.test(v) || /^\d{1,3}(?:,\d{3})+$|^\d+\/\d+$/.test(v) ? all : a + MASKED));
+  s = s.replace(ASSIGNED, (all, a: string, w: string) => { const v = upto(a, w, /[*|]/); return code(v) || region(v) || /^[A-Z]{2,4}$/.test(v) || /^\d{1,3}(?:,\d{3})+$|^\d+\/\d+$/.test(v) ? all : a + MASKED; });
   s = s.replace(HANGUL, (all, a: string, v: string) => (new RegExp(`\\d${UNIT}`).test(v) ? all : a + MASKED));
   s = s.replace(ADJACENT, (all, a: string, v: string, ends?: string) => (valueLike(v, true) || digits(v) || (ends && /^[A-Za-z]{4,}$/.test(v)) ? a + MASKED : all));
   const lines = s.split('\n'), out: string[] = [];

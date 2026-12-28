@@ -137,13 +137,32 @@ const LEAK: [string, string, string][] = [
   ['SQL 의 PASSWORD()', "SET PASSWORD FOR 'shop'@'%' = PASSWORD('zebrafish');", 'zebrafish'],
   ['passcode', 'passcode: zebrafish', 'zebrafish'],
   ['signingKey', 'signingKey: zebrafish', 'zebrafish'],
+  ['쉼표가 든 붙여 쓴 이름의 값', 'PGPASSWORD=correct,zebrafish', 'zebrafish'],
+  ['쉼표가 든 낙타 이름의 값', 'dbPassword=correct,zebrafish', 'zebrafish'],
+  ['쌍반점이 든 값', 'JWT_SECRET=correct;zebrafish', 'zebrafish'],
+  ['세로줄이 든 값', 'DB_PASSWORD=correct|zebrafish', 'zebrafish'],
+  ['별표가 든 값', 'JWT_SECRET=Ze12*bra34xyz', 'bra34xyz'],
+  ['별표가 든 소문자 이름의 값', 'password=Zeb*rafish!', 'rafish'],
+  ['숫자 뒤에 별표가 든 값', '비밀번호: 7788*zebra', 'zebra'],
+  ['조사 뒤, 별표가 든 값', '비밀번호는 Zebra*7788 입니다', '7788'],
+  ['docker 의 다른 인자 뒤 login', 'docker --context build login -u deploy -p zebrafish registry.example', 'zebrafish'],
   ['mongosh -p', 'mongosh -u shop -p zebrafish --host db.example', 'zebrafish'],
   ['podman login', 'podman login -u deploy -p zebrafish registry.example', 'zebrafish'],
 ];
 for (const [name, text, secret] of LEAK) test(`가린다: ${name}`, () => { const m = mask(text); assert.ok(!m.includes(secret), m); assert.ok(m.includes(MASKED), m); });
 for (const p of ['010-1234-5678', '010.1234.5678', '+82 10-1234-5678', '01012345678']) test(`전화번호 가운데를 가린다: ${p}`, () => assert.equal(mask(`점주 ${p}`), '점주 010-****-5678'));
 
+test('값 안의 구분 글자까지 가려도 다음 이름부터는 그대로 둔다', () => {
+  for (const [text, want] of [
+    ['PGPASSWORD=zebra7788;PGHOST=db.example psql', `PGPASSWORD=${MASKED};PGHOST=db.example psql`],
+    ['connect(host=h,dbPassword=zebra7788,timeout=30)', `connect(host=h,dbPassword=${MASKED},timeout=30)`],
+    ['**PGPASSWORD=zebra7788** 로 바꿨습니다', `**PGPASSWORD=${MASKED}** 로 바꿨습니다`],
+    ['비밀번호 1234* 입니다', `비밀번호 ${MASKED} 입니다`],
+  ]) assert.equal(mask(text), want);
+});
+
 const KEEP = [
+  'password: string|null', 'dbPassword: string|undefined;', 'dbPass: cfg.db_pass,port', 'docker --context build login --password-stdin registry.example',
   '!2127 병합 뒤 운영에 배포할까요?', '비용은 월 4달러 안팎입니다', '비밀번호 변경 화면을 고쳤습니다. 2026-12-23 에 반영합니다', '매장 1711 의 입장 기록 23건',
   '비밀번호 규칙은 https://example.com/docs/12345 에 있습니다', '토큰 1234개를 썼습니다. 1711번 매장에 배포할까요?', '암호화 모듈 AES256 을 운영에 v1.2.3 로 배포할까요?',
   '비번 정책은 5000원 할인과 관계없습니다', 'secret 관리: AWS ap-northeast-2', '**dev 서버**에 남은 옛 로그 106개(비밀번호가 찍힌 것)를 지울까요?', '비밀번호 화면 커밋 8974dcc 를 !2158 로 올렸습니다',
