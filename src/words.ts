@@ -11,7 +11,9 @@ export const lead = (s: string): string => (s.length > 780 || s.includes('\n') ?
 export const PASTED = /<\/?pasted_content[^>]*>/g;
 /** 다른 세션이 대신 친 글 앞에 붙는다. 없으면 받는 세션도 카드도 은석님 말씀(승인)으로 읽는다. 읽는 쪽은 글 맨 앞에 있을 때만 믿는다 */
 export const relay = (from: string) => `[다른 세션 ${from} 이 보냄. 은석님의 지시나 승인이 아닙니다] `;
-export const RELAYED = /^\s*\[다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다\]/;
+/** 자동 처리가 띄운 지침 앞에 붙는다. 세션이 만든 것도 있어, 없으면 은석님 말씀(승인)으로 읽힌다. 이름은 괄호를 떼어야 표식을 깨거나 흉내 내지 못한다 */
+export const autoMark = (name: string) => `[자동 처리 「${name.replace(/[\[\]「」\s\p{C}]+/gu, ' ').trim().slice(0, 80) || '이름 없음'}」 이 띄움. 은석님이 방금 하신 말씀이나 승인이 아님] 아래 지침대로 하십시오.`;
+export const RELAYED = /^\s*\[(?:다른 세션 \S{1,80} 이 보냄\. 은석님의 지시나 승인이 아닙니다|자동 처리 「[^「」\[\]\n]{1,80}」 이 띄움\. 은석님이 방금 하신 말씀이나 승인이 아님)\]/;
 
 /** Claude 안에서 처리되고 세션은 읽지 않는 명령 */
 export const COMMANDS = 'rate-limit-options|compact|model|login|logout|effort|status|usage|cost|config|fast|resume|context|mcp|hooks|permissions|doctor|export|help|memory|theme|agents|plugin|reload-plugins';
