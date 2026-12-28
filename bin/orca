@@ -16,6 +16,9 @@ const REAL = env.ADE_REAL_ORCA || '/Applications/Orca.app/Contents/Resources/bin
 const SOCK = env.ADE_SOCK || path.join(env.GYEOLJAE_STATE || path.join(os.homedir(), '.local', 'state', 'gyeoljae'), 'cli.sock');
 const [group, sub] = argv;
 const name = [group, sub].filter(Boolean).join(' ');
+/** 서버 없이 혼자 도는 명령들. src/<이름>/main.ts 가 맡는다 */
+const ALONE = Object.fromEntries([['computer', 'computer'], ...'tab extension snapshot goto click fill type select hover mouse keypress scroll back forward reload screenshot eval wait check uncheck focus clear drag upload dblclick scrollintoview get is inserttext find set clipboard dialog storage download highlight exec cookie console network capture viewport geolocation intercept pdf'.split(' ').map((g) => [g, 'browser'])]);
+const alone = Object.hasOwn(ALONE, group ?? '') ? path.join(path.dirname(fs.realpathSync(process.argv[1])), '..', 'src', ALONE[group], 'main.ts') : '';
 const has = (flag) => argv.some((a) => a === flag || a.startsWith(`${flag}=`));
 const ours = (group === 'orchestration' && ['check', 'send', 'reply', 'inbox'].includes(sub))
   || (group === 'terminal' && ['list', 'read', 'send'].includes(sub))
@@ -31,6 +34,13 @@ function fail(code, message) {
   process.exitCode = 1;
 }
 
+function run(bin, args, env) {
+  const child = spawn(bin, args, { stdio: 'inherit', env });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+  child.on('error', (e) => fail('runtime_unavailable', `실행하지 못했습니다: ${e.message}`));
+  child.on('exit', (code, sig) => { process.exit(code ?? 128 + os.constants.signals[sig]); });
+}
+
 function pass() {
   // 새 앱 세션에서 대상을 안 적고 넘기면 정품은 화면에 떠 있는 남의 터미널을 골라, 그 편지를 가져가거나 닫는다
   const guess = env.ADE_SOCK && !has('--help') && (
@@ -40,10 +50,7 @@ function pass() {
   if (!fs.existsSync(REAL)) return fail('not_supported', `정품 오르카가 없어 '${name}' 은 할 수 없습니다. 새 앱이 맡는 명령은 orchestration check·send·reply·inbox, terminal list·read·send 입니다.`);
   const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('ORCA_')));
   clean.PATH = [clean.PATH, '/usr/bin:/bin'].filter(Boolean).join(':');
-  const child = spawn(REAL, argv, { stdio: 'inherit', env: clean });
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
-  child.on('error', (e) => fail('runtime_unavailable', `정품 오르카를 실행하지 못했습니다: ${e.message}`));
-  child.on('exit', (code, sig) => { process.exit(code ?? 128 + os.constants.signals[sig]); });
+  run(REAL, argv, clean);
 }
 
 /** 한 번 묻는다. code 가 null 이면 답이 끝나기 전에 끊긴 것이다 */
@@ -73,6 +80,7 @@ const post = (body) => new Promise((done) => {
 const down = () => fail('runtime_unavailable', `새 앱 서버가 꺼져 있습니다(${SOCK}). 앱을 켠 뒤 다시 실행하십시오.`);
 
 async function main() {
+  if (alone && fs.existsSync(alone)) return run(process.execPath, [alone, ...argv], env);
   const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null };
   if (!ours) {
     if (!argv.some((a) => /^(--[a-z-]+=)?term_[\w-]+$/.test(a))) return pass();
