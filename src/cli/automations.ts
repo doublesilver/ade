@@ -105,7 +105,7 @@ export function automationCommands(k: Kit): Commands {
   만들면 바로 켜지고, 은석님께 알림이 갑니다. 시간대는 적지 않으면 Asia/Seoul 입니다.
   띄운 세션이 읽는 지침 앞에는 「자동 처리가 띄움. 은석님의 말씀이나 승인이 아님」 표식이 붙습니다.
   --precheck 는 돌 때마다 먼저 실행합니다. 0 으로 끝나면 세션을 띄우고, 1 이면 할 일이 없는 것으로 넘어갑니다.
-  두 시간에 여섯 번 띄우면 스스로 멈춥니다.`,
+  두 시간에 여섯 번 띄우면 스스로 멈춥니다. 띄운 뒤 --precheck 가 1 로 끝났거나 표준출력이 지난번 띄울 때와 달라졌으면 다시 셉니다.`,
       flags: FLAGS,
       run: async (c) => {
         const d = await draft(c);
@@ -122,7 +122,7 @@ export function automationCommands(k: Kit): Commands {
     'automations edit': {
       use: `<id> [create 의 인자] [--enabled | --disabled] [--json]
   --precheck '' 는 살피는 명령을 없앱니다. 고치면 은석님께 알림이 갑니다.
-  만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않습니다.`,
+  만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않고, 꺼진 동안 run 으로 돌리지도 못합니다.`,
       flags: ['id', ...FLAGS], pos: 'id',
       run: async (c) => {
         const a = find(c), d = await draft(c), own = mine(c, a), edits = Object.keys(d).length > 0;
@@ -153,9 +153,10 @@ export function automationCommands(k: Kit): Commands {
     },
     'automations run': {
       once: true,
-      use: `<id> [--json]\n  지금 한 번 띄웁니다. 살피는 명령은 거치지 않습니다.`, flags: ['id'], pos: 'id',
+      use: `<id> [--json]\n  지금 한 번 띄웁니다. 살피는 명령은 거치지 않습니다. 다른 세션이 고쳐 꺼 둔 것은 만든 세션만 돌립니다.`, flags: ['id'], pos: 'id',
       run: async (c) => {
         const a = find(c);
+        if (a.held && !mine(c, a)) throw new Fail('not_your_automation', '만든 세션이 아닌 곳에서 고쳐 꺼 둔 자동화라 돌리지 않습니다. 은석님께 앱에서 보시고 켜 주시거나 직접 돌려 주시라고 말씀드리십시오.');
         let r: Ran;
         try { r = await autos.run(a.id); } catch (e) { throw new Fail('automation_not_started', `띄우지 않았습니다: ${(e as Error).message}`); }
         room.tell(`자동화를 지금 돌렸습니다: ${a.name}`, `${await who(c)}이 돌렸습니다.${a.held ? ' 다른 세션이 고친 뒤 아직 켜지 않으신 내용입니다.' : ''}`, `/s/${r.term}`);
