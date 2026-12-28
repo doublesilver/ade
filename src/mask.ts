@@ -32,11 +32,17 @@ const SHAPES: [RegExp, (...m: string[]) => string][] = [
   [new RegExp(String.raw`(\bsshpass(?:\s|\\\r?\n){1,99}-p(?:\s|\\\r?\n){0,99})${NOVALUE}${VALUE}`, 'g'), (_, a) => a + MASKED],
   command('redis-cli', String.raw`\s(?:-a|--pass)${GAP}${NOVALUE}`),
   command(String.raw`(?:(?:docker|podman)(?:[\s\\]{1,99}--?[\w-]{1,40}(?:[ =][\w.:/@-]{1,200})?){0,5}[\s\\]{1,99}login|mongo(?:sh|dump|restore)?)`, String.raw`\s(?:-p|--password)${GAP}${NOVALUE}`),
-  command('(?:mysql(?:dump|admin|import|check)?|mariadb(?:-dump|-admin)?)', String.raw`\s-p(?!\\\r?\n|(?:ort(?:=\d+)?|rint0?|ath|rune)(?:\s|$)|\\?"?\$(?:\(|(?:[A-Z_]+|\{[A-Z_]+\})\\?"?(?:\s|$)))`),
-  command('curl', String.raw`\s(?:-[A-Za-z]{0,9}u|--user)${GAP}\\?["']?[\w.@+-]{1,200}:`, String.raw`(?:(?<="[\w.@+-]{1,200}:)[^"\n]+|(?<='[\w.@+-]{1,200}:)[^'\n]+|[^\s"']+)`),
+  command('(?:mysql(?:dump|admin|import|check|sh|pump|\\d{1,3})?|mariadb(?:-dump|-admin)?)', String.raw`\s-p(?!\\\r?\n|(?:ort(?:=\d+)?|rint0?|ath|rune)(?:\s|$)|\\?"?\$(?:\(|(?:[A-Z_]+|\{[A-Z_]+\})\\?"?(?:\s|$)))`),
+  // 이름이 없거나(-u :값) 변수면(-u "$U:값") 값까지 변수인 것은 그대로 둔다
+  ...[['curl', '-[A-Za-z]{0,9}[uU]|--(?:proxy-)?user'], [String.raw`(?:https?|xhs?)(?=\s)`, '-a|--auth']].map(([name, flag]) => command(name, String.raw`\s(?:${flag})${GAP}\\?["']?(?:[\w.@+-]{1,200}:|(?:\$\w{1,60}|\$\{\w{1,60}\})?:(?!\$))`, String.raw`(?:(?<="[\w.@+$\{\}-]{0,200}:)[^"\n]+|(?<='[\w.@+$\{\}-]{0,200}:)[^'\n]+|[^\s"']+)`)),
   [/(\s(?:-u|--user)[ =]["']?[\w.@-]+:)[^\s"']+/g, (_, a) => a + MASKED],
   // 따옴표가 없으면 「identified by the team」 같은 글이다
   [/(\bIDENTIFIED\s{1,99}(?:WITH\s{1,99}[\w"'`]{1,99}\s{1,99})?(?:BY|AS)\s{1,99}(?:PASSWORD\s{1,99})?)\\?(?:"[^"\n]+"|'[^'\n]+')/gi, (_, a) => a + MASKED],
+  // 오라클은 따옴표 없이도 쓴다. 사용자를 만들거나 고치는 문장 안에서만 본다
+  [/(\b(?:CREATE|ALTER)\s{1,9}USER\b[^\n;]{0,200}?\bIDENTIFIED\s{1,99}BY\s{1,99})(?!["'〔<$:{]|(?:VALUES|PASSWORD|RANDOM|the|an?|our|your|their|each)\b)[^\s;"']{3,}/gi, (_, a) => a + MASKED],
+  [/(\bSET\s{1,9}PASSWORD\b[^=\n]{0,200}=\s{0,9})(?:"(?!〔)[^"\n]+"|'(?!〔)[^'\n]+')/gi, (_, a) => a + MASKED],
+  // Dockerfile 의 빈칸으로 가른 꼴
+  [/(^[ \t]{0,20}ENV[ \t]{1,9}[A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN)[ \t]{1,9})(?![$<〔])[^\s〔]{4,}/gm, (_, a) => a + MASKED],
   [/(\bPASSWORD\(\s{0,9})(?:"(?!\$)[^"\n]+"|'(?!\$)[^'\n]+')/g, (_, a) => a + MASKED],
   [/(?<!\d)\d{6}-[1-8]\d{6}(?!\d)/g, () => MASKED],
   // 붙여 쓴 주민번호. 1600000000000 ~ 1799999999999 는 시각(밀리초)이라 뺀다
@@ -68,6 +74,10 @@ const UPPER = new RegExp(String.raw`(\b[A-Z][A-Z0-9_]*(PASSWORD|PASSWD|PASSPHRAS
 const NAMED = String.raw`[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)?|pwd|pw|secret|token|(?:api|access|private|service|secret|account|auth|signing|encryption)[_-]?key)`;
 const LITERAL = new RegExp(String.raw`(\bdefine\(\s{0,9}["']${NAMED}["']\s{0,9},\s{0,9}|["']${NAMED}["']\s{0,9}=>\s{0,9}|(?<![\w.-])${NAMED}\s{0,9}(?::=|[!=]==?)\s{0,9})("[^"\n]{3,}"|'[^'\n]{3,}')`, 'gi');
 const TAGGED = new RegExp(String.raw`(<(?:\w{1,30}:)?${NAMED}(?:\s[^<>\n]{0,200})?>)([^<\n]{3,})(?=</)`, 'gi');
+// 코드에 적어 둔 기본값: process.env.JWT_SECRET || '값', os.getenv('DB_PASSWORD', '값'), dbPassword = 설정 ?? "값", password: string | null = "값"
+const SPARE = new RegExp(String.raw`((?<![\w.-])${NAMED}["'\x60)\]]{0,4}(?:\s{0,9}[:=][^"'\x60\n]{0,80}?(?:["'\x60][\w.-]{1,60}["'\x60][)\]]{0,2})?)?\s{0,9}(?:\|\||\?\?|\?:|\bor\b)\s{0,9}|\b(?:(?:get)?env|fetch|get)\(\s{0,9}["']${NAMED}["']\s{0,9},\s{0,9}|(?<![\w.-])${NAMED}\??\s{0,9}:\s{0,9}[\w<>[\]| ]{1,60}=\s{0,9})("[^"\n]{4,}"|'[^'\n]{4,}'|\x60[^\x60\n]{4,}\x60)`, 'gi');
+/** 값 대신 두는 짧은 낱말(none·missing)이나 사람에게 보이는 문장 */
+const says = (v: string) => /^(?:[a-z]{1,8}|[a-z']+(?:[ ,.!?-]+[a-z']+)+[.!?]*)$/i.test(v);
 /** 값 자리에 온 것이 값이 아니라 규칙·꼴 이름·변수·사람에게 보이는 글인가 */
 const meant = (v: string) => /^(?:[가-힣〔$%{]|(?:required|nullable|sometimes|confirmed|hashed|encrypted|hidden|text|password|passwd|pass|pw|token|secret)(?:$|[|:]))/i.test(v) || code(v);
 const LABEL = `(?:${EN}|${KO})`;
@@ -120,6 +130,7 @@ export function mask(text: string): string {
   for (const [re, to] of SHAPES) s = s.replace(re, to);
   // pass === "yes" 처럼 짧은 낱말과 견주는 것은 결과를 보는 코드다
   s = s.replace(LITERAL, (all, a: string, v: string) => (meant(v.slice(1, -1)) || (/==?\s*$/.test(a) && /^.[a-z]{1,5}.$/i.test(v)) ? all : a + v[0] + MASKED + v[0]));
+  s = s.replace(SPARE, (all, a: string, v: string) => (meant(v.slice(1, -1)) || says(v.slice(1, -1)) ? all : a + v[0] + MASKED + v[0]));
   s = s.replace(TAGGED, (all, a: string, v: string) => (meant(v.trim()) ? all : a + MASKED));
   s = s.replace(CAMEL, (all, a: string, v: string) => (code(upto(a, v, /[*|,;]/)) || /^(?:process\.|\$[{(]|\$[A-Z_]+[;)]*$)/.test(v) ? all : a + MASKED));
   s = s.replace(UPPER, (all, a: string, name: string, w: string) => { const v = upto(a, w, /[*|,;]/); return code(v) || /^(?:process\.|\/|\()/.test(v) || /^[\d,.]+$/.test(v) || (name === '_KEY' && !valueLike(v, true)) ? all : a + MASKED; });

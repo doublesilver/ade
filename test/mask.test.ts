@@ -183,6 +183,27 @@ const KEEP = [
 for (const k of KEEP) test(`그대로 둔다: ${k.slice(0, 22)}`, () => assert.equal(mask(k), k));
 test('두 번 가려도 같다', () => { for (const [, text] of LEAK) assert.equal(mask(mask(text)), mask(text)); });
 
+test('명령줄과 DB 문장에 쓴 값은 이름이 비었거나 변수여도 가린다', () => {
+  for (const v of ['fakewordonly', 'fakepass12', 'fake!Pass#9']) for (const f of [
+    (x: string) => `curl -u :${x} http://x.kr`, (x: string) => `curl -u "$U:${x}" http://x.kr`, (x: string) => `curl -u \${U}:${x} http://x.kr`, (x: string) => `curl --proxy-user me:${x} http://x.kr`, (x: string) => `curl -U me:${x} http://x.kr`,
+    (x: string) => `http -a me:${x} x.kr/api`, (x: string) => `mysql8 -uroot -p${x} shop`, (x: string) => `CREATE USER shop IDENTIFIED BY ${x};`, (x: string) => `alter user shop identified by ${x}`,
+    (x: string) => `SET PASSWORD FOR 'a'@'%' = '${x}';`, (x: string) => `FROM x\nENV DB_PASSWORD ${x}\nRUN y`,
+  ]) assert.ok(!mask(f(v)).includes(v), f(v));
+  for (const s of ['curl -u "$U:$P" http://x.kr', 'curl -u "${U}:${P}" http://x.kr', 'curl --negotiate -u : http://x.kr', 'curl -u :$TOKEN http://x.kr', 'http localhost:3000 -a', 'mysql8 --port 3306 -p', 'user stories identified by the team', 'create user stories identified by the team', 'the ENV PASSWORD is required', "CREATE USER 'a' IDENTIFIED BY <비번>", 'CREATE USER a IDENTIFIED BY :pw', "SET PASSWORD = '〔가림〕'"]) assert.equal(mask(s), s);
+  for (const s of ['curl -u ', 'curl -u $U: ', 'http -a ', 'CREATE USER ', 'ALTER USER a IDENTIFIED BY ', 'SET PASSWORD ', 'ENV PASSWORD\n', 'a:']) { const at = performance.now(); mask(`curl -u "${s.repeat(10_000)}`); assert.ok(performance.now() - at < 3000, s); }
+});
+
+test('코드에 적어 둔 기본값은 이름이 어느 쪽에 있든 가린다', () => {
+  for (const v of ['fakewordonly', 'fakepass12', 'fake!Pass#9']) for (const f of [
+    (x: string) => `secret: process.env.JWT_SECRET || '${x}',`, (x: string) => `const key = import.meta.env.VITE_API_KEY ?? "${x}";`, (x: string) => `process.env['DB_PASSWORD'] || '${x}'`,
+    (x: string) => `const dbPassword = process.env.X || '${x}';`, (x: string) => `const dbPassword = conf['x.y'] ?? '${x}';`, (x: string) => `os.getenv("DB_PASSWORD", "${x}")`, (x: string) => `os.environ.get("DB_PASSWORD") or "${x}"`,
+    (x: string) => `'pw' => env('DB_PASSWORD', '${x}'),`, (x: string) => `getenv('DB_PASSWORD') ?: '${x}'`, (x: string) => `ENV.fetch("DB_PASSWORD", "${x}")`, (x: string) => `let password: string | null = "${x}"`,
+  ]) assert.ok(!mask(f(v)).includes(v), f(v));
+  for (const s of ["const token = req.token || 'none';", "error.password || 'Please enter your password.'", "t.password || 'Password'", "if (!token || role === 'administrator') {", 'user.password ?? null', 'token || "토큰이 없습니다"', 'secret or "api key" is needed', "token ? 'yes-please-1' : 'b'"]) assert.equal(mask(s), s);
+  // 이름만 끝없이 이어진 글에서도 멎지 않는다
+  for (const s of ['token = ', 'token || ', 'password: string | ', 'get("token", ', "secret: a 'b "]) { const at = performance.now(); mask(s.repeat(10_000)); assert.ok(performance.now() - at < 3000, s); }
+});
+
 test('같은 꼴이 길게 이어지는 글에도 앱이 멎지 않는다', () => {
   // 되풀이에 한도가 없던 때는 이 가운데 하나가 몇십 초에서 몇 분까지 걸렸다
   const N = 200_000, long = (pre: string, unit: string, post = '') => pre + unit.repeat(N / unit.length) + post;
