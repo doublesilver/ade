@@ -191,7 +191,7 @@ export function auto(id: string): void {
     if (r.error) { say.textContent = r.error; turn.disabled = false; } else d.close();
   } }, a.on ? '끄기' : '켜기');
   const d = dialog(a.name,
-    el('p', {}, `${a.every}분마다 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
+    el('p', {}, `${a.when} 살피다가 할 일이 있으면 세션을 하나 띄워 맡깁니다. ${a.on ? (a.at ? `마지막으로 살핀 때: ${before(a.at)}.` : '곧 처음 살핍니다.') : '지금은 꺼져 있습니다.'}`),
     a.why ? el('p', { class: 'warn' }, a.why) : null,
     a.on ? null : el('p', { class: 'src' }, '켜시면 오르카에 걸린 같은 자동화를 끄고 여기서 이어받습니다. 둘이 같은 일을 집지 않게 하기 위해서입니다.'),
     el('p', { class: 'bar' }, turn, a.term ? el('button', { type: 'button', onclick: () => { d.close(); nav.term(a.term); } }, '마지막 세션 보기') : null, say));

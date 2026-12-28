@@ -3,6 +3,7 @@
 // 붙여 넣은 글에 그림 경로만 있는 줄이 있으면 그림을 읽는 동안 Enter 를 버리고, 다 읽으면 「[Image #1]」을 글 앞에 넣는다.
 // 쓰는 법: node fake-claude.mjs <가짜 집> [--effort <강도>] [--resume <대화 번호>] [첫 지시]
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
@@ -39,6 +40,9 @@ function submit(t) {
   mark('busy');
   print(`받음: ${t.replaceAll('\n', '⏎')}`);
   setTimeout(() => {
+    // 워커 지시서를 받으면 적힌 번호로 직접 보고한다
+    const job = /할 일 번호 (task_\w+), 맡김 번호 (ctx_\w+)/.exec(t);
+    if (job && t.includes('보고까지')) { say('했습니다'); return execFile('orca', ['orchestration', 'send', '--type', 'worker_done', '--subject', '끝', '--body', `여기서 했습니다: ${process.cwd()}`, '--task-id', job[1], '--dispatch-id', job[2], '--outcome', 'succeeded'], (e, _o, err) => { print(`보고: ${e ? err : '됨'}`); mark('idle'); }); }
     if (t.includes('창 띄워')) { osc(`state=blocked:kind=question:msg=${Buffer.from('무엇으로 할까요?').toString('base64')}`); return mark('waiting'); }
     if (t.includes('뒤에서')) { osc(`id=bg:state=working:title=${Buffer.from('긴 시험').toString('base64')}`); say('뒤에서 시험을 돌립니다.'); return mark('shell'); }
     if (t.includes('오래')) return;

@@ -1,4 +1,7 @@
 // 대역 명령(cli.ts)과 우편(mail.ts)이 서버에서 빌려 쓰는 것. 시험에서는 가짜로 바꿔 끼운다.
+import type { Autos } from './auto.ts';
+import type { Row } from './hub.ts';
+
 export type DeskTerm = {
   /** term_<uuid>. 상주 프로세스가 붙든 터미널의 번호이자 우편 주소 */
   id: string;
@@ -24,4 +27,21 @@ export type Desk = {
   type(id: string, d: string): Promise<void>;
   /** 지금 이 터미널에 기계가 글을 넣으면 안 되는 까닭(확인창이 떠 있음, 쓰다 만 글이 있음, Claude 가 아님 …). 넣어도 되면 '' */
   hold(id: string): Promise<string>;
+};
+
+/** 새 터미널. line 은 셸이 뜬 뒤 칠 한 줄이고, agent 면 그 줄이 Claude 같은 세션을 띄운다. near 를 주면 그 칸을 나눠 연다 */
+export type NewTerm = { folder: string; title?: string; line?: string; agent?: boolean; near?: string; dir?: 'row' | 'col' };
+/** 대역 명령만 빌려 쓰는 것. 우편은 위의 것으로 충분하다 */
+export type Room = Desk & {
+  /** 열고, 목록에 보일 때 번호를 준다 */
+  open(o: NewTerm): Promise<string>;
+  /** 묻지 않고 닫고, 목록을 새로 읽는다. 닫아도 되는지는 부르는 쪽이 먼저 따진다 */
+  close(id: string): Promise<void>;
+  /** 목록의 줄. 닫힌 터미널이면 없다 */
+  row(id: string): Pick<Row, 'state' | 'asks' | 'line' | 'since' | 'named'> | undefined;
+  /** 목록을 지금 다시 읽는다. 제대로 읽었는가. 못 읽은 것을 「닫혔다」로 알면 도는 워커를 실패로 적는다 */
+  sure(): Promise<boolean>;
+  name(id: string, name: string): void;
+  tell(title: string, body: string, path: string): void;
+  autos: Autos;
 };
