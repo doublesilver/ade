@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { live, sys } from './live.ts';
 import { keep, readState } from './state.ts';
@@ -109,8 +109,8 @@ export async function create(repo: Repo, o: { name: string; base?: string; branc
   throw new NoTree('invalid_argument', `같은 이름이 너무 많습니다: ${name}`);
 }
 
-/** 바깥 도구의 자리와 살피는 데 쓰는 시간. 시험에서 바꿔 끼운다 */
-export const tools = { find: '/usr/bin/find', lsof: '/usr/sbin/lsof', ms: 60_000 };
+/** 바깥 도구의 자리와 살피는 데 쓰는 시간, 섞인 이름의 폴더에서 훑는 항목 수. 시험에서 바꿔 끼운다 */
+export const tools = { find: '/usr/bin/find', lsof: '/usr/sbin/lsof', ms: 60_000, seen: 200_000 };
 const output = (cmd: string, args: string[]) => new Promise<string>((ok, no) => {
   // 일부만 읽은 것은 못 읽은 것이다. 끝난 코드가 0 이 아니면 받은 글을 쓰지 않는다
   execFile(cmd, args, { cwd: '/', timeout: tools.ms, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'en_US.UTF-8' } }, (e, out) => (e ? no(e) : ok(out)));
@@ -135,6 +135,14 @@ async function nested(t: Tree): Promise<string> {
   return first ? `안에 다른 저장소가 있습니다(${dirname(first)}). 밖으로 옮기거나 직접 치운 뒤 다시 하십시오` : '';
 }
 
+const UNFINISHED = { 'rebase-merge': 'rebase', 'rebase-apply': 'rebase', MERGE_HEAD: 'merge', CHERRY_PICK_HEAD: 'cherry-pick', REVERT_HEAD: 'revert', BISECT_LOG: 'bisect', sequencer: 'cherry-pick 또는 revert' };
+/** 끝나지 않은 git 일. 그 상태(rebase 의 autostash 같은 것)는 작업 폴더의 git 폴더에만 있어 함께 사라진다 */
+async function unfinished(t: Tree): Promise<string> {
+  const dir = (await git(t.path, 'rev-parse', '--absolute-git-dir')).trim();
+  if (existsSync(join(dir, 'rebase-apply', 'applying'))) return 'am';
+  return Object.entries(UNFINISHED).find(([file]) => existsSync(join(dir, file)))?.[1] ?? '';
+}
+
 /** 가려 둔(skip-worktree·assume-unchanged) 파일 가운데 실제로 고친 것. status 는 이것을 말하지 않는다 */
 async function hidden(t: Tree): Promise<string[]> {
   const out: string[] = [];
@@ -157,14 +165,35 @@ async function hidden(t: Tree): Promise<string[]> {
 
 // 다시 만들 수 있는 것을 가리는 목록과, 무시된 파일을 본디 폴더의 사본과 견주는 방식은
 // 정품(MIT, patches/LICENSE-orca.txt)의 regenerable-local-paths.ts·worktree-at-risk-local-files.ts 에서 옮겨 줄였다
-const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', 'dist', 'build', 'out', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', 'vendor', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', 'coverage', '.nyc_output']);
-const rebuilt = (name: string, dir: boolean) => (dir ? REBUILT.has(name) : ['.DS_Store', 'Thumbs.db', 'desktop.ini', '.eslintcache'].includes(name) || /\.(pyc|pyo|tsbuildinfo|log)$/.test(name));
-const MOST_FILES = 5_000, MOST_BYTES = 32 * 1024 * 1024;
+// 도구만 쓰는 이름은 통째로 넘긴다. 그 안에는 남의 꾸러미가 넣은 열쇠·문서 예시가 많아 훑지 않는다
+const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nyc_output', 'test-results', 'playwright-report']);
+// 사람이 파일을 넣어 두기도 하는 이름은 안을 훑어 PRECIOUS 만 견준다
+const MIXED = new Set(['dist', 'build', 'out', 'vendor', 'coverage']);
+const PRECIOUS = /^\.env|\.(pem|key|p8|p12|jks|keystore|hwpx?|docx?|xlsx?|pptx?|pdf|db|sqlite3?|sql|csv)$/i;
+const REMADE = ['.DS_Store', 'Thumbs.db', 'desktop.ini', '.eslintcache', 'next-env.d.ts', '.flutter-plugins', '.flutter-plugins-dependencies', 'Generated.xcconfig', 'flutter_export_environment.sh'];
+// .omc 는 기록(state·logs)만 넘긴다. 계획·인계·메모는 사람이 읽는 것이다
+const rebuilt = (rel: string, dir: boolean) => (dir ? REBUILT.has(basename(rel)) || /(^|\/)\.omc\/(state|logs)$/.test(rel) : REMADE.includes(basename(rel)) || /\.(pyc|pyo|tsbuildinfo|log)$/.test(rel));
+const MOST_FILES = 5_000, CHUNK = 1024 * 1024;
+
+/** 두 파일의 앞 size 바이트가 같은가. 큰 파일을 메모리에 통째로 올리지 않는다. 시간이 다 되면 null */
+async function same(a: string, b: string, size: number, end: number): Promise<boolean | null> {
+  const x = await open(a), y = await open(b).catch(async (e) => { await x.close(); throw e; });
+  try {
+    const p = Buffer.alloc(Math.min(size, CHUNK)), q = Buffer.alloc(p.length);
+    for (let at = 0; at < size;) {
+      if (Date.now() > end) return null;
+      const n = (await x.read(p, 0, p.length, at)).bytesRead;
+      if (!n || (await y.read(q, 0, n, at)).bytesRead !== n || !p.subarray(0, n).equals(q.subarray(0, n))) return false;
+      at += n;
+    }
+    return true;
+  } finally { await x.close(); await y.close(); }
+}
 
 /** 지우면 되찾을 수 없는 무시된 파일. unsure 는 다 견주지 못한 것 */
 async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
   const at = real(t.path), end = Date.now() + tools.ms, lost: string[] = [];
-  let left = MOST_FILES, unsure = '';
+  let left = MOST_FILES, seen = tools.seen, unsure = '';
   const see = async (rel: string): Promise<void> => {
     if (lost.length > 3 || unsure) return;
     if (--left < 0 || Date.now() > end) { unsure = rel; return; }
@@ -172,7 +201,7 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
       const mine = join(at, rel), info = await lstat(mine);
       // 심볼릭 링크는 지워도 가리키는 곳이 남는다
       if (info.isDirectory()) {
-        for (const x of await readdir(mine, { withFileTypes: true })) if (!rebuilt(x.name, x.isDirectory())) await see(join(rel, x.name));
+        for (const x of await readdir(mine, { withFileTypes: true })) await enter(join(rel, x.name), x.isDirectory());
         return;
       }
       if (!info.isFile()) return;
@@ -181,15 +210,31 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
       if (!theirs || inside(theirs, at)) return void lost.push(rel);
       const other = await stat(theirs);
       if (!other.isFile() || other.size !== info.size) return void lost.push(rel);
-      if (info.size > MOST_BYTES) { unsure = rel; return; }
-      if (!(await readFile(mine)).equals(await readFile(theirs))) lost.push(rel);
+      const equal = await same(mine, theirs, info.size, end);
+      if (equal === null) unsure = rel; else if (!equal) lost.push(rel);
     } catch { unsure = rel; }
   };
-  const rows = (await git(t.path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory')).split('\0').filter(Boolean)
-    .filter((p) => { const parts = p.replace(/\/$/, '').split('/'), name = parts.pop()!; return !parts.some((d) => REBUILT.has(d)) && !rebuilt(name, p.endsWith('/')); });
+  const enter = async (rel: string, dir: boolean): Promise<void> => {
+    if (rebuilt(rel, dir)) return;
+    return dir && MIXED.has(basename(rel)) ? sift(rel) : see(rel);
+  };
+  /** 섞인 이름의 폴더는 다시 만들 수 없는 모양의 파일만 견준다 */
+  const sift = async (dir: string): Promise<void> => {
+    try {
+      for (const x of await readdir(join(at, dir), { withFileTypes: true })) {
+        if (lost.length > 3 || unsure) return;
+        const rel = join(dir, x.name);
+        if (--seen < 0 || Date.now() > end) unsure = dir;
+        else if (x.isDirectory()) { if (!rebuilt(rel, true)) await sift(rel); }
+        else if (PRECIOUS.test(x.name)) await see(rel);
+      }
+    } catch { unsure = dir; }
+  };
+  // git 은 통째로 무시된 폴더만 폴더로 댄다. 추적되는 build/ 안의 .env 는 낱개로 나오므로 위 폴더 이름으로 넘기지 않는다
+  const rows = (await git(t.path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory')).split('\0').filter(Boolean);
   // .env 를 먼저 말한다
   const env = (p: string) => Number(!/(^|\/)\.env[^/]*\/?$/.test(p));
-  for (const p of rows.sort((a, b) => env(a) - env(b))) await see(p.replace(/\/$/, ''));
+  for (const p of rows.sort((a, b) => env(a) - env(b))) await enter(p.replace(/\/$/, ''), p.endsWith('/'));
   return { lost, unsure };
 }
 
@@ -199,6 +244,8 @@ export async function wouldLose(t: Tree): Promise<string> {
   if (t.locked !== null) return `누가 잠가 둔 작업 폴더입니다${t.locked && `(${t.locked})`}. 잠근 까닭이 끝났는지 보신 뒤 git worktree unlock 으로 푸십시오`;
   const within = await nested(t);
   if (within) return within;
+  const going = await unfinished(t);
+  if (going) return `끝나지 않은 git 일이 있습니다(${going}). 마치거나 그만둔 뒤 다시 하십시오`;
   // 읽지 못하면 깨끗한지 모른다. 그대로 오류가 되게 둔다
   const dirty = (await git(t.path, 'status', '--porcelain', '--untracked-files=normal')).split('\n').filter(Boolean);
   if (dirty.length) return `커밋하지 않은 변경이 ${dirty.length}개 있습니다(${some(dirty.map((l) => l.slice(3)))}). 커밋하거나 치운 뒤 다시 하십시오`;
@@ -207,7 +254,8 @@ export async function wouldLose(t: Tree): Promise<string> {
   const { lost, unsure } = await ignored(t);
   if (lost.length) return `git 이 무시하는 파일 가운데 여기에만 있는 것이 있습니다(${some(lost)}). 필요한 것은 옮기고 나머지는 치운 뒤 다시 하십시오`;
   if (unsure) return `git 이 무시하는 파일을 다 견주지 못했습니다(${unsure} 에서 멈춤). 그 폴더를 옮기거나 치운 뒤 다시 하십시오`;
-  if (!t.branch && !(await git(t.path, 'for-each-ref', '--count=1', '--contains', 'HEAD')).trim()) return '어느 브랜치에도 없는 커밋이 여기에만 있습니다. 브랜치를 만들어 둔 뒤 다시 하십시오';
+  // bisect·worktree·rewritten 아래 ref 는 작업 폴더와 함께 사라져 커밋을 붙들지 못한다
+  if (!t.branch && !(await git(t.path, 'for-each-ref', '--format=%(refname)', '--contains', 'HEAD')).split('\n').some((r) => r && !/^refs\/(bisect|worktree|rewritten)\//.test(r))) return '어느 브랜치에도 없는 커밋이 여기에만 있습니다. 브랜치를 만들어 둔 뒤 다시 하십시오';
   return '';
 }
 /** 이 폴더나 그 아래를 현재 폴더로 쓰는 프로세스와 Claude. 없으면 ''. 읽지 못하면 던진다 */
