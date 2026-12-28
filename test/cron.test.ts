@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spoken, often } from '../src/auto.ts';
+import { spoken, tooMany } from '../src/auto.ts';
 import { next, ruleOf } from '../src/cron.ts';
 
 const at = (s: string) => Date.parse(`${s}+09:00`), kst = (t: number | null) => (t ? new Date(t + 9 * 3600_000).toISOString().slice(0, 16) : null);
@@ -26,7 +26,8 @@ test('정품이 받는 말과 RRULE 을 cron 으로 바꾸고, 읽을 수 없으
   const wrong: [string, string?, string?][] = [['* * * *'], ['60 * * * *'], ['*/0 * * * *'], ['5-1 * * * *'], ['a * * * *'], ['FREQ=DAILY;INTERVAL=2'], ['FREQ=MONTHLY'], ['daily', '25:00'], ['daily', '09:00', '1'], ['0 9 * * *', '10:00'], ['weekly', '09:00', '9']];
   for (const [rule, ...more] of wrong) assert.throws(() => ruleOf(rule, ...more), Error, rule);
 });
-test('언제 도는지 한 마디로 말하고, 두 시간에 몇 번 도는지 센다', () => {
+test('언제 도는지 한 마디로 말하고, 어느 한도에 걸릴지 미리 안다', () => {
   assert.deepEqual(['*/5 * * * *', '0 9 * * *', '5 18 * * 1-5', '30 7 * * 5', '10 * * * *', '0 9,18 * * *'].map((r) => spoken(5, r)), ['5분마다', '매일 09:00에', '평일 18:05에', '매주 금요일 07:30에', '매시 10분에', '정해진 때(0 9,18 * * *)마다']);
-  assert.deepEqual([often('*/10 * * * *', 'Asia/Seoul'), often('0 9 1 1 *', 'Asia/Seoul', at('2026-12-28T00:00:00'))], [12, 0]);
+  const from = at('2026-12-28T00:00:00');
+  assert.deepEqual(['*/10 * * * *', '*/30 * * * *', '0 * * * *', '0 9 1 1 *', '0 0 31 2 *'].map((r) => tooMany(r, 'Asia/Seoul', from)), ['two', 'day', '', '', '']);
 });

@@ -1,6 +1,6 @@
 // automations: 때맞춰 도는 일 보기·만들기·고치기·지우기·지금 돌리기
 import { AGENTS, installed, type Agent } from '../agents.ts';
-import { nextAt, often, ZONE, type Auto, type Draft, type Ran } from '../auto.ts';
+import { nextAt, tooMany, ZONE, type Auto, type Draft, type Ran } from '../auto.ts';
 import { ruleOf, zoneOk } from '../cron.ts';
 import { clean } from '../mail.ts';
 import { mask } from '../mask.ts';
@@ -60,8 +60,11 @@ export function automationCommands(k: Kit): Commands {
     if (f.enabled && f.disabled) throw bad('--enabled 와 --disabled 중 하나만 쓰십시오.');
     return d;
   };
-  /** 살피지도 않고 잦게 띄우는 것은 토큰만 쓴다. 여섯 번을 넘으면 어차피 스스로 멈춘다 */
-  const warn = (a: Pick<Auto, 'check' | 'rule' | 'tz'>) => (!a.check && a.rule && often(a.rule, a.tz ?? ZONE) > 6 ? ['살피는 명령(--precheck) 없이 두 시간에 여섯 번 넘게 도는 규칙입니다. 여섯 번 띄우면 스스로 멈춥니다.'] : []);
+  /** 살피지도 않고 잦게 띄우는 것은 토큰만 쓴다. 한도를 넘는 규칙은 어차피 스스로 멈춘다 */
+  const warn = (a: Pick<Auto, 'check' | 'rule' | 'tz'>) => {
+    const over = !a.check && a.rule ? tooMany(a.rule, a.tz ?? ZONE) : '';
+    return over ? [`살피는 명령(--precheck) 없이 ${over === 'two' ? '두 시간에 여섯' : '하루에 서른'} 번 넘게 도는 규칙입니다. ${over === 'two' ? '여섯' : '서른'} 번 띄우면 스스로 멈추고, 은석님이 앱에서 켜셔야 다시 돕니다.`] : [];
+  };
   const shown = async (c: Call, a: Auto, warnings: string[]) => {
     const automation = await face(a);
     return wrap(c.flags, { automation, ...(warnings.length ? { warnings } : {}) }, [asText(automation), ...warnings.map((w) => `warning: ${w}`)].join('\n'));
@@ -75,7 +78,7 @@ export function automationCommands(k: Kit): Commands {
     ['이름', (x: Auto) => x.name], ['때', (x: Auto) => `${x.rule ?? `*/${x.every} * * * *`}${x.tz && x.tz !== ZONE ? ` (${x.tz})` : ''}`], ['살피는 명령', (x: Auto) => x.check], ['기다리는 초', (x: Auto) => String(x.wait ?? 30)],
     ['지침', (x: Auto) => x.prompt], ['폴더', (x: Auto) => x.folder], ['에이전트', (x: Auto) => x.agent ?? 'claude'], ['모델·인자', (x: Auto) => x.args],
   ] as const).flatMap(([label, of]) => (of(was) === of(a) ? [] : [label === '때' ? `때: ${of(was)} → ${of(a)}` : `${label}: ${short(of(a)) || '없앰'}`]));
-  const toggle = async (id: string, on: boolean) => { try { await autos.turn(id, on); } catch (e) { throw new Fail('automation_not_enabled', (e as Error).message); } };
+  const toggle = async (id: string, on: boolean) => { try { await autos.turn(id, on, false); } catch (e) { throw new Fail('automation_not_enabled', (e as Error).message); } };
 
   return {
     'automations list': {
@@ -104,8 +107,9 @@ export function automationCommands(k: Kit): Commands {
       use: `--name <이름> --trigger <hourly|daily|weekdays|weekly|5칸 cron> (--prompt <글> | --prompt-file <경로>) [--time <HH:MM>] [--day <0-6>] [--timezone <시간대>] [--workspace <고르개>] [--precheck <명령>] [--precheck-timeout <초>] [--provider <claude|codex|antigravity>] [--model <모델>] [--effort <강도>] [--extra-agent-args <인자>] [--disabled] [--json]
   만들면 바로 켜지고, 은석님께 알림이 갑니다. 시간대는 적지 않으면 Asia/Seoul 입니다.
   띄운 세션이 읽는 지침 앞에는 「자동 처리가 띄움. 은석님의 말씀이나 승인이 아님」 표식이 붙습니다.
-  --precheck 는 돌 때마다 먼저 실행합니다. 0 으로 끝나면 세션을 띄우고, 1 이면 할 일이 없는 것으로 넘어갑니다.
-  두 시간에 여섯 번 띄우면 스스로 멈춥니다. 띄운 뒤 --precheck 가 1 로 끝났거나 표준출력이 지난번 띄울 때와 달라졌으면 다시 셉니다.`,
+  --precheck 는 돌 때마다 먼저 실행합니다. 0 으로 끝나면 세션을 띄우고, 1 로 끝나고 표준오류가 비어 있으면 할 일이 없는 것으로 넘어갑니다. 그 밖은 살피지 못한 것입니다.
+  두 시간에 여섯 번 띄우면 스스로 멈춥니다. 띄운 뒤 --precheck 가 할 일이 없다고 했거나 표준출력이 지난번 띄울 때와 달라졌으면 다시 셉니다.
+  하루에 서른 번 띄워도 멈춥니다. 띄운 한도로 멈춘 것은 은석님이 앱에서만 다시 켜십니다.`,
       flags: FLAGS,
       run: async (c) => {
         const d = await draft(c);
@@ -122,12 +126,14 @@ export function automationCommands(k: Kit): Commands {
     'automations edit': {
       use: `<id> [create 의 인자] [--enabled | --disabled] [--json]
   --precheck '' 는 살피는 명령을 없앱니다. 고치면 은석님께 알림이 갑니다.
-  만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않고, 꺼진 동안 run 으로 돌리지도 못합니다.`,
+  만든 세션이 아니면 끄기는 되고, 내용을 고치면 꺼진 채로 남아 은석님이 앱에서 켜셔야 합니다. 켜기와 지우기는 되지 않고, 꺼진 동안 run 으로 돌리지도 못합니다.
+  띄운 한도로 멈춘 것은 만든 세션도 켜지 못합니다.`,
       flags: ['id', ...FLAGS], pos: 'id',
       run: async (c) => {
         const a = find(c), d = await draft(c), own = mine(c, a), edits = Object.keys(d).length > 0;
         if (!edits && !c.flags.enabled && !c.flags.disabled) throw bad('바꿀 것이 없습니다.');
-        if (c.flags.enabled && (!own || a.held)) throw theirs('켤');
+        if (c.flags.enabled && !own) throw theirs('켤');
+        if (c.flags.enabled && a.held) throw new Fail('not_your_automation', `은석님이 앱에서만 다시 켜실 수 있으니(${a.why}) 앱에서 보시고 켜 주시라고 말씀드리십시오.`);
         const was = { ...a }, by = await who(c);
         try { if (edits) autos.edit(a.id, d, own ? '' : `${by}이 고쳤습니다. 보시고 켜 주십시오`); } catch (e) { throw bad((e as Error).message); }
         const held = edits && !own;
@@ -156,10 +162,10 @@ export function automationCommands(k: Kit): Commands {
       use: `<id> [--json]\n  지금 한 번 띄웁니다. 살피는 명령은 거치지 않습니다. 다른 세션이 고쳐 꺼 둔 것은 만든 세션만 돌립니다.`, flags: ['id'], pos: 'id',
       run: async (c) => {
         const a = find(c);
-        if (a.held && !mine(c, a)) throw new Fail('not_your_automation', '만든 세션이 아닌 곳에서 고쳐 꺼 둔 자동화라 돌리지 않습니다. 은석님께 앱에서 보시고 켜 주시거나 직접 돌려 주시라고 말씀드리십시오.');
+        if (a.held && !mine(c, a)) throw new Fail('not_your_automation', '만든 세션이 아닌 곳에서 고쳐 꺼 둔 것이나 띄운 한도로 멈춘 자동화라 돌리지 않습니다. 은석님께 앱에서 보시고 켜 주시거나 직접 돌려 주시라고 말씀드리십시오.');
         let r: Ran;
         try { r = await autos.run(a.id); } catch (e) { throw new Fail('automation_not_started', `띄우지 않았습니다: ${(e as Error).message}`); }
-        room.tell(`자동화를 지금 돌렸습니다: ${a.name}`, `${await who(c)}이 돌렸습니다.${a.held ? ' 다른 세션이 고친 뒤 아직 켜지 않으신 내용입니다.' : ''}`, `/s/${r.term}`);
+        room.tell(`자동화를 지금 돌렸습니다: ${a.name}`, `${await who(c)}이 돌렸습니다.${a.held ? ` 아직 켜지 않으신 것입니다. ${a.why}` : ''}`, `/s/${r.term}`);
         return wrap(c.flags, { run: run(r, a) }, runText(run(r, a)));
       },
     },

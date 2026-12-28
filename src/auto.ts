@@ -18,7 +18,7 @@ export type Auto = {
   every: number;
   /** 5칸 cron 과 시간대. 없거나 「n분마다」면 every 로 센다 */
   rule?: string; tz?: string;
-  /** 살피는 명령. 끝난 코드 0 = 할 일 있음, 1 = 없음, 그 밖 = 살피지 못함. 비어 있으면 살피지 않고 띄운다 */
+  /** 살피는 명령. 끝난 코드 0 = 할 일 있음, 1 이고 표준오류가 비면 없음, 그 밖 = 살피지 못함. 비어 있으면 살피지 않고 띄운다 */
   check: string;
   /** 살피는 명령을 기다리는 시간(초) */
   wait?: number;
@@ -34,7 +34,7 @@ export type Auto = {
   made?: number; edited?: number;
   /** 만든 세션의 터미널 번호. 은석님이 옮겨 오신 것과 예전 것은 비어 있고, 어느 세션의 것도 아니다 */
   by?: string;
-  /** 만든 세션이 아닌 곳에서 고쳤다. 은석님이 앱에서 켜셔야 풀린다 */
+  /** 만든 세션이 아닌 곳에서 고쳤거나 띄운 한도로 멈췄다. 은석님이 앱에서 켜셔야 풀린다 */
   held?: boolean;
   /** 잇달아 살피지 못한 횟수와, 살피지 못했거나 스스로 멈춘 까닭 */
   bad: number; why: string;
@@ -92,18 +92,23 @@ function rare(a: Auto, slot: number): boolean {
   const one = next(a.rule!, a.tz ?? ZONE, slot), two = one && next(a.rule!, a.tz ?? ZONE, one);
   return !!two && Math.min(one! - slot, two - one!) >= HOUR;
 }
-/** 이 규칙이면 두 시간에 몇 번을 도는가 */
-export function often(rule: string, zone: string, now = Date.now()): number {
-  let n = 0;
-  for (let t = next(rule, zone, now); t && t <= now + WITHIN && n <= 120; t = next(rule, zone, t)) n++;
-  return n;
+/** 살피지 않고 띄우면 어느 한도에 먼저 걸리는가. 가장 빽빽한 날을 보도록 첫 때부터 이틀을 센다 */
+export function tooMany(rule: string, zone: string, now = Date.now()): 'two' | 'day' | '' {
+  const ran: number[] = [], first = next(rule, zone, now);
+  for (let t = first; t && t <= first! + 2 * DAY; t = next(rule, zone, t)) {
+    if (ran.filter((x) => t! - x < WITHIN).length >= MANY) return 'two';
+    if (ran.filter((x) => t! - x < DAY).length >= MOST) return 'day';
+    ran.push(t);
+  }
+  return '';
 }
 
 const look = (cmd: string, folder: string, seconds: number) => new Promise<{ code: number; out: string; why: string; late: boolean }>((ok) => {
   const me = userInfo().username, env = { HOME: homedir(), USER: me, LOGNAME: me, LANG: 'ko_KR.UTF-8', PATH: `${homedir()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` };
   execFile('/bin/bash', ['-c', cmd], { timeout: seconds * 1000, killSignal: 'SIGKILL', env, cwd: existsSync(folder) ? folder : homedir() }, (e, out, err) => {
     const code = !e ? 0 : typeof e.code === 'number' ? e.code : -1;
-    ok({ code, out, late: !!e?.killed, why: code === 0 || code === 1 ? '' : e!.killed ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.trim().split('\n').at(-1)!) || `끝난 코드 ${code}` });
+    // 파이썬·노드는 터져도, 없는 명령을 파이프에 넣어도 1 이다. 표준오류에 글이 있으면 「없음」이 아니다
+    ok({ code, out, late: !!e?.killed, why: code === 0 || (code === 1 && !err.trim()) ? '' : e!.killed ? `${seconds}초 안에 끝나지 않았습니다` : mask(err.trim().split('\n').at(-1)!) || `끝난 코드 ${code}` });
   });
 });
 
@@ -147,7 +152,7 @@ export class Autos {
         const check = a.check ? { command: a.check, exitCode: r.code, timedOut: r.late, durationMs: Date.now() - from } : null;
         // 할 일이 없었거나 말이 지난번 띄울 때와 다르면, 남은 것은 같은 일이 아니다. 여기부터 다시 센다
         const said = a.check ? createHash('sha256').update(r.out).digest('hex') : undefined;
-        if (said && (r.code === 1 || (r.code === 0 && a.said && a.said !== said))) a.moved = now;
+        if (said && ((r.code === 1 && !r.why) || (r.code === 0 && a.said && a.said !== said))) a.moved = now;
         let why = r.why, what = '살피지';
         if (r.code !== 0) this.#note(a, 'skipped_precheck', slot, 'scheduled', { error: why, check });
         else if (a.on) try { await this.#start(a, now, 'scheduled', check, said); } catch (e) { why = (e as Error).message; what = '띄우지'; this.#note(a, 'dispatch_failed', slot, 'scheduled', { error: why, check }); }
@@ -163,28 +168,28 @@ export class Autos {
       }
     }));
   }
-  #halt(a: Auto, why: string): void {
-    Object.assign(a, { on: false, bad: 0, why });
+  #halt(a: Auto, why: string, held = false): void {
+    Object.assign(a, { on: false, bad: 0, why }, held ? { held } : {});
     this.#do.tell(`「${a.name}」을 멈췄습니다`, why);
   }
-  /** 띄우면 안 되는 까닭. wait 는 기다리면 풀리는 것, halt 는 스스로 멈춰야 하는 것 */
-  async #block(a: Auto, now: number): Promise<{ wait?: string; halt?: string }> {
+  /** 띄우면 안 되는 까닭. wait 는 기다리면 풀리는 것, halt 는 스스로 멈춰야 하는 것, held 는 세션이 다시 켜지 못하는 것 */
+  async #block(a: Auto, now: number): Promise<{ wait?: string; halt?: string; held?: boolean }> {
     if (a.ran[0] && this.#do.busy(a.ran[0].term)) return { wait: '앞서 띄운 세션이 아직 일하고 있습니다' };
-    if (a.ran.filter((r) => now - r.at < WITHIN && r.at >= (a.moved ?? 0)).length >= MANY) return { halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
-    if (a.ran.filter((r) => now - r.at < DAY).length >= MOST) return { halt: `하루에 ${MOST}번 띄워 멈췄습니다. 할 일이 정말 많은 날이면 다시 켜 주세요` };
+    if (a.ran.filter((r) => now - r.at < WITHIN && r.at >= (a.moved ?? 0)).length >= MANY) return { held: true, halt: `두 시간에 ${MANY}번 띄웠는데도 할 일이 남아 있어 멈췄습니다` };
+    if (a.ran.filter((r) => now - r.at < DAY).length >= MOST) return { held: true, halt: `하루에 ${MOST}번 띄워 멈췄습니다. 할 일이 정말 많은 날이면 다시 켜 주세요` };
     // 오르카가 꺼져 있으면 답이 없고, 그러면 오르카 쪽 자동화도 돌지 않는다
     return await this.there(a.id) ? { halt: '오르카에서도 같은 자동화가 켜져 있어 멈췄습니다. 한쪽만 켜 주세요' } : {};
   }
   /** 오르카에 같은 것이 켜져 있는가. 오르카가 꺼져 있어 모르면 아니라고 본다 */
   there = async (id: string): Promise<boolean> => this.orca() && (await inOrca().catch(() => [])).some((x) => x.id === id && x.enabled);
   async #start(a: Auto, now: number, trigger: Ran['trigger'], check: Ran['check'] = null, said?: string): Promise<Ran | null> {
-    const { wait, halt } = await this.#block(a, now);
+    const { wait, halt, held } = await this.#block(a, now);
     // 묻는 사이에 꺼졌으면(다른 세션이 고친 때) 새 지침으로 띄우지 않는다
     if (trigger === 'scheduled' && !a.on) return null;
     // 손으로 돌리는 것은 부른 쪽에 까닭을 말하면 되고, 켜 둔 것까지 끌 일은 아니다
     if (trigger === 'manual' && (wait || halt)) throw new Error(wait ?? halt);
     if (wait) { this.#note(a, 'skipped_unavailable', now, trigger, { error: wait, check }); return null; }
-    if (halt) { this.#halt(a, halt); return null; }
+    if (halt) { this.#halt(a, halt, held); return null; }
     const file = this.#file(a.id);
     writeFileSync(file, `${autoMark(a.name)}\n${a.prompt}`, { mode: 0o600 });
     // 지침은 여러 줄이라 치지 않고 파일로 건넨다
@@ -259,14 +264,16 @@ export class Autos {
   }
 
   /** 둘 다 켜져 있으면 같은 일을 두 세션이 집는다. 오르카 쪽이 꺼진 것을 보고 나서 켠다 */
-  async turn(id: string, on: boolean): Promise<void> {
+  async turn(id: string, on: boolean, app = true): Promise<void> {
     const a = this.#find(id);
     if (on && this.orca()) {
       const theirs = async () => (await inOrca()).some((x) => x.id === id && x.enabled);
       if (await theirs()) await orca('automations', 'edit', '--id', id, '--disabled').catch(() => null);
       if (await theirs()) throw new Error('오르카 쪽이 꺼지지 않아 켜지 않았습니다. 오르카에서 먼저 꺼 주세요');
     }
-    Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now(), ran: a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - DAY) })) } : {});
+    Object.assign(a, { on, bad: 0, why: !on && a.held ? a.why : '' }, on ? { held: false, at: a.check ? 0 : Date.now(), since: Date.now() } : {});
+    // 띄운 셈은 은석님이 앱에서 켜실 때만 처음부터다. 세션이 껐다 켜서 한도를 늘리지 못하게
+    if (on && app) a.ran = a.ran.map((r) => ({ ...r, at: Math.min(r.at, Date.now() - DAY) }));
     log(on ? '자동 처리 켬' : '자동 처리 끔', '');
     this.#save();
     if (on) void this.tick();
