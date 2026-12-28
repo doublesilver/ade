@@ -1,7 +1,7 @@
 // `orca computer …`. bin/orca 가 `node src/computer/main.ts computer <인자>` 로 부른다. 서버(ADE 앱) 없이 혼자 돈다.
 // 인자 읽기·명령 처리·출력 모양은 vendor/orca 그대로다. 여기는 그것을 잇고 도움말과 오류를 찍는다.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizeCommandPositionals, parseArgs, resolveHelpPath, validateCommandAndFlags } from '../../vendor/orca/src/cli/arguments/args.ts';
@@ -9,7 +9,7 @@ import { COMPUTER_HANDLERS } from '../../vendor/orca/src/cli/computer/computer.t
 import { RuntimeClientError } from '../../vendor/orca/src/cli/runtime/connection/types.ts';
 import { COMPUTER_COMMAND_SPECS } from '../../vendor/orca/src/cli/specs/computer.ts';
 import { computerUseErrorRecoveryData } from '../../vendor/orca/src/shared/computer/computer-use-error-recovery.ts';
-import { executableOf, findApp, teamOf } from './helper.ts';
+import { buildKey, executableOf, findApp, runDir, teamOf } from './helper.ts';
 import { createProvider, RuntimeFailure } from './provider.ts';
 
 const FLAG_HELP: Record<string, string> = {
@@ -66,6 +66,20 @@ function viaHost(argv: string[]): boolean {
   return true;
 }
 
+/** 정품 오르카가 아직 깔려 있고 우리 도우미는 없거나 허락을 받기 전이면 정품에 맡긴다(75, bin/orca).
+ *  해 보고 넘기면 표준입력(--text-stdin)을 이미 읽어 버린 뒤라, 하기 전에 정한다. 한 번 허락된 판은 다시 묻지 않는다 */
+function notYet(): boolean {
+  if (!process.env.ADE_REAL_THERE) return false;
+  try {
+    const exe = executableOf(findApp()), mark = join(runDir(), `granted-${buildKey(exe)}`);
+    if (existsSync(mark)) return false;
+    const r = spawnSync(exe, ['--permission-status'], { encoding: 'utf8', timeout: 10_000 });
+    if (JSON.parse(r.stdout).accessibility !== 'granted') return true;
+    writeFileSync(mark, '', { mode: 0o600 });
+    return false;
+  } catch { return true; }
+}
+
 async function main(argv: string[]): Promise<void> {
   const specs = COMPUTER_COMMAND_SPECS;
   const parsed = normalizeCommandPositionals(specs, parseArgs(argv, specs.map((s) => s.path), specs));
@@ -79,6 +93,7 @@ async function main(argv: string[]): Promise<void> {
       throw new RuntimeClientError('invalid_argument', 'ADE 는 이 맥만 다룹니다. --pairing-code·--environment 는 쓸 수 없습니다.');
     }
     if (process.platform !== 'darwin') throw new RuntimeClientError('unsupported_capability', 'ADE 의 화면 조작은 맥에서만 됩니다.');
+    if (parsed.commandPath[1] !== 'permissions' && notYet()) { process.exitCode = 75; return; }
     if (viaHost(argv)) return;
     await COMPUTER_HANDLERS[parsed.commandPath.join(' ')]!({ flags: parsed.flags, client: provider, cwd: process.cwd(), json });
   } catch (error) {

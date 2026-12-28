@@ -34,11 +34,12 @@ function fail(code, message) {
   process.exitCode = 1;
 }
 
-function run(bin, args, env) {
+/** later: 그 명령이 75 로 끝나면(아무것도 하지 않았고 찍지도 않았다) 대신 할 일 */
+function run(bin, args, env, later) {
   const child = spawn(bin, args, { stdio: 'inherit', env });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
   child.on('error', (e) => fail('runtime_unavailable', `실행하지 못했습니다: ${e.message}`));
-  child.on('exit', (code, sig) => { process.exit(code ?? 128 + os.constants.signals[sig]); });
+  child.on('exit', (code, sig) => (code === 75 && later ? later() : process.exit(code ?? 128 + os.constants.signals[sig])));
 }
 
 function pass() {
@@ -80,7 +81,10 @@ const post = (body) => new Promise((done) => {
 const down = () => fail('runtime_unavailable', `새 앱 서버가 꺼져 있습니다(${SOCK}). 앱을 켠 뒤 다시 실행하십시오.`);
 
 async function main() {
-  if (alone && fs.existsSync(alone)) return run(process.execPath, [alone, ...argv], env);
+  if (alone && fs.existsSync(alone)) {
+    const real = fs.existsSync(REAL);
+    return run(process.execPath, [alone, ...argv], real ? { ...env, ADE_REAL_THERE: '1' } : env, real && pass);
+  }
   const body = { argv, cwd: process.cwd(), from: env.ORCA_TERMINAL_HANDLE || '', stdin: null };
   if (!ours) {
     if (!argv.some((a) => /^(--[a-z-]+=)?term_[\w-]+$/.test(a))) return pass();

@@ -56,7 +56,7 @@ function setup(t: TestContext) {
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'ade-computer-use'), FAKE);
   chmodSync(join(bin, 'ade-computer-use'), 0o755);
-  const env: NodeJS.ProcessEnv = { ...process.env, ADE_NODE: process.execPath, ADE_COMPUTER_APP: app, ADE_COMPUTER_DIR: join(root, 'run'), ADE_COMPUTER_SCREENSHOT_TMPDIR: join(root, 'shots'), SECRET_TOKEN: 'do-not-pass' };
+  const env: NodeJS.ProcessEnv = { ...process.env, ADE_NODE: process.execPath, ADE_COMPUTER_APP: app, ADE_COMPUTER_DIR: join(root, 'run'), ADE_COMPUTER_SCREENSHOT_TMPDIR: join(root, 'shots'), SECRET_TOKEN: 'do-not-pass', ADE_REAL_ORCA: join(root, 'real-orca') };
   const log = (): any[] => existsSync(join(bin, 'log')) ? readFileSync(join(bin, 'log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
   const starts = () => log().filter((l) => l.start);
   const run = (args: string[], stdin?: string) => new Promise<Out>((done) => {
@@ -86,6 +86,26 @@ test('정품 모양으로 답하고, 처음 띄운 도우미를 이어 쓴다', 
   assert.equal(c.starts()[0].idle, '600');
   // 도우미는 부른 세션의 열쇠를 물려받지 않는다
   assert.ok(!c.starts()[0].env.includes('SECRET_TOKEN'));
+});
+
+test('정품이 깔려 있는 동안: 도우미가 없거나 허락받기 전이면 정품이, 허락받은 뒤에는 우리 것이 한다', async (t) => {
+  const c = setup(t);
+  writeFileSync(c.env.ADE_REAL_ORCA!, '#!/bin/sh\necho "real $*"\n/bin/cat\nexit 7\n');
+  chmodSync(c.env.ADE_REAL_ORCA!, 0o755);
+  const paste = ['paste-text', '--app', 'x.fake', '--text-stdin'];
+  c.mode({ status: { accessibility: 'not-granted' } });
+  const before = await c.run(paste, '붙일 글');
+  assert.deepEqual([before.code, before.out, before.err], [7, 'real computer paste-text --app x.fake --text-stdin\n붙일 글', '']);
+  assert.equal(c.log().length, 0, '우리 도우미는 뜨지 않는다');
+  // 허락을 받을 자리는 정품이 아니라 우리 도우미다
+  c.env.ADE_COMPUTER_OPEN = '/usr/bin/true';
+  assert.equal((await c.run(['permissions', '--json'])).json.result.helperAppPath, c.app);
+  c.mode({});
+  assert.equal((await c.run([...paste, '--json'], '붙일 글')).json.ok, true);
+  assert.deepEqual(c.log().filter((l) => l.method).map((l) => [l.method, l.params.text]), [['pasteText', '붙일 글']]);
+  c.env.ADE_COMPUTER_APP = join(c.root, 'none.app');
+  c.env.HOME = c.root;
+  assert.match((await c.run(['list-apps'])).out, /^real computer list-apps/);
 });
 
 test('여러 세션이 한꺼번에 불러도 도우미는 하나다', async (t) => {
