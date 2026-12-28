@@ -38,7 +38,7 @@ export function command(sid = '', effort = '', model = ''): string {
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 /** 셸이 첫 줄을 그린 뒤에 친다. 먼저 치면 글자가 두 번 보인다. 늦게 떠도 글자는 잃지 않으므로 오래 기다리지 않는다 */
-export async function typeWhenReady(terms: Terms, id: string, line: string): Promise<void> {
+export async function typeWhenReady(terms: Terms, id: string, line: string, before = () => {}): Promise<void> {
   let last = '';
   for (let i = 0; i < 40; i++) {
     await sleep(100);
@@ -47,5 +47,6 @@ export async function typeWhenReady(terms: Terms, id: string, line: string): Pro
     last = now;
   }
   // 다른 세션이 그사이 넣은 글이 있으면 지우고 친다. 앞에 남아 있으면 없는 명령이 된다
+  before();
   await terms.type(id, `\x15${line}\r`);
 }

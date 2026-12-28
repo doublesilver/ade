@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { Push } from '../src/hub.ts';
@@ -151,6 +151,32 @@ test('새 물음만 한 번 알리고, 보고 계신 세션은 알리지 않는�
   assert.deepEqual([n.ev === 'notify' && n.path, n.ev === 'notify' && n.body], [`/s/${term}`, '크롤러를 운영에 배포할까요?']);
   await hub.latest(); await hub.latest();
   assert.equal(told().length, before + 1);
+});
+
+test('멈추기는 누르기 직전에 상태를 다시 보고, 확실히 일하는 중일 때만 한 번 누른다', async () => {
+  const term = await r.claude(), sid = row(term)!.sid!, reg = join(r.home, '.claude/sessions', `${(await hub.desk.list()).find((x) => x.id === term)!.pid}.json`), keys: string[] = [], type = terms.type;
+  const busy = async (n = 1) => { for (let i = 0; i < n; i++) await say(term, `오래 걸리는 일 ${i}`); await wait(() => row(term)?.state === 'working', '일하는 중'); }, no = (why: RegExp) => assert.rejects(hub.halt(term, sid), { message: why });
+  terms.type = async (t, d) => { if (t === term) keys.push(d); return type.call(terms, t, d); };
+  try {
+    await no(/일하는 중이 아닙니다/);
+    await busy();
+    const was = JSON.parse(readFileSync(reg, 'utf8')), put = (o: object) => writeFileSync(reg, JSON.stringify({ ...was, ...o }));
+    keys.length = 0;
+    // 화면이 아는 목록에는 아직 일하는 중인데 그사이 쉬게 됐거나, 모르는 상태이거나, 목록을 못 읽는다
+    for (const [o, why] of [[{ status: 'idle' }, /일하는 중이 아닙니다/], [{ status: 'compacting' }, /모르는 상태\(compacting\)/], [{ entrypoint: '' }, /목록을 읽지 못해/]] as const) { put(o); await no(why); }
+    put({});
+    // 기록 보기에서 누르면 멈추지 않고 그 화면만 닫힌다
+    await type.call(terms, term, '\x0f');
+    await wait(async () => !(await terms.text(term, 60)).includes('❯'), '기록 보기');
+    await no(/입력 칸이 보이지 않아/);
+    await type.call(terms, term, '\x0f');
+    await wait(async () => (await terms.text(term, 60)).includes('❯'), '돌아옴');
+    assert.deepEqual(keys, [], '하나도 누르지 않았다');
+    // 줄 서 있던 일이 있으면 둘째 누르기가 그 일을 멈춘다
+    await say(term, '오래 걸리는 일 뒤에 할 일');
+    const [a, b] = await Promise.all([hub.halt(term, sid), hub.halt(term, sid)]);
+    assert.deepEqual([keys.filter((k) => k === '\x1b').length, a.note === b.note, row(term)?.state], [1, true, 'working']);
+  } finally { terms.type = type; }
 });
 
 test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여기서 이어진다', async () => {

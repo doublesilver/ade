@@ -66,6 +66,7 @@ export function terminalCommands(k: Kit): Commands {
     if (paste) await room.type(t.id, paste);
     if (!enter) return Buffer.byteLength(paste);
     if (paste) await sleep(300);
+    if (!mark) room.lend(t.id);
     await room.type(t.id, '\r');
     return Buffer.byteLength(paste) + 1;
   };

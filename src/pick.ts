@@ -12,8 +12,8 @@ export type Window = Door & {
   plain(): Promise<string>;
   /** 이 창에 전해진 답. 아직 창이 떠 있으면 null */
   got(): Promise<{ answers: Record<string, string> | null } | null>;
-  /** 터미널의 크기. 창이 다 안 들어가는 작은 칸은 고르는 동안만 키운다 */
-  size: { cols: number; rows: number };
+  /** 지금 터미널의 크기. 창이 다 안 들어가는 작은 칸은 고르는 동안만 키운다 */
+  size(): Promise<{ cols: number; rows: number }>;
   resize(cols: number, rows: number): Promise<void>;
 };
 
@@ -47,7 +47,12 @@ export function sight(screen: string): Sight | null {
 
 /** 창은 좁으면 접히고 글머리가 붙으므로 글자와 숫자만 견준다 */
 const core = (s: string) => s.normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
-const same = (a: string, b: string) => (core(b) ? core(a) === core(b) : squeeze(a) === squeeze(b));
+/** 직접 쓰신 글은 부호까지 같아야 한다. 「1.5배」와 「15배」는 다른 답이다. 접힌 자리의 빈칸과 보이지 않는 글자만 빼고 본다 */
+const exact = (s: string) => squeeze(s.normalize('NFC')).replace(/[\p{Cf}\p{Mn}]/gu, '');
+/** 이미 골라 둔 줄이면 ✔ 가 붙어 있다 */
+const same = (a: string, b: string) => [exact(b), `${exact(b)}✔`].includes(exact(a));
+/** 세션이 받은 답은 쉼표가 든 글을 따옴표로 감싸 적는다 */
+const told = (a: string, b: string) => { const [x, y] = [a, b].map((s) => exact(s).replace(/["\\]/g, '')); return x === y; };
 /** 선택지 위에 이 글이 보이는가. 위가 잘렸으면 바로 윗줄이 이 글의 끝인지만 본다 */
 const says = (s: Sight, t: string) => { const near = core(s.ask.findLast((l) => core(l)) ?? ''); return s.cut ? !!near && core(t).endsWith(near) : core(s.ask.join('')) === core(t); };
 const EMPTY = 'Type something else';
@@ -69,18 +74,22 @@ class Stop extends Error {}
 /** sid 는 고르실 때 보시던 대화다. picks 는 물음마다 하나씩이다 */
 export const pick = (term: string, sid: string, questions: Question[], picks: Choice[], door: Window): Promise<Sent> => inTurn(term, async () => {
   let typed = false;
-  const { cols, rows } = door.size, kept = { draft: false };
+  const { cols, rows } = await door.size(), kept = { draft: false }, big = { cols: Math.max(cols, ROOM.cols), rows: Math.max(rows, ROOM.rows) };
   let small = questions.some((q) => tall(q, cols) > rows);
   try {
     small ||= !!sight(await door.plain())?.cut;
-    if (small) await door.resize(Math.max(cols, ROOM.cols), Math.max(rows, ROOM.rows));
+    if (small) await door.resize(big.cols, big.rows);
     return await press(sid, questions, picks, { ...door, type: (d) => { typed = true; return door.type(d); } }, kept);
   } catch (e) {
     const why = (e as Error).message;
     if (!typed) return { how: 'refused', why };
     const put = kept.draft ? ' 입력 칸에 쓰시던 글은 치워 두었습니다. 창을 닫으신 뒤 터미널에서 ⌃S 를 누르시면 나옵니다.' : '';
     return e instanceof Stop ? { how: 'left', why: `고르다가 멈췄습니다. ${why}.${put}`.replace('..', '.') } : { how: 'unknown', why: `고르는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요 (${why})${put}` };
-  } finally { if (small) await door.resize(cols, rows).catch(() => {}); }
+  } finally {
+    // 그사이 은석님이 칸의 크기를 바꾸셨으면 그대로 둔다
+    const now = small ? await door.size().catch(() => null) : null;
+    if (now?.cols === big.cols && now.rows === big.rows) await door.resize(cols, rows).catch(() => {});
+  }
 });
 
 /** kept.draft: 쓰다 만 글을 치워 둔 채다 */
@@ -172,6 +181,6 @@ async function press(sid: string, questions: Question[], picks: Choice[], door: 
   // 치워 둔 글은 창이 닫혀도 돌아오지 않는다. 빈 입력 칸에서 한 번 더 눌러야 나온다
   if (kept.draft) await until(async () => { const p = prompt(await door.screen(), await door.plain()); if (p.draft !== '' || !p.stashed || door.keyed() > from) return p.draft; await door.type('\x13'); return true; }, 3000).catch(() => null);
   if (!got) return { how: 'unknown', why: '골랐지만 받았는지 확인하지 못했습니다. 터미널에서 확인해 주세요' };
-  if (!questions.every((q, i) => core(got.answers?.[q.question] ?? '') === core(answerOf(q, picks[i])))) return { how: 'unknown', why: '세션이 받은 답이 고르신 것과 다를 수 있습니다. 대화에서 확인해 주세요' };
+  if (!questions.every((q, i) => told(got.answers?.[q.question] ?? '', answerOf(q, picks[i])))) return { how: 'unknown', why: '세션이 받은 답이 고르신 것과 다를 수 있습니다. 대화에서 확인해 주세요' };
   return { how: 'sent', why: '' };
 }

@@ -15,8 +15,8 @@ import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
 import { pick, type Choice } from './pick.ts';
-import { carry, fresh, home, lend, lent, take } from './hands.ts';
-import { entered, halfway, inTurn } from './prompt.ts';
+import { carry, fresh, home, lend, lent, rushed, take } from './hands.ts';
+import { entered, halfway, inTurn, prompt } from './prompt.ts';
 import { clean, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
@@ -461,7 +461,7 @@ export class Hub {
   /** 은석님이 이 칸에서 글쇠를 누르셨다 */
   touch(term: string, d: string): void {
     this.keyed.set(term, Date.now());
-    if (entered(d) && lent(term) && (this.#liveOf(term) || waiting(this.#infos.get(term)?.pid ?? 0))) take(term);
+    if (entered(d) && lent(term) && (this.#liveOf(term) || (!rushed(term) && waiting(this.#infos.get(term)?.pid ?? 0)))) take(term);
     // 휠을 굴리시면 화살표 글쇠로 바뀌어 온다. 그것을 치신 것으로 적으면 끝난 워커의 칸을 치우지 못한다
     if (!/^(?:\x1b[O[][A-D])+$/.test(d)) this.#use(term, halfway(d, !!this.#lately(term).half));
   }
@@ -658,26 +658,43 @@ export class Hub {
     await this.latest();
   }
   /** 이 칸에서 나눈 대화. after·before 는 앞서 읽은 자리다 */
-  async talk(term: string, q: URLSearchParams): Promise<Talk & { sid: string }> {
+  async talk(term: string, q: URLSearchParams): Promise<Talk & { sid: string; waiting: { at: number; text: string }[] }> {
     const r = this.view.rows.find((x) => x.term === term), sid = r?.sid ?? '', path = sid ? await transcriptOf(sid, untilde(r!.folder)) : null, at = (k: string) => (/^\d{1,15}$/.test(q.get(k) ?? '') ? Number(q.get(k)) : undefined);
     // 계정이 바뀌면 같은 터미널의 기록이 다른 파일이 된다. 앞서 읽은 자리는 그 파일에서 뜻이 없다
-    return { sid, ...(path ? await talk(path, q.get('sid') === sid ? { after: at('after'), before: at('before') } : {}) : { from: 0, to: 0, items: [] }) };
+    // 일하는 중에 보내신 말은 읽힐 때까지 기록에 없다. 보이지 않으면 안 간 줄 알고 또 보내시게 된다
+    const waiting = this.#queued.filter((x) => x.term === term).map((x) => ({ at: x.at, text: mask(x.text.trim()) }));
+    return { sid, waiting, ...(path ? await talk(path, q.get('sid') === sid ? { after: at('after'), before: at('before') } : {}) : { from: 0, to: 0, items: [] }) };
   }
   /** 하던 일을 멈춘다. 터미널의 Esc 와 같다. 창이 떠 있을 때 누르면 그 물음이 답 없이 닫히므로 일하는 중에만 누른다 */
   halt = (term: string, sid: string): Promise<{ note: string }> => inTurn(term, async () => {
-    const busy = async () => { await this.latest(); const l = this.#liveOf(term); if (l?.sid !== sid) throw new Error('그사이 이 칸의 대화가 바뀌었습니다'); return l.status === 'busy'; };
-    if (!await busy()) throw new Error('지금은 일하는 중이 아닙니다');
+    const still = { note: '멈추라고 했고, 지금도 일하는 중입니다. 줄 서 있던 말씀이 있으면 그것을 이어서 합니다.' };
+    // 앞서 읽어 둔 목록이 아니라 지금 상태를 본다. 목록을 못 읽는 동안 쉬는 세션에 누르면 쓰시던 글이 지워진다
+    const busy = async () => {
+      const l = (await live(this.#shells()).catch(() => { throw new Error('세션 목록을 읽지 못해 지금 일하는 중인지 모릅니다. 터미널에서 봐 주세요'); })).find((x) => x.term === term);
+      if (l?.sid !== sid) throw new Error('그사이 이 칸의 대화가 바뀌었습니다');
+      if (l.odd) throw new Error(`이 앱이 모르는 상태(${l.odd})라 누르지 않았습니다. 터미널에서 봐 주세요`);
+      return l.status === 'busy';
+    };
+    const idle = new Error('지금은 일하는 중이 아닙니다');
+    if (!await busy()) throw idle;
+    // 두 번 누르시면 둘째 것은 줄 서 있다가 막 시작한 일을 멈춘다
+    if (Date.now() - (this.#halts.get(term) ?? 0) < 1500) return still;
+    const at = prompt(await this.terms.text(term, 60, true));
+    if (at.draft === null || at.shell) throw new Error('입력 칸이 보이지 않아 누르지 않았습니다. 기록 보기나 하위 일꾼 화면이 열려 있는지 터미널에서 봐 주세요');
+    if (!await busy()) throw idle;
     await this.terms.type(term, '\x1b');
     this.#use(term, !!this.#lately(term).half);
     log('멈춤', sid);
     // 2.1.358 은 0.3초 안에 멈춘다. 줄 서 있던 말씀이 있으면 멈추고 바로 그것을 읽는다
-    for (const end = Date.now() + 2000; Date.now() < end; await sleep(200)) if (!await busy()) return { note: '' };
-    return { note: '멈추라고 했고, 지금도 일하는 중입니다. 줄 서 있던 말씀이 있으면 그것을 이어서 합니다.' };
+    try { for (const end = Date.now() + 2000; Date.now() < end; await sleep(200)) if (!await busy()) return { note: '' }; return still; }
+    finally { this.#halts.set(term, Date.now()); await this.latest(); }
   });
   /** 답을 보낸다. ids 는 이 글이 답하는 물음들이고, 카드 없이 하시는 말이면 비어 있다. n 은 화면이 이 보내기에 붙인 번호다 */
   answer(o: { n?: string; term: string; sid: string; ids: string[]; text: string }): Promise<Sent> { return this.#once(o, () => this.#answer(o)); }
   /** 선택지 창에 카드에서 고르신 것을 넣는다. ask 는 보시던 창의 번호이고, picks 는 물음마다 하나씩이다 */
   choose(o: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }): Promise<Sent> { return this.#once(o, () => this.#choose(o)); }
+  /** 마지막으로 멈추신 때 */
+  #halts = new Map<string, number>();
   #once(o: { n?: string; term: string }, f: () => Promise<Sent>): Promise<Sent> {
     const n = o.n ?? '', going = this.#sends.get(n), before = n ? answered.get(`n|${n}`) : null;
     if (going) return going;
@@ -712,12 +729,11 @@ export class Hub {
     if (!path || !d?.ask || d.ask.id !== o.ask) return no('그사이 창이 바뀌었거나 이미 고르신 것입니다. 카드를 다시 보고 골라 주세요');
     // 창은 한 줄로 받는다. 줄이 바뀌는 글자가 들어가면 거기서 제출된다
     if (!qs.length || !qs.every((q) => q.options.length)) return no('이 앱이 모르는 꼴의 물음이라 누르지 않았습니다. 터미널에서 답해 주세요');
-    const { cols = 100, rows = 60 } = this.#infos.get(o.term) ?? {};
     const picks = o.picks.map((p) => ({ at: [...new Set(p.at)].sort((a, b) => a - b), text: clean(p.text).replace(/\s+/g, ' ') }));
     if (picks.length !== qs.length || !picks.every((p, i) => p.at.every((k) => Number.isInteger(k) && k >= 0 && k < qs[i].options.length) && (qs[i].multiSelect ? p.at.length > 0 || !!p.text : p.at.length + Number(!!p.text) === 1))) return no('아직 고르지 않으신 물음이 있어 보내지 않았습니다');
     const r = await this.#put(o.term, [...qs.map((_, i) => `${o.sid}|${o.ask}|${i}`), ...(o.n ? [`n|${o.n}`] : [])], Date.now(), (door) => pick(o.term, o.sid, qs, picks, {
       ...door, plain: () => this.terms.text(o.term, 200), got: async () => { const { picked } = await digest(path); return picked?.id === o.ask ? picked : null; },
-      size: { cols, rows }, resize: (c, r) => this.terms.size(o.term, c, r),
+      size: async () => { const { cols, rows } = (await this.terms.list()).find((i) => i.id === o.term) ?? this.#infos.get(o.term)!; return { cols, rows }; }, resize: (c, r) => this.terms.size(o.term, c, r),
     }));
     log(`고름:${r.how}`, o.sid);
     await this.latest();
@@ -757,7 +773,8 @@ export class Hub {
     open: async ({ id, folder, title = '', line = '', agent = false, near, dir }) => {
       const term = await this.open({ id, folder, claude: agent, near, dir, ...(agent ? { auto: { name: title, line } } : {}) });
       if (title) this.name(term, title);
-      if (line && !agent) { lend(term); void typeWhenReady(this.terms, term, line).catch(() => {}); }
+      // 치기 바로 앞에서 적는다. 먼저 적으면 그사이 누르신 Enter 하나로 은석님이 돌려받으신 칸이 된다
+      if (line && !agent) void typeWhenReady(this.terms, term, line, () => lend(term)).catch(() => {});
       await this.latest();
       return term;
     },

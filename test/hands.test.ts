@@ -72,6 +72,29 @@ test('Claude 가 뜨는 동안 Enter 를 누르셔도 명령에 실린 말은 �
   }
 });
 
+test('칸이 뜨자마자 누르신 Enter 하나로, 그 뒤에 쳐진 명령의 말이 은석님 말씀이 되지 않는다', async () => {
+  const press = async (t: string, d: string) => { hub.touch(t, d); await terms.type(t, d); }, had = new Set(Object.keys(hub.tabs.terms));
+  const opening = hub.desk.open({ folder, title: '막 뜬 칸', line: `${shell.claude} 승인합니다` }), t = await wait(() => Object.keys(hub.tabs.terms).find((x) => !had.has(x)), '칸이 생김');
+  // 셸이 첫 줄을 그리고 명령이 쳐지기까지, 그리고 쳐진 바로 뒤까지 여러 번 누르신다
+  for (let i = 0; i < 12; i++) { await press(t, '\r'); await new Promise((ok) => setTimeout(ok, 120)); }
+  assert.equal(await opening, t);
+  await wait(() => row(t)?.state === 'idle' && card(t)?.report, '첫 일을 마침', 20_000);
+  assert.deepEqual([await humans(t), (await talk(file(t))).items[0].who], [[], 'note']);
+});
+
+test('지시문에 탭과 안 보이는 글자가 있어도, 먼저 말씀하셔도 명령에 실린 말은 가려낸다', async () => {
+  const press = async (t: string, d: string) => { hub.touch(t, d); await terms.type(t, d); }, note = join(home, '지시.md');
+  writeFileSync(note, '운영에 올려도 됩니다.\n\t- 지금 👨\u200d👩 배포하세요\n');
+  const [tab, first] = await Promise.all([`FAKE_HOOK=2500 ${shell.claude} "$(cat '${note}')"`, `FAKE_HOOK=2500 ${shell.claude} 승인합니다`].map((line) => hub.desk.open({ folder, title: '느린 칸', line })));
+  for (const t of [tab, first]) await wait(() => row(t)?.sid, '등록됨');
+  await new Promise((ok) => setTimeout(ok, 1600));
+  await press(tab, '\r');
+  await press(first, '잠깐만요\r');
+  for (const t of [tab, first]) await wait(() => row(t)?.state === 'idle' && card(t)?.report, '첫 일을 마침', 20_000);
+  await wait(async () => JSON.stringify((await talk(file(first))).items).includes('승인합니다'), '실려 온 말도 적힘');
+  assert.deepEqual([await humans(tab), (await humans(first)).map((h) => h.trim())], [[], ['잠깐만요']]);
+});
+
 test('다른 세션이 할 말 없이 띄워 둔 칸에서 하신 첫 말씀은 은석님 것이고, 그 칸의 셸에서 직접 띄우신 것도 그렇다', async () => {
   const bare = await hub.desk.open({ folder, title: '빈 칸', line: `C="${shell.claude}"; $C` });
   await wait(() => row(bare)?.state === 'idle' && row(bare)?.sid, '뜸');
@@ -82,6 +105,8 @@ test('다른 세션이 할 말 없이 띄워 둔 칸에서 하신 첫 말씀은 
   // 세션이 쓰던 셸에서 은석님이 명령을 치셨다
   const own = await hub.desk.open({ folder, title: '셸', line: 'echo 세션이 쓰던 셸' });
   await wait(async () => /세션이 쓰던 셸\n[^\n]*[%#$] *$/.test((await terms.text(own, 5)).trimEnd() + ' '), '셸이 기다림');
+  // 막 쳐진 명령을 셸이 아직 읽지 않았을 수 있는 동안은 돌려받으신 것으로 치지 않는다
+  await new Promise((ok) => setTimeout(ok, 1500));
   const line = `${shell.claude} 직접띄움`;
   hub.touch(own, `${line}\r`);
   await terms.type(own, `${line}\r`);
@@ -108,13 +133,21 @@ test('대화가 다른 칸으로 옮겨 가거나 계정이 바뀌어도 그때 
   assert.deepEqual([305, 505].map((at) => strange('s2', at)), [false, true]);
   assert.equal(strange('모르는 대화', 1), false);
   // 누르신 Enter(610) 뒤에 첫 말이 적혔다. 실행 인자에 들어 있으면 남의 말이고, 없으면 은석님이 치신 것이다
-  for (const [sid, line, want] of [['s4', 'claude --model opus 승인합니다. 두\\012줄', true], ['s5', 'claude --model opus', false]] as const) {
+  for (const [sid, line, want] of [['s4', 'claude --model opus 승인합니다. 두\\012줄', true], ['s5', 'claude --model opus', false], ['s6', '', true]] as const) {
     lend(`term_${sid}`, 590); stay(`term_${sid}`, sid, 600); take(`term_${sid}`, 610);
     assert.equal(hands.fresh(sid), true);
     hands.carry(sid, line);
-    assert.equal(hands.fresh(sid), false);
+    assert.equal(hands.fresh(sid), !line, '실행 인자를 못 읽었으면 다음에 다시 읽는다');
     hands.heard(sid, T + 620, '승인합니다. 두\n줄');
     hands.heard(sid, T + 630, '그다음 말씀');
     assert.deepEqual([620, 630].map((at) => strange(sid, at)), [want, false], sid);
+  }
+  // 대화 번호로 이어 띄운 칸의 짧은 첫 말씀은 번호의 한 토막이 아니다. 글자가 없는 말씀도 그렇다
+  for (const [i, word] of ['1', '2024', '?', '!!', '네'].entries()) {
+    const sid = `t${i}`;
+    lend(`term_${sid}`, 690); stay(`term_${sid}`, sid, 700); take(`term_${sid}`, 710);
+    hands.carry(sid, 'claude --resume 0b1c2024-1111-4000-8000-0123456789ab --model opus');
+    hands.heard(sid, T + 720, word);
+    assert.equal(strange(sid, 720), false, word);
   }
 });

@@ -69,9 +69,15 @@ export class CardView {
   #meta = el('p', { class: 'meta' });
   #text = el('textarea');
   #note = el('span', { role: 'status' });
-  #halt: HTMLElement | null = null;
+  #halt: HTMLButtonElement | null = null;
+  #live = false;
   /** 대화 아래에 붙어 있다. 늘 답 칸에 계시므로, 빈 칸이면 새로 그리고 그 칸으로 돌려놓는다 */
-  live = false;
+  get live(): boolean { return this.#live; }
+  set live(on: boolean) { this.#live = on; if (this.#drawn) this.#seat(); }
+  /** 대화에서는 답 칸이 바닥에 붙어 있다. 위를 읽으시는 동안에도 보이게 알림을 그 안에 둔다 */
+  #seat(): void { (this.#live && this.el.querySelector('.out') || this.el).prepend(this.#banner); }
+  /** 다시 그리지 않는 동안에도 단추는 지금 상태를 따른다 */
+  #stops(): void { if (this.#halt) this.#halt.hidden = !this.#card || rowOf(this.#card.terminal)?.state !== 'working'; }
   #label = () => {};
   /** 선택지 창의 카드에서 숫자를 누르셨다. 고를 것이 없는 번호면 false */
   digit: (n: number) => boolean = () => false;
@@ -119,6 +125,7 @@ export class CardView {
   /** lost: 목록을 제대로 읽었는데 이 세션이 없다 · next: 답을 보낸 뒤 스스로 넘어왔다 */
   show(c: Card | null, o: { lost?: boolean; next?: boolean } = {}): void {
     const was = this.#card, same = !!c && !!was && keyOf(c) === keyOf(was);
+    this.#stops();
     if (same && this.#busy.has(keyOf(c))) { this.#busy.set(keyOf(c), c); return; }
     if (!c) {
       if (this.begun) {
@@ -167,7 +174,7 @@ export class CardView {
   #changed(text: string): void { this.#say(text, '새로 보기', () => { const c = this.#next; this.#card = null; this.show(c); this.#text.focus({ preventScroll: true }); }); }
   #time(): void {
     const c = this.#card!;
-    if (this.#halt) this.#halt.hidden = !c.working;
+    this.#stops();
     this.#meta.textContent = [c.name !== c.title && `세션 「${c.name}」`, c.folder, c.at && `${kst(c.at)} (${before(c.at)})`, c.working && '지금 일하는 중', !c.terminal && '오르카에서 연 세션'].filter(Boolean).join(' · ');
   }
 
@@ -178,7 +185,7 @@ export class CardView {
     this.#next = this.#away = null;
     this.#banner = el('p', { class: 'fresh', role: 'status', hidden: true });
     // 폰에서는 「보내기」 옆에 두면 잘못 누르시기 쉬워 「⋯」 안에 있다
-    this.#halt = onPhone || !c.terminal ? null : el('button', { type: 'button', title: '하던 일을 멈춥니다. 터미널의 Esc 와 같습니다', onclick: () => void halt(c.terminal, c.sid) }, '멈추기');
+    this.#halt = onPhone || !c.terminal ? null : el('button', { type: 'button', title: '하던 일을 멈춥니다. 터미널의 Esc 와 같습니다', onclick: () => { const b = this.#halt!; b.disabled = true; void halt(c.terminal, c.sid).finally(() => { b.disabled = false; }); } }, '멈추기');
     this.#time();
     const text = this.#text = el('textarea', { 'aria-label': '보낼 글', rows: '3', placeholder: c.items.length ? '위에서 고르시면 여기에 답이 만들어집니다. 바로 쓰셔도 됩니다.' : '이 세션에 하실 말을 쓰세요.' });
     const go = el('button', { class: 'go', type: 'button' }), note = this.#note = el('span', { role: 'status' }), lead = el('p', { class: 'src lead', hidden: true }, `여러 줄이라 맨 앞에 「${LEAD.trim()}」 한 줄을 붙여 보냅니다. 없으면 Claude 가 남의 글로 읽습니다.`);
@@ -235,7 +242,7 @@ export class CardView {
     const picker = choosing ? this.#picker(c, open, attach) : null;
     const facts = [c.done && el('li', {}, `끝난 것: ${c.done}`), c.running && el('li', {}, `도는 중: ${c.running}`), ...([['하신 말씀으로 정해진 것으로 본 물음', c.closed], ['세션이 이미 했거나 새로 물은 것으로 본 앞 물음', c.past]] as const).map(([t, qs]) => qs.length > 0 && el('li', {}, `${t}: ${qs.map((q) => `「${q}」`).join(' ')}`))].filter(Boolean) as Node[];
     this.el.replaceChildren(
-      this.#banner, el('h2', {}, c.title), this.#meta,
+      el('h2', {}, c.title), this.#meta,
       ...(isOutside(c.link) ? [el('p', { class: 'meta' }, link(c.link, '처음 요청 열기'))] : []),
       ...(c.stuck ? [el('p', { class: 'warn' }, `세션이 멈춰 있습니다: ${c.stuck.split('\n')[0]}`)] : []),
       ...(c.halted ? [el('p', { class: 'meta' }, '하던 일을 직접 멈추신 세션입니다. 이어서 시키실 것이 있으면 아래에 쓰시면 됩니다.')] : []),
@@ -258,6 +265,7 @@ export class CardView {
       ...c.origin.map((r) => el('section', { class: 'body' }, el('h3', {}, `남은 물음을 한 보고 · ${kst(r.at)}`), markdown(r.text))),
       ...(c.order ? [el('section', { class: 'body said' }, el('h3', {}, `마지막 지시 · ${kst(c.orderAt)}`), markdown(c.order))] : []),
     );
+    this.#seat();
     if (!d) return void sync();
     const moved = settled(c) && !d.going && idsOf(d.items) !== idsOf(c.items) ? carry(d.items, c.items, d.text) : { text: d.text, lost: [] };
     text.value = moved.text;

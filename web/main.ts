@@ -13,7 +13,7 @@ import { heard, phones } from './pair.ts';
 import { Panes } from './panes.ts';
 import { sess } from './row.ts';
 import { TalkView } from './talk.ts';
-import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, sweep, theirs } from './windows.ts';
+import { auto, autoLine, close, menu, moving, palette, rename, reopen, revive, reviveAll, reviving, shutting, sweep, theirs } from './windows.ts';
 import { WebView } from './web.ts';
 import { Wire } from './wire.ts';
 import './app.css';
@@ -55,6 +55,7 @@ const panes = new Panes(wire, {
   link: (url, at) => menu(at, [['열기', () => (shell ? shell.openExternal(url) : void window.open(url, '_blank', 'noopener'))], ['주소 복사', () => void navigator.clipboard.writeText(url).then(() => note('주소를 복사했습니다.'))]]),
 }, {
   focused: () => { endFind(); typed = ''; place(); head(); side(); look(); if (drawer) drawDrawer(); follow(); },
+  moved: () => cover(),
   resize: (t, path, at) => void post('resize', { tab: t, path, at }),
   revive: (term) => void revive(term),
   close: (term) => void close(term, true),
@@ -68,7 +69,7 @@ const card = new CardView({
     // 대화를 보고 계시면 하신 말씀이 거기에 바로 보인다
     if (r.how !== 'sent' || !here) note(r.how === 'sent' ? `「${c.name}」에 답을 보냈습니다.` : `「${c.name}」: ${r.why}`);
     if (r.how !== 'sent') return;
-    if (here) { home(); talk.bottom(); void pull(); } else if (drawer === 'talk') return; else if (tab) { if (drawer && panes.focus === c.terminal) openDrawer(''); } else if (picked === keyOf(c) && mine(c)) next();
+    if (here) { if (loose()) home(); talk.bottom(); void pull(); } else if (drawer === 'talk') return; else if (tab) { if (drawer && panes.focus === c.terminal) openDrawer(''); } else if (picked === keyOf(c) && mine(c)) next();
   },
   empty: () => (S.view.rows.length ? [el('p', { class: 'empty' }, '왼쪽에서 고르시면 그 세션의 보고가 보입니다.')]
     : [el('div', { class: 'empty' }, el('p', {}, '열린 세션이 없습니다.'), el('p', { class: 'bar' }, el('button', { type: 'button', class: 'go', onclick: () => void palette('claude') }, '새 Claude 세션'), el('button', { type: 'button', onclick: () => void palette('shell') }, '새 터미널')))]),
@@ -109,6 +110,10 @@ function go(id: string, focus = '', keep = false): void {
   follow();
   if (drawer === 'talk') home();
 }
+/** 초점이 답 칸이나 대화에 있거나, 거기 있던 칸이 없어져 아무 데도 없다. 찾기 칸이나 터미널에 계시면 옮기지 않는다 */
+const loose = () => { const a = document.activeElement; return !a || a === document.body || $('drawer').contains(a); };
+/** 어디에도 치시지 않게 한다. 초점만 떼면 커서가 칸에 남아 입력기가 맺은 글이 그리로 들어간다 */
+const adrift = () => { (document.activeElement as HTMLElement | null)?.blur(); getSelection()?.removeAllRanges(); };
 /** 이어 쓰실 자리로 */
 const home = () => { if (drawer !== 'talk') panes.enter(); else if (!card.focus()) $('drawer').focus({ preventScroll: true }); };
 /** 다른 세션으로 옮기시면 그 세션의 웹 화면으로 바뀌고, 없으면 접는다. 대화로 보시던 중이면 그 세션의 대화를 편다 */
@@ -198,33 +203,49 @@ function drawDrawer(): void {
   if (c) {
     card.show(c);
     if (drawer !== 'talk') return;
-    if (talk.term !== c.terminal) void pull(); else if (low) talk.bottom();
-    if (held && !box.contains(document.activeElement)) home();
+    cover();
+    const same = talk.term === c.terminal;
+    if (!same) void pull(); else if (low) talk.bottom();
+    if (!held || box.contains(document.activeElement)) return;
+    home();
+    // 빈 답 칸에 막 치시려는데 고르는 창이 떴다. 이어 치시는 숫자가 그 창의 선택이 되면 안 된다
+    if (same && document.activeElement === box) hush = Date.now() + 1000;
     return;
   }
   // 카드가 없는 터미널로 옮기셨는데 앞 세션의 카드가 남아 있으면, 지금 보는 터미널에 하는 말인 줄 아신다
-  if (card.card?.terminal !== panes.focus || !card.begun) return S.error ? undefined : openDrawer('');
+  if (card.card?.terminal !== panes.focus) return openDrawer('', true);
+  if (!card.begun) return S.error ? undefined : openDrawer('', true);
   card.show(null, { lost: S.ready && !S.error });
+}
+/** 이때까지는 누르신 숫자를 창의 선택으로 치지 않는다 */
+let hush = 0;
+/** 대화는 그 세션의 칸만 덮는다. 나눠 두신 옆 칸은 그대로 보인다 */
+function cover(): void {
+  const r = drawer === 'talk' ? panes.spot() : null, w = $('work').getBoundingClientRect(), at = r && { left: r.left - w.left, top: r.top - w.top, width: r.width, height: r.height };
+  panes.veil(r ? panes.focus : '');
+  for (const k of ['left', 'top', 'width', 'height'] as const) $('drawer').style[k] = at ? `${at[k]}px` : '';
 }
 /** 펴거나 접은 모양 */
 function lay(to: typeof drawer): void {
   drawer = to;
-  card.live = panes.veiled = to === 'talk';
+  card.live = to === 'talk';
   [$('drawer').hidden, $('talk').hidden] = [!to, !card.live];
   $('drawer').classList.toggle('talking', card.live);
   if (!card.live) $('drawer').classList.remove('read');
+  cover();
 }
-function openDrawer(to: typeof drawer): void {
+/** alone: 누르신 것이 아니라 볼 것이 없어져 저절로 접힌다 */
+function openDrawer(to: typeof drawer, alone = false): void {
   endFind();
-  // 답을 보내시면 쓰시던 칸이 먼저 없어져 초점이 아무 데도 없다
-  const c = tab ? cardOf(panes.focus) : undefined, at = document.activeElement, held = drawer === 'talk' || at === document.body || $('drawer').contains(at) || $('head').contains(at);
+  // 답을 보내시면 쓰시던 칸이 먼저 없어져 초점이 아무 데도 없다. 대화가 저절로 접힌 것이면 치시던 글이 터미널로 이어지지 않게 초점을 두지 않는다
+  const c = tab ? cardOf(panes.focus) : undefined, held = drawer === 'talk' ? !alone : loose() || $('head').contains(document.activeElement);
   if (c && to) web.close();
   lay(c ? to : '');
   if (drawer) { dock('drawer'); card.show(c!); }
   if (drawer === 'card') card.el.focus({ preventScroll: true });
-  else if (drawer) { home(); void pull(); }
+  else if (drawer) { typed = ''; home(); void pull(); }
   else if (to) note('이 칸에는 볼 보고가 없습니다.');
-  else if (held) panes.enter();
+  else if (held) panes.enter(); else if (alone) adrift();
   head();
 }
 /** 은석님이 펴거나 접으신다 */
@@ -244,9 +265,9 @@ async function pull(): Promise<void> {
   clearTimeout(pulling);
   pulling = window.setTimeout(() => void pull(), 2000);
 }
-/** 새로 뜬 세션의 터미널에 이미 치기 시작하셨으면, 대화로 보시던 중이라도 덮지 않는다 */
-let typed = '';
-$('stage').addEventListener('keydown', () => { typed = panes.focus; });
+/** 새로 뜬 세션의 터미널에 이미 치기 시작하셨으면, 대화로 보시던 중이라도 덮지 않는다. done: 마지막에 Enter 나 ⌃D 를 누르셨다. 셸을 스스로 끝내신 것일 수 있다 */
+let typed = '', done = false;
+$('stage').addEventListener('keydown', (e) => { typed = panes.focus; done = e.key === 'Enter' || (e.ctrlKey && e.code === 'KeyD'); });
 
 // ── 결재함
 const item = (c: Card) => entry(c, keyOf(c) === picked, () => pick(keyOf(c)));
@@ -341,6 +362,9 @@ addEventListener('keydown', (e) => {
   else if (!tab && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName) && /^(Arrow(Up|Down)|Key[JK])$/.test(e.code)) {
     const keys = [...$('asks').querySelectorAll<HTMLElement>('.entry')].filter((x) => x.checkVisibility({ contentVisibilityAuto: true })).map((x) => x.dataset.key!), to = keys[keys.indexOf(picked) + (/Down|J/.test(e.code) ? 1 : -1)];
     if (to) { pick(to); $('asks').querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
+  } else if (Date.now() < hush && !e.metaKey && !e.ctrlKey && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) {
+    if (e.key.length > 1) return;
+    hush = Date.now() + 1500;
   } else if (/^Digit[1-9]$/.test(e.code) && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (!tab || $('drawer').contains(e.target as Node)) && !/^(TEXTAREA|INPUT)$/.test((e.target as Element).tagName)) {
     if (!card.digit(Number(e.code.slice(5)))) return;
   } else return;
@@ -384,7 +408,12 @@ let first = true;
 function draw(): void {
   if (first) { first = false; goPath(location.pathname, false); shell?.onGoto((path) => goPath(path)); }
   else if (coming && rowOf(coming)) { const t = coming; coming = ''; goTerm(t); }
-  else if (tab) { const t = S.view.tabs.find((x) => x.id === tab); if (t) panes.show(t); else go(recent.slice(1).find((x) => S.view.tabs.some((y) => y.id === x)) ?? ''); }
+  else if (tab) {
+    const t = S.view.tabs.find((x) => x.id === tab), gone = !rowOf(panes.focus), own = shutting.delete(panes.focus) || (typed === panes.focus && done);
+    if (t) panes.show(t); else go(recent.slice(1).find((x) => S.view.tabs.some((y) => y.id === x)) ?? '');
+    // 폰이나 다른 세션이 닫은 것이면, 쓰시던 글이 옮겨 간 칸의 세션으로 이어지지 않게 초점을 뗀다
+    if (gone && !own) adrift();
+  }
   panes.label(S.view.rows);
   alert();
   side();

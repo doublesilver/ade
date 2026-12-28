@@ -8,6 +8,8 @@ import type { Wire } from './wire.ts';
 
 export type PaneHooks = {
   focused(term: string): void;
+  /** 대화가 덮은 칸의 크기가 바뀌었다 */
+  moved(): void;
   resize(tab: string, path: number[], at: number): void;
   revive(term: string): void;
   close(term: string): void;
@@ -27,8 +29,10 @@ export class Panes {
   focus = '';
   /** 한 칸만 크게 보는 중이면 그 터미널 */
   big = '';
-  /** 대화가 덮고 있다. 보이지 않는 터미널에 치시게 되지 않도록 초점을 주지 않는다 */
-  veiled = false;
+  /** 대화가 덮고 있는 칸 */
+  #veil = '';
+  #under?: HTMLElement;
+  #watch = new ResizeObserver(() => this.#on.moved());
 
   constructor(wire: Wire, hooks: TermHooks, on: PaneHooks, px: number) {
     this.#wire = wire;
@@ -41,7 +45,22 @@ export class Panes {
   get terms(): string[] { return this.#tab ? termsIn(this.#tab.layout) : []; }
   view(term = this.focus): TermView | undefined { return this.#panes.get(term)?.view; }
   /** 그 터미널에 이어 치시게 한다 */
-  enter(term = this.focus): void { if (!this.veiled) this.view(term)?.focus(); }
+  enter(term = this.focus): void { this.view(term)?.focus(); }
+  /** 대화가 이 칸을 덮는다. 보이지 않는 터미널에 치시게 되지 않도록 초점이 아예 들어가지 않게 한다. '' 이면 걷는다 */
+  veil(term: string): void {
+    this.#veil = term;
+    const box = this.#panes.get(term)?.box;
+    for (const p of this.#panes.values()) p.box.inert = p.box === box;
+    if (box === this.#under) return;
+    this.#watch.disconnect();
+    this.#under = box;
+    if (box) this.#watch.observe(box);
+  }
+  /** 지금 칸이 화면에서 차지하는 자리. 나눠 두셨을 때 칸마다 적힌 이름은 뺀다 */
+  spot(): DOMRect | null {
+    const p = this.#panes.get(this.focus), b = p?.box.getBoundingClientRect(), n = p?.name.offsetHeight ?? 0;
+    return b?.width ? new DOMRect(b.x, b.y + n, b.width, b.height - n) : null;
+  }
 
   #make(term: string): Pane {
     const view = openTerm(term, this.#wire, this.#hooks, this.#px);
@@ -70,6 +89,7 @@ export class Panes {
       this.#splits.clear();
       this.el.replaceChildren(...(tab ? [this.big ? this.#panes.get(this.big)!.box : this.#build(tab.layout, [])] : []));
       this.el.classList.toggle('split', terms.length > 1);
+      this.veil(this.#veil);
       for (const p of this.#panes.values()) p.view.fit();
     }
     if (tab) this.#sizes(tab.layout, []);

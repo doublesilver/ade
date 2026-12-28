@@ -168,6 +168,18 @@ test('글을 넣다가 멈췄으면 같은 답을 다시 보내 이어서 끝낸
   }
 });
 
+test('멈춘 뒤에 답을 고치셨으면, 부호 하나만 달라도 창에 남은 옛 답을 내지 않는다', async () => {
+  for (const [old, now, many] of [['1.5배로', '15배로', false], ['-3도', '3도', false], ['A/B 둘 다 빼기!', 'A B 둘 다 빼기?', true]] as const) {
+    const a = await asked([Q('얼마로 할까요?', '값', ['두 배', '세 배'], many)]), type = terms.type;
+    terms.type = async (term, d) => { const r = await type.call(terms, term, d); if (term === a.t && d.startsWith('\x1b[200~')) hub.touch(term, 'x'); return r; };
+    try { assert.equal((await hub.choose({ term: a.t, sid: a.sid, ask: a.ask, picks: [free(old)] })).how, 'left'); } finally { terms.type = type; }
+    await new Promise((ok) => setTimeout(ok, 50));
+    const s = await a.choose([free(now)]);
+    assert.deepEqual([s.how, /직접 쓰시던 글/.test(s.why), a.got()], ['refused', true, undefined], `${old} → ${now}`);
+    assert.deepEqual([(await a.choose([free(old)])).how, a.got()], ['sent', { '얼마로 할까요?': old }]);
+  }
+});
+
 test('작은 칸에서는 고르는 동안만 터미널을 키우고, 끝나면 되돌린다', async () => {
   const big = [Q('올리는 때를 언제로 할까요?', '때', ['오늘 밤에 올리고 지켜본다', '내일 새벽에 올린다', '다음 주로 미룬다', '올리지 않는다'], true)], a = await asked(big, { cols: 44, rows: 12 });
   const size = async () => { const i = (await terms.list()).find((x) => x.id === a.t)!; return [i.cols, i.rows]; };
@@ -181,6 +193,13 @@ test('작은 칸에서는 고르는 동안만 터미널을 키우고, 끝나면 
     assert.deepEqual([s.how, s.why, x.got()], ['sent', '', { '어디로 할까요?': '라' }], `${rows}줄`);
     await terms.drop(x.t);
   }
+  // 고르는 사이에 칸의 크기를 바꾸셨으면 옛 크기로 되돌리지 않는다
+  const w = await asked(big, { cols: 44, rows: 12 }), type = terms.type;
+  let once = false;
+  terms.type = async (term, d) => { const r = await type.call(terms, term, d); if (term === w.t && !once) { once = true; await terms.size(term, 150, 45); } return r; };
+  try { assert.equal((await hub.choose({ term: w.t, sid: w.sid, ask: w.ask, picks: [at(1, 3)] })).how, 'sent'); } finally { terms.type = type; }
+  a.t = w.t;
+  assert.deepEqual(await size(), [150, 45]);
   // 멈추거나 거절해도 되돌린다
   const b = await asked([{ ...big[0], shown: '서버를 지울까요?' }], { cols: 44, rows: 12 });
   assert.equal((await b.choose([at(0)])).how, 'refused');

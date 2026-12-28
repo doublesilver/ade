@@ -9,7 +9,7 @@ export function finder(root: HTMLElement): { find(text: string, back?: boolean):
     let all = '', block: Element | null = null;
     // 굵은 글씨나 코드로 나뉜 글자는 이어 보고, 문단이 바뀌면 끊는다
     for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) {
-      if (n.parentElement!.closest('button, textarea, [hidden]')) continue;
+      if (n.parentElement!.closest('button, textarea') || !n.parentElement!.checkVisibility()) continue;
       const b = n.parentElement!.closest(BLOCK);
       if (b !== block) all += '\n';
       block = b;

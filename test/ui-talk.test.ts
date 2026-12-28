@@ -1,6 +1,6 @@
 // 맥에서 세션을 대화로 볼 때: 터미널을 덮은 동안 글자가 보이지 않는 터미널로 가지 않고, 옮겨 다니셔도 그대로이고, 쓰시던 글을 잃지 않는다.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { answer, page, sleep, TEXT } from './page.ts';
@@ -16,6 +16,10 @@ const said = () => c.js(`[...document.querySelectorAll('#talk .me p')].map((x) =
 const to = (term: string) => click(`.sess[data-term="${term}"]`);
 const off = async () => { if (await c.js(talking)) await key('KeyJ', 'meta', 'shift'); await c.until(`!(${talking})`); };
 const screen = (term: string) => hub.terms.text(term, 30);
+const stop = `[...document.querySelectorAll('#drawer .out button')].find((x) => x.textContent === '멈추기')?.checkVisibility() ?? false`;
+/** 이 세션의 등록 파일 */
+const reg = async (term: string) => join(p.home, '.claude/sessions', `${(await hub.desk.list()).find((x) => x.id === term)!.pid}.json`);
+const nowhere = `document.activeElement === document.body`;
 
 test('⇧⌘J 를 누르시면 대화가 터미널을 덮고, 치시는 글은 답 칸으로만 간다', async () => {
   await go(`/s/${b}`);
@@ -79,7 +83,6 @@ test('빈 칸에 계신 동안 온 물음은 바로 보이고, 쓰시던 글이 
 test('일하는 세션은 「멈추기」로 멈추고, 쉬는 세션에는 그 단추가 없다', async () => {
   await go(`/s/${b}`);
   await on();
-  const stop = `[...document.querySelectorAll('#drawer .out button')].find((x) => x.textContent === '멈추기')?.checkVisibility() ?? false`;
   assert.equal(await c.js(stop), false);
   await type('오래 걸리는 일');
   await key('Enter', 'meta');
@@ -100,6 +103,7 @@ test('대화에서 찾고, 글자 크기를 바꾸고, 고르는 창에 답하�
   await type('크롤러를 운영에');
   await key('Enter');
   await wait(() => c.js(`CSS.highlights.get('hit')?.size > 0`), '찾음');
+  assert.equal(await c.js(`[...CSS.highlights.get('hit')].every((r) => r.startContainer.parentElement.checkVisibility())`), true, '숨긴 보고 원문은 세지 않는다');
   await key('Escape');
   await c.until(`!document.querySelector('.find') && ${box}`);
   const size = () => c.js(`document.querySelector('#talk .claude p').getBoundingClientRect().height`) as Promise<number>, was = await size();
@@ -110,6 +114,11 @@ test('대화에서 찾고, 글자 크기를 바꾸고, 고르는 창에 답하�
   await p.say(a, `골라 ${JSON.stringify([{ question: '어디에 배포할까요?', header: '곳', multiSelect: false, options: [{ label: '시험 서버', description: '' }, { label: '운영', description: '' }] }])}`);
   await c.until(`document.querySelectorAll('#drawer .picks.tall button').length === 2`, 15_000);
   await wait(() => c.js(`document.activeElement?.id === 'drawer'`), '답 칸이 없으면 대화에 초점');
+  // 빈 답 칸에 막 치시려던 참이면, 이어 치신 숫자가 창의 선택이 되지 않는다
+  await key('Digit1');
+  await sleep(300);
+  assert.equal(await c.js(`!!document.querySelector('#drawer .picks.tall [aria-pressed="true"]')`), false);
+  await sleep(1400);
   await key('Digit1');
   await c.until(`document.querySelector('#drawer .picks.tall [aria-pressed="true"]')?.textContent.includes('시험 서버')`);
   await key('Enter', 'meta');
@@ -117,7 +126,109 @@ test('대화에서 찾고, 글자 크기를 바꾸고, 고르는 창에 답하�
   await off();
 });
 
-test('나눈 칸에서는 오른쪽에만 펴고, 새로 뜬 세션에 이미 치고 계시면 덮지 않는다', async () => {
+test('일하는 중에 보내신 말은 줄 선 채로 보이고, 읽히면 대화에 한 번만 올라온다', async () => {
+  await go(`/s/${b}`);
+  await on();
+  const waiting = () => c.js(`[...document.querySelectorAll('#talk .waiting p')].map((x) => x.textContent)`) as Promise<string[]>, stops = () => c.js(`[...document.querySelectorAll('#talk .aside')].filter((x) => x.textContent === '직접 멈추셨습니다').length`) as Promise<number>, was = await stops();
+  await type('오래 걸리는 일');
+  await key('Enter', 'meta');
+  await c.until(`(${stop}) && ${box} && ${answer} === '' && !${TEXT}.readOnly`);
+  await type('오래 걸리는 다음 일');
+  await key('Enter', 'meta');
+  await wait(async () => (await waiting()).join() === '오래 걸리는 다음 일', '줄 선 말이 보임');
+  assert.equal(await c.js(`document.querySelector('#talk .waiting').getBoundingClientRect().bottom <= document.querySelector('#drawer .out').getBoundingClientRect().top + 1`), true, '답 칸에 가리지 않는다');
+  // 두 번 누르셔도 줄 서 있던 일은 멈추지 않는다
+  await press('멈추기', '#drawer');
+  await press('멈추기', '#drawer');
+  await wait(async () => !(await waiting()).length && (await said()).filter((x) => x === '오래 걸리는 다음 일').length === 1, '읽혀서 대화에 올라옴');
+  await sleep(600);
+  assert.deepEqual([await stops(), row(b)?.state], [was + 1, 'working']);
+  await sleep(1600);
+  await hub.halt(b, row(b)!.sid);
+  await wait(() => row(b)?.state === 'idle', '멈춤');
+  // 글을 쓰시는 사이에 일을 시작해도 단추가 나온다
+  await type('쓰던 글');
+  await p.say(b, '오래 걸리는 일');
+  await c.until(stop);
+  assert.equal(await c.js(answer), '쓰던 글');
+  await sleep(1600);
+  await hub.halt(b, row(b)!.sid);
+  await c.until(`!(${stop})`);
+  await p.wipe();
+  await off();
+});
+
+test('덮인 터미널과 옆 세션에는 어떻게 해도 글이 들어가지 않는다', async () => {
+  await go(`/s/${b}`);
+  await wait(async () => (await focused()) === b, '터미널에 초점');
+  await key('KeyX');
+  await on();
+  for (let i = 0; i < 30; i++) { await key('Tab', 'shift'); assert.equal(await focused(), '', `⇧Tab ${i + 1}번`); }
+  await c.js(`${TEXT}.focus()`);
+  // 보내시자마자 찾기를 여시면 찾을 말은 찾기 칸으로 간다
+  await type('바로 찾기');
+  await key('Enter', 'meta');
+  await key('KeyF', 'meta');
+  await wait(() => got(b).includes('바로 찾기') && row(b)?.state === 'idle', '세션이 받음');
+  await sleep(300);
+  await type('찾을 말');
+  assert.deepEqual([await c.js(`document.querySelector('.find input')?.value`), await c.js(answer)], ['찾을 말', '']);
+  await key('Escape');
+  // Claude 가 잠깐 안 보이면 접히지만 터미널에 이어 치시게 하지 않고, 돌아오면 다시 편다
+  const at = await reg(b);
+  await c.until(box);
+  renameSync(at, `${at}.away`);
+  await c.until(`!(${talking})`);
+  assert.equal(await c.js(nowhere), true);
+  renameSync(`${at}.away`, at);
+  await c.until(`${talking} && ${box}`);
+  // 폰이나 다른 세션이 닫았으면, 옮겨 간 세션에 이어 치시게 하지 않는다. 이 화면에서 닫으셨으면 이어 치신다
+  const [n, m] = [await p.rested(), await p.rested()];
+  await to(n);
+  await c.until(`${talking} && ${box}`);
+  await type('쓰던 글');
+  await hub.close(n, true);
+  await c.until(`!document.querySelector('.sess[data-term="${n}"]')`);
+  await type('이어 쓴 글');
+  assert.deepEqual([await c.js(nowhere), await c.js(`[...document.querySelectorAll('textarea')].some((x) => x.value.includes('이어 쓴'))`)], [true, false]);
+  await to(m);
+  await c.until(`${talking} && ${box}`);
+  await key('KeyW', 'meta');
+  await c.until(`document.activeElement?.closest('dialog') !== null`);
+  await key('Enter');
+  await c.until(`!document.querySelector('.sess[data-term="${m}"]') && ${talking} && ${box}`);
+  // 목록을 읽지 못하는 동안에도, 셸로 옮기시면 앞 세션의 답 칸은 접힌다
+  await to(b);
+  await c.until(`${talking} && ${box}`);
+  const broken = join(p.home, '.claude/sessions', `${process.pid}.json`);
+  writeFileSync(broken, JSON.stringify({ pid: process.pid, sessionId: 'x' }));
+  await c.until(`!document.getElementById('alert').hidden`);
+  await to(s);
+  await c.until(`!(${talking})`);
+  writeFileSync(broken, JSON.stringify({ pid: process.pid, sessionId: 'x', entrypoint: 'sdk' }));
+  await c.until(`document.getElementById('alert').hidden`, 15_000);
+  await to(b);
+  await off();
+});
+
+test('위로 굴려 읽으시며 쓰셔도, 물음이 바뀌었다는 줄이 보인다', async () => {
+  writeFileSync(join(p.home, 'reply.txt'), Array.from({ length: 60 }, (_, i) => `${i + 1}번째 줄입니다.`).join('\n\n'));
+  await go(`/s/${b}`);
+  await on();
+  await p.say(b, '열쇠 알려줘');
+  await c.until(`document.querySelector('#drawer').scrollHeight > 1500`, 15_000);
+  await type('쓰던 글');
+  await c.js(`document.querySelector('#drawer').scrollTop = 0`);
+  rmSync(join(p.home, 'reply.txt'));
+  await p.say(b, '물어봐');
+  await c.until(`document.querySelector('#drawer .fresh')?.checkVisibility()`, 15_000);
+  await c.js(`document.querySelector('#drawer').scrollTop = 0`);
+  assert.equal(await c.js(`(() => { const q = document.querySelector('#drawer .fresh').getBoundingClientRect(); return document.elementFromPoint(q.left + 20, q.top + q.height / 2)?.closest('.fresh') !== null; })()`), true);
+  await p.wipe();
+  await off();
+});
+
+test('나눈 칸에서는 그 세션의 칸만 덮고, 새로 뜬 세션에 이미 치고 계시면 덮지 않는다', async () => {
   await go(`/s/${b}`);
   await on();
   assert.ok(await c.js(`(() => { const d = document.getElementById('drawer').getBoundingClientRect(), s = document.getElementById('stage').getBoundingClientRect(); return d.left <= s.left + 1 && d.right >= s.right - 1; })()`), '한 칸이면 다 덮는다');
@@ -127,7 +238,22 @@ test('나눈 칸에서는 오른쪽에만 펴고, 새로 뜬 세션에 이미 �
   await wait(async () => (await focused()) === near, '새 셸로');
   await key('BracketLeft', 'meta');
   await c.until(`${talking} && ${box}`);
-  assert.ok(await c.js(`document.getElementById('drawer').getBoundingClientRect().left > document.getElementById('stage').getBoundingClientRect().left + 100`), '옆 칸이 보인다');
+  // 왼쪽 칸을 대화로 보셔도 오른쪽 칸은 다 보인다. 창 크기를 바꾸셔도 따라간다
+  const fits = `(() => { const [d, q, o] = ['#drawer', '.pane[data-term="${b}"]', '.pane[data-term="${near}"]'].map((x) => document.querySelector(x).getBoundingClientRect()), n = document.querySelector('.pane[data-term="${b}"] .pane-name').getBoundingClientRect(); return Math.abs(d.left - q.left) < 1 && Math.abs(d.right - q.right) < 1 && Math.abs(d.top - n.bottom) < 1 && Math.abs(d.bottom - q.bottom) < 1 && d.right <= o.left + 1; })()`;
+  assert.equal(await c.js(fits), true, '그 칸만 덮는다');
+  await p.size(1100, 700);
+  await c.until(fits);
+  await p.size(1440, 900);
+  await c.until(fits);
+  // 옆 칸을 누르셨다가 다시 이 칸을 누르셔도 대화의 답 칸으로 돌아온다
+  await click(`.pane[data-term="${near}"] .pane-term`);
+  await wait(async () => (await focused()) === near && !(await c.js(talking)), '옆 칸으로');
+  await click(`.pane[data-term="${b}"] .pane-term`);
+  await c.until(`${talking} && ${box}`);
+  await key('Enter', 'meta', 'shift');
+  await c.until(`(() => { const d = document.getElementById('drawer').getBoundingClientRect(), s = document.getElementById('stage').getBoundingClientRect(); return d.left <= s.left + 1 && d.right >= s.right - 1; })()`);
+  await key('Enter', 'meta', 'shift');
+  await c.until(`${fits} && ${box}`);
   // 덮인 터미널의 부품이 대화 위로 올라오지 않는다
   assert.equal(await c.js(`(() => { const e = document.querySelector('#stage .xterm-decoration-overview-ruler'), b = e.getBoundingClientRect(); e.style.pointerEvents = 'auto'; const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); e.style.pointerEvents = ''; return !!top.closest('#drawer'); })()`), true);
   await key('BracketRight', 'meta');

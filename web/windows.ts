@@ -27,10 +27,15 @@ export function menu(at: MouseEvent, items: [string, () => void][]): void {
 }
 
 const asking = new Set<string>();
+/** 이 화면에서 은석님이 닫으시는 칸 */
+export const shutting = new Set<string>();
 export async function close(term: string, sure = false): Promise<void> {
   if (!term || asking.has(term)) return;
   asking.add(term);
-  const a = (await ask<{ ask: CloseAsk | null }>('close', { term, sure }))?.ask;
+  // 닫혔다는 소식이 이 답보다 먼저 오기도 한다
+  shutting.add(term);
+  const r = await ask<{ ask: CloseAsk | null }>('close', { term, sure }), a = r?.ask;
+  if (!r || a) shutting.delete(term);
   if (!a) return void asking.delete(term);
   const busy = a.working || a.running.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid, bot = !!rowOf(term)?.bot;
   const yes = el('button', { type: 'button', class: busy ? '' : 'go', onclick: () => { asking.delete(term); d.close(); void close(term, true); } }, '세션 닫기'), no = el('button', { type: 'button', class: busy ? 'go' : '', onclick: () => d.close() }, '그대로 두기');

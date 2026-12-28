@@ -230,16 +230,16 @@ body.inbox #work, body:not(.inbox) #inbox { display: none; }
 .claude .md > :first-child { margin-top: 0; }
 #talk time { display: block; margin-top: 4px; color: var(--dim); font-size: 12.5px; }
 .me time { text-align: right; }
+.waiting { opacity: .7; }
 #talk .tool { margin: 4px 0; color: var(--dim); font-size: 13px; }
 .tool summary { padding: 2px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tool p { margin: 0; padding: 4px 0 4px 14px; border-left: 2px solid var(--line); }
 .aside { margin: 12px 0; color: var(--soft); font-size: 13.5px; text-align: center; }
 /* 대화에 있는 보고와 지시를 카드에 또 싣지 않는다 */
 .read .body.said { display: none; }
-/* 맥에서는 터미널 위에 덮는다. 카드의 껍데기를 벗겨 대화와 한 줄로 흐르게 하고, 답 칸만 바닥에 붙인다. 칸을 나눠 두셨으면 옆 칸을 가리지 않게 오른쪽에만 편다 */
+/* 맥에서는 그 세션의 칸 위에 덮는다(자리는 main.ts 의 cover 가 정한다). 카드의 껍데기를 벗겨 대화와 한 줄로 흐르게 하고, 답 칸만 바닥에 붙인다 */
 #drawer, #web { outline: none; }
-#drawer.talking { left: 0; width: auto; border: 0; box-shadow: none; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; font-size: 15px; line-height: 1.6; }
-#stage:has(.split) ~ #drawer.talking { left: auto; width: 60%; border-left: 1px solid var(--rim); box-shadow: -12px 0 32px #0007; }
+#drawer.talking { border: 0; box-shadow: none; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; font-size: 15px; line-height: 1.6; }
 #drawer.talking[hidden] { display: none; }
 #talk { zoom: var(--scale, 1); }
 .talking > #talk, .talking .card > * { flex-shrink: 0; width: calc(100% - 48px); max-width: 820px; margin-inline: auto; }
@@ -249,7 +249,7 @@ body.inbox #work, body:not(.inbox) #inbox { display: none; }
 /* 답하실 것이 없으면 제목은 맨 위 줄에 이미 있다 */
 .talking .card:not(:has(.items, .warn)) h2 { display: none; }
 .talking .card .out { position: sticky; bottom: 0; z-index: 1; order: 99; margin-block: auto 0; padding: 12px 0 14px; background: var(--back); }
-.talking .fresh:is(p) { order: 98; top: auto; bottom: 0; margin-block: 12px 0; }
+.talking .out > .fresh { position: static; margin: 0 0 10px; }
 .talking .out textarea { min-height: 54px; max-height: 34vh; }
 
 /* ── 덮어 뜨는 것 */

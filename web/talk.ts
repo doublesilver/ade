@@ -3,7 +3,8 @@ import type { Said, Talk } from '../src/talk.ts';
 import { el, kst, markdown } from './dom.ts';
 import { request } from './key.ts';
 
-type Got = Talk & { sid: string; error?: string };
+type Got = Talk & { sid: string; waiting?: Waiting[]; error?: string };
+type Waiting = { at: number; text: string };
 export class TalkView {
   readonly el: HTMLElement;
   /** 구르는 상자 */
@@ -17,9 +18,11 @@ export class TalkView {
   /** 묻고 있는 일. 다른 세션으로 옮기시면 버린다 */
   #busy: object | null = null;
   #list = el('div');
+  /** 줄 서 있는 말씀. Claude 가 읽을 때까지 기록에 없다 */
+  #wait = el('div');
   #more = el('button', { type: 'button', class: 'earlier', hidden: true, onclick: () => void this.#back() }, '앞 대화 더 보기');
   #state = el('p', { class: 'empty', role: 'status' });
-  constructor(at: HTMLElement, box: HTMLElement) { [this.el, this.#box] = [at, box]; at.append(this.#more, this.#state, this.#list); }
+  constructor(at: HTMLElement, box: HTMLElement) { [this.el, this.#box] = [at, box]; at.append(this.#more, this.#state, this.#list, this.#wait); }
 
   /** 대화가 보이고 있는가. 그러면 카드에 보고 원문을 또 싣지 않는다 */
   get read(): boolean { return this.#parts.length > 0; }
@@ -35,6 +38,7 @@ export class TalkView {
     if (term === this.term) return;
     [this.term, this.#sid, this.#from, this.#to, this.#parts, this.#busy] = [term, '', 0, 0, [], null];
     this.#list.replaceChildren();
+    this.#wait.replaceChildren();
     this.#more.hidden = true;
     this.#state.hidden = !term;
     this.#state.textContent = '대화를 읽는 중입니다…';
@@ -59,7 +63,8 @@ export class TalkView {
     // 위를 읽고 계시면 보시던 줄을 지킨다
     const low = !first && this.low;
     this.#add(r.items);
-    if (low && r.items.length) this.bottom();
+    const more = this.#hold(r.waiting ?? []);
+    if (low && (r.items.length || more)) this.bottom();
     this.#more.hidden = this.#from <= 0;
     this.#state.hidden = this.read;
     this.#state.textContent = r.sid ? '아직 나눈 대화가 없습니다.' : '';
@@ -77,6 +82,15 @@ export class TalkView {
     this.#add(all);
     this.#more.hidden = this.#from <= 0;
     b.scrollTop = b.scrollHeight - up;
+  }
+  /** 막 읽혀 대화에 올라온 말은 뺀다. 새로 그렸으면 true */
+  #hold(all: Waiting[]): boolean {
+    const flat = (s: string) => s.replace(/\s+/g, ''), said = this.#parts.flatMap((p) => p.items).filter((s) => s.who === 'me');
+    const left = all.filter((w) => !said.some((s) => s.at >= w.at && flat(s.text) === flat(w.text))), key = JSON.stringify(left);
+    if (key === (this.#wait.dataset.key ?? '[]')) return false;
+    this.#wait.dataset.key = key;
+    this.#wait.replaceChildren(...left.map((w) => el('div', { class: 'me waiting' }, el('p', {}, w.text), el('time', {}, '하던 일을 마치면 읽습니다'))));
+    return true;
   }
   #add(items: Said[]): void {
     for (const s of items) {
