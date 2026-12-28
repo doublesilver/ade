@@ -1,7 +1,7 @@
 // 명령 하나하나. 인자를 agent-browser(또는 CDP)로 옮기고 결과를 오르카 모양으로 돌려준다.
 // 오르카 v1.4.320 src/cli/browser/* · src/main/browser/agent-browser/* 를 따랐다.
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve as absolute } from 'node:path';
 import { commandNames } from './args.ts';
@@ -191,9 +191,15 @@ async function goto(t: Tab, url: string) {
   return info(t);
 }
 
+/** 은석님이나 세션이 고른 폴더. 없을 때만 만들고, 있는 폴더의 권한은 건드리지 않는다 */
+function userDir(path: string): string {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  return path;
+}
+
 /** 화면·PDF 를 담는 곳. 하루 지난 것은 치운다(정품과 같다) */
 function captureDir(): string {
-  const dir = privateDir(process.env.ORCA_BROWSER_SCREENSHOT_TMPDIR || join(tmpdir(), 'orca-browser-screenshots'));
+  const own = process.env.ORCA_BROWSER_SCREENSHOT_TMPDIR, dir = own ? userDir(own) : privateDir(join(tmpdir(), 'orca-browser-screenshots'));
   for (const f of readdirSync(dir)) if (/-(screenshot\.(png|jpg)|page\.pdf)$/.test(f)) {
     try { if (Date.now() - statSync(join(dir, f)).mtimeMs > 86_400_000) rmSync(join(dir, f), { force: true }); } catch { /* 다른 명령이 먼저 지웠다 */ }
   }
@@ -229,7 +235,7 @@ async function download(t: Tab, selector: string, path: string) {
   for (const end = Date.now() + 10_000; !guid; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_not_started', `Clicking ${selector} did not start a download within 10s.`);
   for (const end = Date.now() + 60_000; !state; await sleep(50)) if (Date.now() > end) throw new BrowserError('browser_download_in_progress', 'The download is still in progress.');
   if (state !== 'completed') throw new BrowserError('browser_download_failed', `The download was ${state}.`);
-  privateDir(dirname(path));
+  userDir(dirname(path));
   copyFileSync(join(dir, guid), path);
   secret(path);
   rmSync(join(dir, guid), { force: true });

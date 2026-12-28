@@ -15,7 +15,7 @@ import type { Sent } from './send.ts';
 import { folders, transcriptOf } from './sources.ts';
 import { log, readState, writeState, type Reason } from './state.ts';
 import { me, nodeAt, serve, serving, unserve } from './tail.ts';
-import { talk, unfold } from './talk.ts';
+import { screenText, talk } from './talk.ts';
 
 /** hash: 열쇠의 지문. 열쇠 자체는 폰에만 있다 · ips: 연결하실 때 그 기기가 쓰던 Tailscale 주소. 열쇠가 새도 다른 기기에서는 쓸 수 없다 */
 type Device = { id: string; hash: string; name: string; os: string; ips: string[]; born: number; seen: number; push?: Sub };
@@ -37,8 +37,8 @@ export const pace = {
   /** 맥에 마지막으로 손대신 지 몇 ms 지났는가. 모르면 자리에 안 계신 것으로 본다. 알림은 못 받는 것보다 한 번 더 받는 편이 낫다 */
   idle: async (): Promise<number> => { const n = /"HIDIdleTime" = (\d+)/.exec(await sys.run('/usr/sbin/ioreg', ['-n', 'IOHIDSystem', '-d', '1', '-r', '-k', 'HIDIdleTime']).catch(() => ''))?.[1]; return n ? Number(n) / 1e6 : Infinity; },
 };
-/** 이만큼 틀린 표를 넣은 기기는 한동안 받지 않고, 모두 합쳐 이만큼이면 떠 있는 표를 버린다 */
-const WRONG = 5, BURN = 20;
+/** 이만큼 틀린 표를 넣은 기계는 한동안 받지 않는다. 떠 있는 표는 버리지 않는다. 표는 128비트라 5분 안에 맞힐 수 없고, 버리면 tailnet 의 아무 기계나 연결을 훼방한다 */
+const WRONG = 5;
 
 const file = (n: string) => readFileSync(new URL(`../public/${n}`, import.meta.url));
 /** 껍데기 화면. 은석님 것이 하나도 없어 열쇠를 묻지 않는다 */
@@ -53,6 +53,12 @@ const inTailnet = (ip: string) => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{
 const text = (v: unknown, n: number) => (typeof v === 'string' ? v : '').slice(0, n);
 const NO_SHELL = '셸에 넣은 글은 맥에서 그대로 명령으로 실행되어, 폰에서는 셸에 글을 넣지 않습니다. 맥에서 해 주세요';
 const mine = (lane?: string) => lane === '답할 것' || lane === '손이 필요한 것';
+/** 폰이 그대로 되돌려 주거나 그것으로 찾는 값. 가리면 누르기와 열기가 깨진다 */
+const EXACT = new Set(['ev', 'build', 'term', 'terminal', 'tab', 'tabs', 'sid', 'id', 'ids', 'key', 'folder', 'folders', 'path', 'vapid', 'lane', 'state']);
+/** 폰으로 나가는 글은 마지막에 한 번 더 가린다. order 는 목록이면 카드 번호이고, 글이면 은석님 말씀이다 */
+const veil = (v: unknown, k = ''): unknown => (EXACT.has(k) || (k === 'order' && Array.isArray(v)) ? v : typeof v === 'string' ? mask(v)
+  : Array.isArray(v) ? v.map((x) => veil(x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([n, x]) => [n, veil(x, n)])) : v);
+const veiled = (s: string) => JSON.stringify(veil(JSON.parse(s)));
 
 export class Phone {
   readonly #hub: Hub;
@@ -67,7 +73,7 @@ export class Phone {
   #login = '';
   #why = '';
   #socks = new Map<WebSocket, string>();
-  #ticket = { k: '', until: 0, wrong: 0 };
+  #ticket = { k: '', until: 0 };
   #wrong = new Map<string, { n: number; until: number }>();
   #asking: { id: string; wait: string; code: string; name: string; os: string; ip: string; ips: string[]; until: number; said: 'wait' | 'yes' | 'no'; device: string } | null = null;
   #timers = new Set<NodeJS.Timeout>();
@@ -154,12 +160,12 @@ export class Phone {
   ticket(): { url: string; until: number } {
     if (!this.#server) throw new Error('폰에서 여는 스위치를 먼저 켜 주세요');
     this.#asking = null;
-    this.#ticket = { k: randomBytes(16).toString('base64url'), until: Date.now() + pace.ticket, wrong: 0 };
+    this.#ticket = { k: randomBytes(16).toString('base64url'), until: Date.now() + pace.ticket };
     this.#tell();
     return { url: `https://${this.#host}/#k=${this.#ticket.k}`, until: this.#ticket.until };
   }
   /** 창을 닫으시면 떠 있던 표도 버린다 */
-  forget(): void { this.#ticket = { k: '', until: 0, wrong: 0 }; }
+  forget(): void { this.#ticket = { k: '', until: 0 }; }
   answer(id: string, ok: boolean): PhoneView {
     const a = this.#asking;
     if (a?.id !== id || a.said !== 'wait' || a.until < Date.now()) throw new Error('이미 지나간 연결 요청입니다. QR 을 다시 띄워 주세요');
@@ -224,6 +230,8 @@ export class Phone {
 
   async #serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { reply, json } = replier(() => `style-src 'self'; connect-src 'self' wss://${this.#host}; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'`);
+    // 짝짓기의 답(열쇠)만 그대로 나간다
+    const give = (code: number, v: unknown) => json(res, code, veil(v) as object);
     try {
       const from = this.#from(req);
       if (!from) return json(res, 403, { error: '허용되지 않은 주소' });
@@ -239,21 +247,21 @@ export class Phone {
       const d = this.#device(req, from);
       if (!d) return json(res, 401, { error: '연결되지 않은 기기입니다. 맥의 「폰」 창에서 다시 연결해 주세요' });
       if (get) {
-        if (pathname === '/api/me') return json(res, 200, { name: d.name, push: !!d.push, vapid: this.#vapid().pub });
-        if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
-        if (pathname === '/api/talk') return json(res, 200, await this.#talk(searchParams));
-        if (pathname === '/api/screen') return json(res, 200, await this.#screen(searchParams.get('term') ?? ''));
+        if (pathname === '/api/me') return give(200, { name: d.name, push: !!d.push, vapid: this.#vapid().pub });
+        if (pathname === '/api/folders') return give(200, { folders: await folders() });
+        if (pathname === '/api/talk') return give(200, await this.#talk(searchParams));
+        if (pathname === '/api/screen') return give(200, await this.#screen(searchParams.get('term') ?? ''));
         return json(res, 404, { error: '없는 기능' });
       }
-      if (pathname === '/api/picture') return json(res, 200, { path: await savePicture(req) });
+      if (pathname === '/api/picture') return give(200, { path: await savePicture(req) });
       const act = pathname.startsWith('/api/') && Object.hasOwn(this.#do, pathname.slice(5)) ? this.#do[pathname.slice(5)] : null;
       if (!act) return json(res, 404, { error: '폰에서는 할 수 없는 일입니다' });
       const b = await read(1024 * 1024);
       // 본문을 받는 사이에 끊으셨을 수 있다
       if (!this.#s.devices.includes(d)) return json(res, 401, { error: '연결이 끊긴 기기입니다' });
-      return json(res, 200, await act(b, d));
+      return give(200, await act(b, d));
     } catch (e) {
-      if (!res.headersSent) json(res, e instanceof Refuse ? e.code : 500, { error: (e as Error).message });
+      if (!res.headersSent) give(e instanceof Refuse ? e.code : 500, { error: (e as Error).message });
       else res.end();
     }
   }
@@ -264,8 +272,9 @@ export class Phone {
     if (bad && bad.until < now) this.#wrong.delete(ip);
     else if (bad && bad.n >= WRONG) throw new Refuse(429, '틀린 주소로 여러 번 와서 이 기기의 연결을 10분 동안 받지 않습니다');
     if (t.until < now || !same(text(b.k, 100), t.k)) {
-      this.#wrong.set(ip, { n: (this.#wrong.get(ip)?.n ?? 0) + 1, until: now + pace.block });
-      if (++t.wrong >= BURN) this.forget();
+      // 한 기계는 IPv4 와 IPv6 로 온다. 기계의 모든 주소에 같은 횟수를 적는다
+      const ips = (await nodeAt(ip).catch(() => null))?.ips ?? [ip], n = Math.max(...ips.map((i) => this.#wrong.get(i)?.n ?? 0)) + 1;
+      for (const i of ips) this.#wrong.set(i, { n, until: now + pace.block });
       throw new Refuse(403, '이미 쓰였거나 시간이 지난 QR 입니다. 맥의 「폰」 창에서 새로 띄워 주세요');
     }
     // 묻는 사이에 같은 표로 또 들어오지 못하게 먼저 버린다
@@ -286,7 +295,11 @@ export class Phone {
     if (a.said === 'no') { this.#asking = null; throw new Refuse(403, '맥에서 연결하지 않겠다고 하셨습니다'); }
     const id = a.device || randomBytes(8).toString('hex'), key = id + randomBytes(24).toString('hex'), now = Date.now();
     this.#save({ devices: [...this.#s.devices.filter((d) => d.id !== id), { id, hash: print(key), name: a.name, os: a.os, ips: a.ips, born: now, seen: now }] });
-    if (!a.device) log('폰 연결', id);
+    if (!a.device) {
+      log('폰 연결', id);
+      // 같은 계정의 프로그램이 혼자 짝짓기를 마칠 수 있어, 적어도 아셔야 한다
+      this.#hub.on({ ev: 'notify', id: `phone:${id}`, title: `새 폰이 연결됐습니다: ${a.name}`, body: '모르시는 기기면 맥의 「폰」 창에서 끊으십시오', path: '/' });
+    }
     a.device = id;
     this.#tell();
     return { key };
@@ -309,7 +322,8 @@ export class Phone {
       if (!/^[\w-]{8,100}$/.test(n)) return no('보내기 번호가 없어 보내지 않았습니다');
       if (this.#hub.view.rows.find((r) => r.term === term)?.state.match(/^(?:shell|program)$/)) return no(NO_SHELL);
       // 보이지 않는 글자를 앞에 두면 화면에서는 멀쩡해 보이는데 Claude 는 그것을 버리고 읽는다
-      if (/^[!！]/.test(say.normalize('NFC').replace(/[\s\p{C}]/gu, ''))) return no(NO_SHELL);
+      // 눈에 안 보이는 것: 빈칸, 제어·서식 글자, 조합 표시, 한글 채움 글자 같은 것, 점자 빈칸
+      if (/^[\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]*[!！]/u.test(say.normalize('NFC'))) return no(NO_SHELL);
       return this.#hub.answer({ n, term, sid: text(b.sid, 100) || '없음', ids, text: say });
     },
     push: (b, d) => {
@@ -330,15 +344,17 @@ export class Phone {
   async #screen(term: string): Promise<object> {
     const r = this.#row(term), cols = (await this.#hub.terms.list()).find((i) => i.id === r.term)?.cols;
     if (!cols) throw new Error('꺼진 터미널입니다');
-    return { text: mask(unfold(await this.#hub.terms.text(r.term, 200), cols)) };
+    return { text: screenText(await this.#hub.terms.text(r.term, 200), cols) };
   }
 
   // ── 화면에 알리기
   /** 맥 화면에 가는 소식(목록·카드)이 그대로 간다. 카드의 글은 이미 가린 것이다 */
   tell(s: string): void {
+    if (!this.#socks.size) return;
+    const out = veiled(s);
     for (const ws of this.#socks.keys()) {
       // 신호가 약해 밀리면 쌓아 두지 않고 끊는다. 다시 붙으면 처음부터 새것을 받는다
-      if (ws.bufferedAmount > 8 * 1024 * 1024) ws.terminate(); else ws.send(s);
+      if (ws.bufferedAmount > 8 * 1024 * 1024) ws.terminate(); else ws.send(out);
     }
   }
   #attach(ws: WebSocket, d: Device): void {
@@ -361,7 +377,7 @@ export class Phone {
     void this.#hub.first().then(() => {
       if (ws.readyState !== ws.OPEN || !this.#s.devices.includes(d)) return ws.terminate();
       this.#socks.set(ws, d.id);
-      for (const s of this.#first()) ws.send(s);
+      for (const s of this.#first()) ws.send(veiled(s));
       this.#tell();
     });
   }
@@ -384,7 +400,7 @@ export class Phone {
     if (front && await pace.idle() < 60_000) return;
     // 푸시 회사를 거쳐 가고 잠긴 화면에도 뜬다. 세션 이름까지만 싣고, 물음과 보고의 글은 싣지 않는다
     const say = { ask: card?.items.length ? `물음 ${card.items.length}개가 답을 기다립니다` : '봐 주셔야 할 것이 있습니다', done: '', lost: '열어서 되살리시면 이어집니다', unread: '보내신 말이 전해지지 않았을 수 있습니다', auto: '' }[kind];
-    const message = { title: p.title.slice(0, 80), body: say, path: p.path, tag: term || kind, silent: p.silent === true }, topic = createHash('sha256').update(message.tag).digest('base64url').slice(0, 32);
+    const message = { title: mask(p.title).slice(0, 80), body: say, path: p.path, tag: term || kind, silent: p.silent === true }, topic = createHash('sha256').update(message.tag).digest('base64url').slice(0, 32);
     await Promise.all(this.#s.devices.map(async (d) => {
       const to = d.push;
       if (!to || await push(to, this.#vapid(), message, topic) !== 'gone' || d.push !== to || !this.#s.devices.includes(d)) return;

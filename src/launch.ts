@@ -29,6 +29,8 @@ export function spec(id: string, tab: string, cwd: string, size: { cols: number;
 
 /** 여러 대화를 한꺼번에 되살릴 때 ccr 이 크롬 창을 줄줄이 열지 않게 끈다. 이어 띄우면 추론 강도는 기본값으로 떨어지므로 하던 대로 준다. 모델은 봇처럼 정해 둔 것이 있을 때만 */
 export function command(sid = '', effort = '', model = ''): string {
+  // 대화 번호는 bot.json 처럼 세션이 고칠 수 있는 파일에서도 온다. 셸에 그대로 친다
+  if (sid && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sid)) throw new Error('대화 번호의 꼴이 아니라 띄우지 않았습니다. 봇이면 그 폴더의 bot.json 에서 sid 를 지워 주십시오');
   // [1m] 은 zsh 가 파일 무늬로 읽어 따옴표가 필요하다
   const flags = `${/^\w[\w.-]*(\[1m\])?$/.test(model) ? ` --model '${model}'` : ''}${/^(low|medium|high|xhigh|max)$/.test(effort) ? ` --effort ${effort}` : ''}`;
   return sid ? `CCR_CHROME=0 ${shell.claude}${flags} --resume ${sid}` : `${shell.claude}${flags}`;

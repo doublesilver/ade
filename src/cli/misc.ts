@@ -1,6 +1,6 @@
 // 그 밖의 명령: status · agent · search · repo · file open, 그리고 우리가 만들지 않은 것의 대신할 길
 import { randomUUID } from 'node:crypto';
-import { statSync, writeFileSync } from 'node:fs';
+import { readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AGENTS, installed, line, type Agent } from '../agents.ts';
@@ -19,6 +19,13 @@ import { stateOf } from './worktree.ts';
 
 /** 열면 실행되는 것. 「파일 열기」로 프로그램이 도는 일은 없어야 한다 */
 const RUNS = new Set('.app .command .tool .terminal .sh .zsh .bash .scpt .scptd .applescript .workflow .action .pkg .mpkg .dmg .prefpane .jar .webloc .inetloc .url .fileloc .mobileconfig .shortcut'.split(' '));
+
+/** 띄울 때 적는 지시 파일. 셸이 언제 읽었는지 확실히 알 수 없어, 하루 지난 것만 다음에 띄울 때 치운다 */
+function sweep(dir: string): void {
+  for (const f of readdirSync(dir)) if (/^launch-.*\.txt$/.test(f)) {
+    try { if (Date.now() - statSync(join(dir, f)).mtimeMs > 86_400_000) rmSync(join(dir, f)); } catch { /* 다른 명령이 먼저 지웠다 */ }
+  }
+}
 
 /** 30일 동안 아무도 쓰지 않아 만들지 않은 것 */
 const INSTEAD: Record<string, string> = {
@@ -93,6 +100,7 @@ export function miscCommands(k: Kit): Commands {
         let cmd: string;
         try { cmd = line(a, { model: str(f, 'model'), effort: str(f, 'effort'), many: true }, file); } catch (e) { throw bad((e as Error).message); }
         // 터미널 밖에서 불러도 은석님이 치신 말로 읽히면 안 된다
+        sweep(stateDir('crew'));
         if (file) writeFileSync(file, `${relay(c.from || '(터미널 밖)').replace('(터미널 밖)', '(터미널-밖)')}\n${prompt}`, { mode: 0o600 });
         const title = clean(str(f, 'title') ?? '').trim(), id = await room.open({ folder, title, line: cmd, agent: true });
         crew.opened(id, c.from);
@@ -174,10 +182,11 @@ export function miscCommands(k: Kit): Commands {
       use: `<경로> [--json]\n  맥의 기본 앱으로 엽니다. 폴더는 Finder 로 엽니다. 열면 실행되는 파일은 열지 않습니다.`, flags: ['path', 'line', 'column', 'worktree', 'focus'], pos: 'path',
       run: async (c) => {
         const path = resolve(c.cwd, need(c.flags, 'path'));
-        let st;
-        try { st = statSync(path); } catch { throw new Fail('file_not_found', `없는 파일입니다: ${path}`); }
-        if (RUNS.has(extname(path).toLowerCase()) || (st.isFile() && st.mode & 0o111)) throw new Fail('not_openable', `열면 실행될 수 있는 것이라 열지 않았습니다: ${path}`);
-        await sys.run('/usr/bin/open', [path]);
+        let real, st;
+        try { real = realpathSync(path); st = statSync(real); } catch { throw new Fail('file_not_found', `없는 파일입니다: ${path}`); }
+        // 링크는 가리키는 것을 보고, 연 것도 그것이어야 한다. 이름 끝의 점과 빈칸은 확장자를 숨긴다
+        if (RUNS.has(extname(real.replace(/[. ]+$/, '')).toLowerCase()) || (st.isFile() && st.mode & 0o111)) throw new Fail('not_openable', `열면 실행될 수 있는 것이라 열지 않았습니다: ${path}`);
+        await sys.run('/usr/bin/open', [real]);
         return wrap(c.flags, { opened: true, path }, `열었습니다: ${path}`);
       },
     },

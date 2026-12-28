@@ -37,7 +37,7 @@ function uuid(file, id) {
   throw new Error(`${file}: UUID 를 찾지 못했습니다`);
 }
 
-const sign = (identity, path) => run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', path);
+const sign = (identity, path, ...more) => run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp=none', ...more, path);
 /** codesign 은 알림을 표준오류로 낸다 */
 const signature = (path, ...args) => { const r = spawnSync('/usr/bin/codesign', [...args, path], { encoding: 'utf8' }); return r.stdout + r.stderr; };
 function check(path, id, identity) {
@@ -131,7 +131,8 @@ function computerBundle(to, identity) {
     CFBundleIconFile: 'icon.icns', CFBundlePackageType: 'APPL', CFBundleShortVersionString: '1.0', CFBundleVersion: '1', LSMinimumSystemVersion: '13.4', LSUIElement: true,
     NSAccessibilityUsageDescription: '시키신 앱의 화면을 읽고 조작합니다', NSScreenCaptureUsageDescription: '시키신 앱 창의 모습을 찍습니다',
   });
-  sign(identity, to);
+  // 하드닝이 없으면 아무 프로그램이나 DYLD_INSERT_LIBRARIES 로 띄워 이 앱이 받은 손쉬운 사용·화면 기록을 빌린다. 그 둘은 따로 권한(entitlements)이 필요 없다
+  sign(identity, to, '--options', 'runtime');
 }
 
 function computer(out, identity) {

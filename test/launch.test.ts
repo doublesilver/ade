@@ -22,10 +22,13 @@ test('새 터미널은 부모의 환경을 하나도 물려받지 않는다', ()
 
 test('되살릴 때는 그 대화를 잇고 크롬 창을 열지 않는다', () => {
   assert.equal(command(), 'ccr --dangerously-skip-permissions');
-  assert.equal(command('abc'), 'CCR_CHROME=0 ccr --dangerously-skip-permissions --resume abc');
-  assert.equal(command('abc', 'max'), 'CCR_CHROME=0 ccr --dangerously-skip-permissions --effort max --resume abc');
+  const id = '1b4e28ba-2fa1-4d5e-8b3c-0123456789ab';
+  assert.equal(command(id), `CCR_CHROME=0 ccr --dangerously-skip-permissions --resume ${id}`);
+  assert.equal(command(id, 'max'), `CCR_CHROME=0 ccr --dangerously-skip-permissions --effort max --resume ${id}`);
   // 기록에서 읽은 글이 셸에 그대로 쳐진다. 아는 낱말만 넣는다
-  assert.equal(command('abc', 'max; rm x'), command('abc'));
+  assert.equal(command(id, 'max; rm x'), command(id));
+  // 대화 번호는 bot.json 처럼 세션이 고칠 수 있는 파일에서도 온다
+  for (const bad of ['x; touch y', `${id};id`, `${id}\nid`, '$(id)', '../x', '-p', 'abc']) assert.throws(() => command(bad), /대화 번호/, bad);
 });
 
 test('셸이 첫 줄을 그린 뒤에 친다. 늦게 떠도 글자를 잃지 않는다', async () => {

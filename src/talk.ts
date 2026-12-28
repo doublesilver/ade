@@ -1,6 +1,6 @@
 // 폰의 대화 보기: 기록에서 은석님 말씀과 Claude 의 글을 차례로 뽑는다. 기록은 100MB 를 넘기도 해서 끝에서부터 조금씩 읽는다.
 import { open } from 'node:fs/promises';
-import { mask } from './mask.ts';
+import { mask, MASKED } from './mask.ts';
 import { humanText, type Line } from './transcript.ts';
 import { LEAD, PASTED, RELAYED } from './words.ts';
 
@@ -77,4 +77,29 @@ export function unfold(screen: string, cols: number): string {
     open = wide(l) >= cols - 1 && /[^\s─━│┃┄-╿]$/.test(l);
   }
   return out;
+}
+
+/** 지금 화면을 폰에 보일 글로. Claude 는 긴 값을 들여쓴 다음 줄로 넘긴다. 낱말 사이의 줄바꿈과 구별할 수 없어,
+ *  줄의 마지막 토막과 들여쓴 다음 줄의 첫 토막은 붙여서도 보고, 붙였을 때만 더 가려지면 둘 다 가린다.
+ *  들여쓰지 않은 접힘은 unfold 가 잇는다 */
+export function screenText(screen: string, cols: number): string {
+  const lines = screen.split('\n'), FIRST = /^([\s\u2500-\u257f]+)([^\s\u2500-\u257f]+)/, LAST = /([^\s\u2500-\u257f]+)([\s\u2500-\u257f]*)$/;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const end = LAST.exec(lines[i]);
+    if (!end) continue;
+    // 세 줄 넘게 이어지는 값: 토막 하나로 찬 줄은 계속 잇는다
+    const parts = [end[1]];
+    let to = i;
+    while (to + 1 < lines.length) {
+      const next = FIRST.exec(lines[++to]);
+      if (!next) { to--; break; }
+      parts.push(next[2]);
+      if (lines[to].slice(next[0].length).replace(/[\s\u2500-\u257f]/g, '') || wide(lines[to].trimEnd()) < cols - 8) break;
+    }
+    if (to === i || mask(parts.join('')) === parts.map((p) => mask(p)).join('')) continue;
+    lines[i] = lines[i].slice(0, end.index) + MASKED + end[2];
+    for (let j = i + 1; j <= to; j++) lines[j] = lines[j].replace(FIRST, (_, lead: string) => lead + MASKED);
+    i = to - 1;
+  }
+  return mask(unfold(lines.join('\n'), cols));
 }

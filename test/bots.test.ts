@@ -29,7 +29,7 @@ const running = (sid: string, cwd: string) => { const p = join(r.home, '.claude/
 
 test('모델과 추론 강도는 아는 꼴만 셸에 친다', () => {
   assert.match(command('', 'high', 'claude-opus-5-6[1m]'), / --model 'claude-opus-5-6\[1m\]' --effort high$/);
-  assert.match(command('abc', 'xhigh', 'opus'), /^CCR_CHROME=0 .* --model 'opus' --effort xhigh --resume abc$/);
+  assert.match(command('00000000-0000-4000-8000-000000000000', 'xhigh', 'opus'), /^CCR_CHROME=0 .* --model 'opus' --effort xhigh --resume 00000000-0000-4000-8000-000000000000$/);
   for (const bad of ["x'; rm -rf /", '-p', 'a b', '$(id)']) assert.doesNotMatch(command('', 'huge', bad), /--model|--effort/);
 });
 

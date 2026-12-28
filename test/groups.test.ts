@@ -1,6 +1,6 @@
 // 터미널·작업 폴더·자동화·그 밖의 명령. 책상은 가짜이고 git 은 진짜다. 정품은 없는 맥이다.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -137,6 +137,12 @@ test('agent launch: 지시는 파일로 건네고 다른 세션이 보냈다는 
   assert.match(readFileSync(file(1), 'utf8'), RELAYED, '터미널 밖에서 불러도 은석님 말로 읽히지 않는다');
   for (const v of ["x'; touch y; '", '$(id)', 'a b', '--x']) assert.equal(await s.code(['agent', 'launch', '--model', v]), 'invalid_argument', v);
   assert.equal(s.seen.opened.length, 2);
+
+  // 셸이 읽었는지 확실히 알 때가 없어, 하루 지난 것만 다음에 띄울 때 치운다
+  const old = join(file(0), '..', 'launch-old.txt'), other = join(file(0), '..', 'keep.txt'), ago = new Date(Date.now() - 25 * 3600_000);
+  for (const f of [old, other]) { writeFileSync(f, 'x'); utimesSync(f, ago, ago); }
+  await s.ok(['agent', 'launch', '--agent', 'claude', '--prompt', 'y']);
+  assert.deepEqual([old, other, file(0), file(2)].map(existsSync), [false, true, true, true]);
 });
 
 test('automations: 만들면 켜지고 은석님께 알린다. 기록이 남고, 지우면 사라진다', async (t) => {
@@ -203,6 +209,15 @@ test('file open: 맥에 여는 일을 맡기되, 열면 도는 것은 열지 않
   for (const f of ['x.command', 'run', 'Bad.app']) assert.equal(await s.code(['file', 'open', f]), 'not_openable', f);
   assert.equal(await s.code(['file', 'open', '없음.md']), 'file_not_found');
   assert.deepEqual(asked, [['/usr/bin/open', join(s.dir, '글.md')]]);
+
+  // 링크 이름이 아니라 가리키는 것을 본다
+  for (const f of ['x.terminal', 'y.command.', 'BIG.APP']) if (f === 'BIG.APP') mkdirSync(join(s.dir, f)); else writeFileSync(join(s.dir, f), 'x');
+  for (const [l, to] of [['note', 'Bad.app'], ['l1.txt', 'x.terminal'], ['l2.txt', 'x.command'], ['l3.txt', 'run'], ['읽기.txt', '글.md']]) symlinkSync(join(s.dir, to), join(s.dir, l));
+  asked.length = 0;
+  for (const f of ['note', 'note/', 'l1.txt', 'l2.txt', 'l3.txt', 'x.terminal', 'y.command.', 'Bad.app/', 'Bad.app/.', 'BIG.APP']) assert.equal(await s.code(['file', 'open', f]), 'not_openable', f);
+  assert.deepEqual(asked, []);
+  assert.equal(await s.code(['file', 'open', '읽기.txt']), '');
+  assert.deepEqual(asked, [['/usr/bin/open', realpathSync(join(s.dir, '글.md'))]], '검사한 것을 그대로 연다');
 });
 
 test('search: 대화에 나온 말만 찾고, 도구 결과와 비밀값은 내놓지 않는다', async (t) => {

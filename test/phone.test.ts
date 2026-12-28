@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
-import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
@@ -177,13 +177,17 @@ test('짝짓기: 표는 한 번, 맥에서 누르셔야 열쇠가 나가고, 가
   assert.equal(phone.view.asking, null);
 });
 
-test('표를 자꾸 틀리면 막고, 여러 기기가 나눠 추측하면 표를 버린다', async () => {
+test('표를 자꾸 틀리면 그 기계만 막는다. 남이 틀려도 떠 있는 QR 은 살아 있다', async () => {
   const k = ticket(), at = (ip: string) => ({ 'x-forwarded-for': ip });
-  for (let i = 0; i < 5; i++) assert.equal((await say('/pair', { k: `x${i}` }, at('100.64.1.1'))).status, 403);
-  assert.equal((await say('/pair', { k }, at('100.64.1.1'))).status, 429, '막힌 기기는 맞는 표를 넣어도 안 된다');
-  for (let i = 0; i < 15; i++) await say('/pair', { k: 'x' }, at(`100.64.2.${i}`));
-  assert.equal((await say('/pair', { k }, at('100.64.3.1'))).status, 403, '모두 스무 번이면 떠 있던 표를 버린다');
-  assert.equal(phone.view.asking, null);
+  // 한 기계가 IPv4 와 IPv6 를 번갈아 써도 한 기계다
+  for (let i = 0; i < 5; i++) assert.equal((await say('/pair', { k: `x${i}` }, at(STORE[i % 2]))).status, 403);
+  for (const ip of STORE) assert.equal((await say('/pair', { k }, at(ip))).status, 429, '막힌 기계는 맞는 표를 넣어도 안 된다');
+  // Tailscale 이 모르는 주소는 주소로 센다
+  for (let i = 0; i < 5; i++) await say('/pair', { k: 'x' }, at('100.64.1.1'));
+  assert.equal((await say('/pair', { k }, at('100.64.1.1'))).status, 429);
+  for (let i = 0; i < 25; i++) await say('/pair', { k: 'x' }, at(`100.64.2.${i}`));
+  assert.equal((await say('/pair', { k })).status, 200, '진짜 폰의 진짜 표');
+  phone.answer(phone.view.asking!.id, false);
 });
 
 test('끊으면 열쇠가 죽고 열린 연결도 바로 끊긴다. 다른 폰은 그대로다', async () => {
@@ -448,4 +452,82 @@ test('맥이 알릴 때 폰에도 간다. 이미 보셨거나 답하셨으면 �
   phone.hear(notify);
   await sleep(400);
   assert.equal(out.length, 0, '끊은 폰에는 가지 않는다');
+});
+
+// ── 가장자리
+const KEY = `AKIA${'W'.repeat(16)}`;
+
+test('폰에서 온 ! 는 보이지 않는 글자를 앞세워도 막는다. 그림 글자로 시작하는 말은 간다', async () => {
+  const key = auth(await pair()), t = await r.claude();
+  const send = async (text: string) => (await say('/api/send', { n: randomBytes(8).toString('hex'), term: t, sid: row(t)!.sid, ids: [], text }, key)).body;
+  for (const c of ['\ufe0f', '\u3164', '\u034f', '\u115f', '\u1160', '\uffa0', '\u2800', '\u0301', '\u{e0100}', '\u180e', ' \ufe0f\u200b\u3164 ']) for (const bang of ['!', '\uff01']) {
+    const a = await send(`${c}${bang}ls`);
+    assert.deepEqual([a.how, /셸/.test(a.why)], ['refused', true], JSON.stringify(c + bang));
+  }
+  const ok = await send('🙂 !좋아요');
+  assert.equal(ok.how, 'sent', ok.why);
+  await hub.close(t, true);
+});
+
+test('폰 문에서 나가는 이름·소개·상태 글과 알림 제목도 가린다. 기계가 되돌려 쓰는 값은 그대로다', async () => {
+  const k = await pair(), key = auth(k), folder = join(r.home, 'projects', '01012345678');
+  mkdirSync(folder, { recursive: true });
+  const t = await hub.open({ folder, claude: false });
+  await wait(() => row(t)?.state === 'shell', '셸');
+  const got: string[] = [], ws = await dial(k) as WebSocket;
+  ws.on('message', (m) => got.push(String(m)));
+  await wait(() => got.some((m) => m.startsWith('{"ev":"board"')), '첫 소식');
+  hub.name(t, `키 ${KEY}`);
+  hub.autos.make({ name: `자동 ${KEY}`, rule: '0 9 * * *', prompt: 'x', check: '', args: '', folder } as any);
+  const { createBot } = await import('../src/bots.ts');
+  createBot('소개봇', `소개 ${KEY}`);
+  await hub.refresh();
+  await wait(() => got.some((m) => m.includes('소개봇')), '새 목록');
+  assert.ok(JSON.stringify(hub.view).includes(KEY), '맥 화면이 받는 것에는 원문이 있다');
+  assert.ok(!got.join().includes(KEY), '폰에는 가지 않는다');
+  const view = JSON.parse(got.findLast((m) => m.startsWith('{"ev":"view"'))!).view, mine = view.rows.find((x: any) => x.term === t);
+  assert.deepEqual([mine.folder, mine.term, mine.state, view.tabs], [row(t)!.folder, t, 'shell', JSON.parse(JSON.stringify(hub.view.tabs))]);
+  assert.ok(mine.name.includes('가림') && row(t)!.folder.includes('01012345678'));
+  assert.ok(Object.keys(view.branches).every((f) => view.rows.some((x: any) => x.folder === f)));
+  assert.ok((await call('/api/folders', { headers: key })).body.folders.includes(row(t)!.folder), '새 세션을 열 때 그대로 되돌려 주는 값');
+  assert.match((await call('/api/me', { headers: key })).body.vapid, /^B[\w-]{86}$/);
+  const closing = await say('/api/close', { term: t }, key);
+  assert.ok(!closing.text.includes(KEY), closing.text);
+
+  // 접힌 화면: Claude 는 긴 값을 들여쓴 다음 줄로 넘긴다
+  const s = await hub.open({ folder: join(r.home, 'projects/가나'), claude: false, size: { cols: 80, rows: 24 } });
+  await wait(() => row(s)?.state === 'shell', '셸');
+  writeFileSync(join(r.home, 'fold.sh'), `clear; printf '%s\\n  %s\\n' '${'x '.repeat(35)}${KEY.slice(0, 9)}' '${KEY.slice(9)}'; printf '%s\\n  %s\\n' '${'y '.repeat(35)}마지막 낱말' '다음 줄은 그대로'; printf '  %s\\n      %s\\n' '짧은 줄 ${KEY.slice(0, 7)}' '${KEY.slice(7)}'\n`);
+  await r.terms.type(s, `sh ${join(r.home, 'fold.sh')}\r`);
+  await wait(async () => (await r.terms.text(s, 60)).includes('다음 줄은 그대로'), '셸이 찍음');
+  const shown = (await call(`/api/screen?term=${s}`, { headers: key })).body.text as string;
+  assert.ok(!shown.includes(KEY.slice(0, 9)) && !shown.includes(KEY.slice(9)), shown);
+  assert.match(shown, /마지막 낱말\n  다음 줄은 그대로/);
+  assert.ok(!shown.includes(KEY.slice(0, 7)) && !shown.includes(KEY.slice(7)), '오른쪽 끝에 닿지 않고 넘긴 것도');
+  await hub.close(s, true);
+
+  // 잠긴 화면에 뜨는 알림 제목
+  const b = browser(), out: any[] = [];
+  wire.fetch = async (_, o) => { out.push(b.open(Buffer.from(o.body as Uint8Array))); return new Response(null, { status: 201 }); };
+  Object.assign(pace, { push: 30, idle: async () => Infinity });
+  await say('/api/push', { sub: b.sub }, key);
+  phone.hear({ ev: 'notify', id: 'lost:1', title: `끊김 ${KEY}`, body: '', path: '/' });
+  await wait(() => out.length, '알림');
+  assert.ok(!JSON.stringify(out).includes(KEY), JSON.stringify(out));
+  ws.close();
+  phone.drop(k.slice(0, 16));
+});
+
+test('새 폰이 연결되면 맥에 한 번 알린다', async (t) => {
+  const told: any[] = [], was = hub.on;
+  hub.on = (p) => { if (p.ev === 'notify') told.push(p); was(p); };
+  t.after(() => { hub.on = was; });
+  const a = await say('/pair', { k: ticket() });
+  phone.answer(phone.view.asking!.id, true);
+  assert.equal(told.length, 0, '열쇠가 나가기 전');
+  await say('/pair/wait', { wait: a.body.wait });
+  await say('/pair/wait', { wait: a.body.wait });
+  const mine = told.filter((p) => p.id.startsWith('phone:'));
+  assert.equal(mine.length, 1);
+  assert.match(mine[0].title + mine[0].body, /galaxy.*모르시는 기기면 맥의 「폰」 창에서 끊으십시오/);
 });
