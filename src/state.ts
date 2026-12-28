@@ -31,7 +31,7 @@ function spare(p: string, s: string): void {
 
 /** 화면 맨 위에 보일 탈: 읽지 못해 옆으로 치운 파일과, 적지 못한 파일 */
 export const trouble = new Map<string, string>();
-const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를', 'shown.json': '아직 정하지 않으신 물음의 목록을' };
+const WHAT: Record<string, string> = { 'tabs.json': '열어 두신 세션의 배치와 이름을', 'autos.json': '자동 처리 목록을', 'answered.json': '이미 답하신 물음의 표시를', 'dismissed.json': '치우신 카드의 표시를', 'shown.json': '아직 정하지 않으신 물음의 목록을', 'hands.json': '다른 세션이 띄운 대화의 표시를' };
 /** 파일 하나가 깨졌다고 도는 세션을 모두 못 보게 되면 안 된다. 깨진 것은 옆에 두고 빈 것으로 시작한다 */
 export function readState<T>(name: string, none: T): T {
   const p = join(dir(), name), load = (file: string): T | null => {

@@ -15,7 +15,8 @@ import { live, sys, tilde, untilde, type Live } from './live.ts';
 import { mask } from './mask.ts';
 import { asleepAt, closeThere, layoutOf, theirs, unsaid, type Theirs } from './orca.ts';
 import { pick, type Choice } from './pick.ts';
-import { halfway, inTurn } from './prompt.ts';
+import { home, lend, take } from './hands.ts';
+import { entered, halfway, inTurn } from './prompt.ts';
 import { clean, send, type Door, type Sent } from './send.ts';
 import { plainName, toSession, transcriptOf } from './sources.ts';
 import { answered, log, put, trouble, type Reason } from './state.ts';
@@ -200,6 +201,8 @@ export class Hub {
       await this.#front(infos.filter((i) => i.exit === null && !lives.some((l) => l.term === i.id)));
       for (const old of this.#lives) this.#vanished(old, lives, now);
       this.#lives = lives;
+      // 기록을 읽기 전에 적어야 누구의 말인지 가린다
+      for (const l of lives) if (l.term) home(l.term, l.sid, l.born, this.tabs.terms[l.term]?.sid);
       const cards = await board(await Promise.all(lives.map(toSession)), now);
       this.#unread(cards, now);
       for (const i of infos) {
@@ -447,10 +450,12 @@ export class Hub {
     if (sid) this.#tried.set(term, { sid, failed: false });
     this.tabs.set(term, { cut: 0 });
   }
-  /** 은석님이 이 칸에 글을 치셨다 */
+  /** 은석님이 이 칸에서 글쇠를 누르셨다 */
   touch(term: string, d: string): void {
     this.keyed.set(term, Date.now());
-    this.#use(term, halfway(d, !!this.#lately(term).half));
+    if (entered(d)) take(term);
+    // 휠을 굴리시면 화살표 글쇠로 바뀌어 온다. 그것을 치신 것으로 적으면 끝난 워커의 칸을 치우지 못한다
+    if (!/^(?:\x1b[O[][A-D])+$/.test(d)) this.#use(term, halfway(d, !!this.#lately(term).half));
   }
   #lately = (term: string): Pick<Meta, 'typed' | 'half'> => this.#used.get(term) ?? this.tabs.terms[term] ?? {};
   /** 이 칸을 쓰셨다. 앱을 껐다 켜도 알아야 세션이 이 칸을 닫지 않는다. 글자마다 디스크에 적지 않고 2초에 한 번 적는다 */
@@ -697,7 +702,7 @@ export class Hub {
       if (marks.length) answered.set(marks, { how: 'unknown', why: '보내는 중에 끊겨 받았는지 모릅니다. 터미널에서 확인해 주세요', t });
     } catch (e) { return { how: 'refused', why: `디스크에 적지 못해 보내지 않았습니다. 남은 공간을 봐 주세요 (${(e as Error).message})` }; }
     const r = await f({
-      live: async () => (await live(this.#shells())).find((x) => x.term === term), type: (d) => this.terms.type(term, d), screen: () => this.terms.text(term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(term) ?? 0,
+      live: async () => (await live(this.#shells())).find((x) => x.term === term), type: (d) => { take(term); return this.terms.type(term, d); }, screen: () => this.terms.text(term, 60, true), path: transcriptOf, keyed: () => this.keyed.get(term) ?? 0,
     });
     // 못 적으면 「모름」으로 남는다. 간 것을 안 갔다고 하는 것보다 낫다
     try { if (r.how === 'refused') answered.drop((k) => marks.includes(k)); else if (marks.length) answered.set(marks, { how: r.how, why: r.why, t }); } catch { /* 위에 적은 까닭 */ }
@@ -709,7 +714,7 @@ export class Hub {
   readonly desk: Room = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, used: this.#lately(r.term).typed ?? 0, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
     }),
     text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
@@ -723,7 +728,7 @@ export class Hub {
     open: async ({ id, folder, title = '', line = '', agent = false, near, dir }) => {
       const term = await this.open({ id, folder, claude: agent, near, dir, ...(agent ? { auto: { name: title, line } } : {}) });
       if (title) this.name(term, title);
-      if (line && !agent) void typeWhenReady(this.terms, term, line).catch(() => {});
+      if (line && !agent) { lend(term); void typeWhenReady(this.terms, term, line).catch(() => {}); }
       await this.latest();
       return term;
     },
@@ -731,6 +736,7 @@ export class Hub {
     row: (id) => this.view.rows.find((r) => r.term === id),
     sure: async () => { await this.latest(); return !this.view.error; },
     name: (id, name) => this.name(id, name),
+    lend,
     sealed: (id) => !!this.tabs.terms[id]?.sealed,
     tell: (title, body, path) => this.on({ ev: 'notify', id: `desk:${randomUUID()}`, title, body, path }),
     autos: this.autos,

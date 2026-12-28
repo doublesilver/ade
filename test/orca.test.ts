@@ -80,7 +80,7 @@ test('옮기면 저쪽은 꺼지고, 대화·이름·번호·추론 강도·나�
 });
 
 test('살피는 사이에 끝난 세션이 있어도 목록은 열리고, 읽지 못한 것은 오류로 알린다', async () => {
-  const l = { pid: spawnSync('true').pid, sid: '막 끝난 대화', cwd: folder, name: '', status: 'idle' as const, waitingFor: '', odd: '', since: 0, term: '' }, { run } = sys;
+  const l = { pid: spawnSync('true').pid, sid: '막 끝난 대화', cwd: folder, name: '', status: 'idle' as const, waitingFor: '', odd: '', since: 0, born: 0, term: '' }, { run } = sys;
   assert.ok((await theirs([l])).every((t) => t.sid !== l.sid));
   sys.run = async () => { throw new Error('시간이 지남'); };
   try { await assert.rejects(theirs([{ ...l, pid: process.pid }]), /시간이 지남/); } finally { sys.run = run; }

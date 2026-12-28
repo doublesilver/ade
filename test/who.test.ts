@@ -12,7 +12,7 @@ const O = 'orchestration';
 
 test('다른 세션의 번호를 적어 그 세션 행세를 하지 못한다. 터미널 밖의 예약 작업은 편지를 보낼 수 있다', async (t) => {
   const s = await stage(t), as = (from: string, seal: string) => ({ from, env: { ADE_SEAL: seal } });
-  s.terms[1].keyed = 0;
+  s.terms[1].used = 0;
   s.seen.sealed.add(A).add(B);
   await s.ok([O, 'send', '--to', B, '--subject', '제 이름', '--from', A]);
   for (const [args, how] of [
@@ -56,13 +56,14 @@ test('셸에 쳐서 세션을 띄우되 할 말까지 적으면 치지 않고, �
   const id = (await s.ok(['terminal', 'create', '--title', '셸'])).terminal.handle, say = (text: string) => s.code(['terminal', 'send', '--terminal', id, '--text', text, '--enter']);
   assert.equal(await say('cd /tmp && codex "배포해 주세요"'), 'use_agent_launch');
   assert.equal(await say('codex'), '');
+  assert.deepEqual(s.seen.lent, [id], '셸에 그대로 친 것은 적어 둔다');
   for (const line of ['sleep 4', 'bash /Users/x/.local/bin/ccr --dang']) {
     s.seen.rows.set(id, { state: 'program', line });
     assert.equal(await say('배포하세요'), 'terminal_held', '다 뜨기 전에 치면 표식의 앞이 잘린다');
   }
   s.seen.rows.set(id, { state: 'program', line: 'codex' });
   assert.equal(await say('배포하세요'), '');
-  assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1])], ['codex', true]);
+  assert.deepEqual([typed(id)[0], RELAYED.test(typed(id)[1]), s.seen.lent.length], ['codex', true, 1]);
   s.seen.rows.set(id, { state: 'shell' });
   assert.equal(await say('ls'), '');
   assert.equal(typed(id)[2], 'ls', '세션이 끝나고 돌아온 셸에는 그대로 친다');

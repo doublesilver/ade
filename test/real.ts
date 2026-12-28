@@ -24,7 +24,7 @@ const home = realpathSync(scratch('real-')), folder = join(home, 'ade-확인');
 mkdirSync(folder);
 process.env.GYEOLJAE_STATE = join(home, 'state');
 const { shell } = await import('../src/launch.ts'), { Hub } = await import('../src/hub.ts'), { Terms } = await import('../src/terms.ts');
-const { prompt } = await import('../src/prompt.ts'), { transcriptOf } = await import('../src/sources.ts'), { effortOf } = await import('../src/transcript.ts'), { deps } = await import('../src/cards.ts');
+const { prompt } = await import('../src/prompt.ts'), { transcriptOf } = await import('../src/sources.ts'), { digest, effortOf } = await import('../src/transcript.ts'), { talk } = await import('../src/talk.ts'), { deps } = await import('../src/cards.ts');
 // 상태 폴더가 비어 있어, 그대로 두면 켜 두신 세션 수십 개를 모두 새로 판정하느라 이 세션의 차례가 밀린다
 const judge = deps.ask;
 deps.ask = async (text, ...rest) => (text.includes('시험 서버를 오늘') ? judge(text, ...rest) : { title: '', items: [], plans: [], done: '', running: '' });
@@ -103,6 +103,14 @@ try {
 
   const old = sid(), r8 = await asked('/clear');
   say(r8.how === 'sent' && await wait(() => sid() !== old && sid(), 15_000), '/clear 뒤 새 대화 번호를 따라감', r8.how);
+
+  // 다른 세션이 셸에 친 명령에 실린 말은 은석님 말씀이 아니다. 등록부에 적힌 「뜬 때」가 첫 말의 시각보다 앞서야 가려진다
+  const lent = await hub.desk.open({ folder, title: '남이 연 칸', line: `C='${shell.claude}'; eval "$C '도구를 쓰지 말고 「다섯」이라고만 답해 주세요.'"` });
+  const heard = async () => { const p = row(lent)?.sid && await transcriptOf(row(lent)!.sid); return p ? { d: await digest(p), items: (await talk(p)).items } : null; };
+  const h = await wait(async () => { const h = await heard(); return row(lent)?.state === 'idle' && h?.items.some((i) => i.who === 'claude') ? h : null; }, 90_000);
+  say(h && !h.d.humans.length && h.items[0].who === 'note', '다른 세션이 명령에 실어 보낸 말을 가려냄', h ? `${h.items[0].who}: ${h.items[0].text.slice(0, 60)}` : `${row(lent)?.state} ${row(lent)?.line}`);
+  const r10 = await hub.answer({ term: lent, sid: row(lent)!.sid, ids: [], text: '도구를 쓰지 말고 「여섯」이라고만 답해 주세요.' });
+  say(r10.how === 'sent' && await wait(async () => { const hs = (await heard())?.d.humans ?? []; return hs.length === 1 && hs[0].text.endsWith('「여섯」이라고만 답해 주세요.'); }, 20_000), '그 뒤에 은석님이 하신 말씀은 은석님 것으로 앎', r10.how);
 
   // 워커 지휘. 지시서를 읽은 진짜 Claude 가 스스로 orca 를 불러 보고하는지 본다. 정품은 없는 셈 친다
   const { serveCli } = await import('../src/cli.ts'), { sealOf } = await import('../src/state.ts'), sock = join(home, 'state', 'cli.sock'), server = cli = await serveCli(sock, hub.desk, { watchMs: 500 });

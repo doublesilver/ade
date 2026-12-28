@@ -13,7 +13,7 @@ const A = 'term_aaaaaaaa-0000-0000-0000-000000000001';
 const line = (n: number) => `\nYou have ${n} orchestration message${n === 1 ? '' : 's'}. Run \`orca orchestration check --terminal ${A}\`.\n`;
 
 function fake() {
-  const t: DeskTerm = { id: A, title: 'a', folder: '/tmp', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 0, keyed: 0 };
+  const t: DeskTerm = { id: A, title: 'a', folder: '/tmp', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 0, keyed: 0, used: 0 };
   const typed: { d: string; at: number }[] = [];
   const state = { why: '', screen: '', box: '', stash: '', ghost: '', hint: '', onType: (_d: string) => {} }, rule = '─'.repeat(20);
   const desk: Desk = {

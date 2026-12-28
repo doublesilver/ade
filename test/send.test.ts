@@ -97,7 +97,7 @@ function door(o: { typed?: (d: string) => void; status?: () => string; show?: ()
   let text = '';
   const log: string[] = [], rule = '─'.repeat(20);
   const d: Door = {
-    live: async () => ({ pid: 1, sid: o.sid?.() ?? 's', cwd: '/', name: '', status: (o.status?.() ?? 'idle') as 'idle', waitingFor: '', odd: o.odd ?? '', since: 0, term: 't' }),
+    live: async () => ({ pid: 1, sid: o.sid?.() ?? 's', cwd: '/', name: '', status: (o.status?.() ?? 'idle') as 'idle', waitingFor: '', odd: o.odd ?? '', since: 0, born: 0, term: 't' }),
     type: async (x) => { log.push(x); if (x !== '\r') text += x.replace(/\x1b\[20[01]~/g, ''); o.typed?.(x); },
     screen: async () => `${rule}\n❯ ${o.show ? o.show() : text}\n${rule}`,
     path: async () => null,

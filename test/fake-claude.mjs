@@ -6,13 +6,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { Ask } from './fake-ask.mjs';
-const home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
+const born = Date.now(), home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
 let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', history = false, queue = [], loading = false, images = 0;
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 if (again > 0 && !existsSync(`${dir}/${sid}.jsonl`)) { console.log(`No conversation found with session ID: ${sid}`); process.exit(1); }
-const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', procStart: String(process.pid) })); };
+const mark = (s) => { status = s; writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: process.cwd(), name: '가짜', status: s, waitingFor: s === 'waiting' ? 'input needed' : undefined, statusUpdatedAt: Date.now(), entrypoint: 'cli', startedAt: born, procStart: String(process.pid) })); };
 // 진짜는 첫 말이 오가기 전까지 기록 파일을 만들지 않는다
 const line = (o) => appendFileSync(`${dir}/${sid}.jsonl`, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
 const say = (s) => line({ type: 'assistant', effort, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: s }] } });

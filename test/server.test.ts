@@ -89,6 +89,15 @@ test('연결 줄: 화면을 그대로 이어 받고, 친 글이 닿고, 바뀐 �
   tell({ do: 'type', id, d: '\x1b[I\x1b[<35;1;1M' });
   await r.claude();
   assert.equal(hub.keyed.size, 0, '초점과 마우스는 치신 것이 아니다');
+  // 휠을 굴리시면 화살표 글쇠로 온다. 그 순간 글을 겹쳐 넣지는 않되, 치신 칸으로 적어 두지는 않는다
+  const { body: { term: wheel } } = await r.post('new', { folder: '~/projects/가나', run: 'shell' });
+  await wait(() => row(wheel)?.state === 'shell', '셸');
+  tell({ do: 'type', id: wheel, d: '\x1bOA\x1bOA\x1bOA' });
+  await wait(() => hub.keyed.has(wheel), '글쇠가 옴');
+  const used = async () => (await hub.desk.list()).find((x) => x.id === wheel)!.used;
+  assert.deepEqual([await used(), hub.tabs.terms[wheel].typed], [0, undefined]);
+  tell({ do: 'type', id: wheel, d: 'l' });
+  await wait(async () => (await used()) > 0, '글자는 치신 것이다');
 
   const [a] = hub.view.rows.filter((x) => x.state === 'idle').map((x) => x.term), b = await r.claude();
   await wait(() => of('board').at(-1).order.length === 2, '카드 둘');

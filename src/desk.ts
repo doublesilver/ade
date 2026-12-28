@@ -15,7 +15,9 @@ export type DeskTerm = {
   busy: boolean;
   /** 마지막으로 글이 나온 때(ms) */
   out: number;
-  /** 은석님이 마지막으로 치시거나 답하신 때(ms). 기계가 넣은 글은 세지 않는다. 앱을 껐다 켜도 남는다 */
+  /** 은석님이 마지막으로 치시거나 답하신 때(ms). 기계가 넣은 글은 세지 않는다. 앱을 껐다 켜도 남는다. 이 칸을 닫아도 되는지 볼 때 쓴다 */
+  used: number;
+  /** 자판이 마지막으로 눌린 때. 화살표도 센다(휠을 굴리셔도 같은 글쇠가 온다). 겹쳐 넣지 않으려고 본다 */
   keyed: number;
   /** 그때 치신 글을 Enter 로 보내지 않으셨다. 입력 칸을 읽을 수 없는 프로그램에서만 본다 */
   half?: boolean;
@@ -46,6 +48,8 @@ export type Room = Desk & {
   /** 목록을 지금 다시 읽는다. 제대로 읽었는가. 못 읽은 것을 「닫혔다」로 알면 도는 워커를 실패로 적는다 */
   sure(): Promise<boolean>;
   name(id: string, name: string): void;
+  /** 다른 세션이 이 셸에 표식 없이 그대로 친다고 적는다. 치기 전에 부른다 */
+  lend(id: string): void;
   /** 그 안에서 부른 명령이면 표를 함께 보내오는 터미널인가 */
   sealed(id: string): boolean;
   tell(title: string, body: string, path: string): void;

@@ -105,8 +105,9 @@ export class Mail {
   readonly left = new Map<string, string>();
   /** 은석님이 쓰다 만 글이 있는가. 치신 때만 보면, 보고가 오기 전에 쓰기 시작하신 글을 놓친다 */
   async drafted(t: DeskTerm): Promise<boolean> {
-    const draft = t.sid ? (await this.look(t.id)).draft : null, box = squeeze(draft ?? '');
-    return draft === null ? !!t.half : !!box && !ours(box, t.id) && box !== this.left.get(t.id);
+    const p = t.sid ? await this.look(t.id) : null, box = squeeze(p?.draft ?? '');
+    // ⌃S 로 치워 두신 글도 칸을 닫으면 사라진다
+    return !p || p.draft === null ? !!t.half : p.stashed || (!!box && !ours(box, t.id) && box !== this.left.get(t.id));
   }
   /** 알림 글은 넣었는데 Enter 를 아직 못 친 터미널인가 */
   unsent(id: string): boolean { return this.#all('select 1 from unsent where id=?', id).length > 0; }

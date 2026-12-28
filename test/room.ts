@@ -17,7 +17,7 @@ export const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb
 type Row = NonNullable<ReturnType<Room['row']>>;
 
 export function fake(desk: Desk, terms: DeskTerm[]) {
-  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], told: [] as string[][], rows: new Map<string, Partial<Row>>(), sealed: new Set<string>(), sure: true, busy: false, fail: '' };
+  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], lent: [] as string[], told: [] as string[][], rows: new Map<string, Partial<Row>>(), sealed: new Set<string>(), sure: true, busy: false, fail: '' };
   const autos = new Autos({ open: async (a, line) => room.open({ folder: a.folder, title: a.name, line, agent: true }), busy: () => seen.busy, tell: (...x) => { seen.told.push(x); }, changed() {} });
   autos.orca = () => false;
   const room: Room = {
@@ -26,7 +26,7 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
       if (seen.fail) throw new Error(seen.fail);
       const id = o.id ?? `term_${randomUUID()}`;
       seen.opened.push({ ...o, id });
-      terms.push({ id, title: o.title ?? '셸', folder: o.folder, branch: '', tab: terms.find((t) => t.id === o.near)?.tab ?? id, sid: o.agent ? `sid-${id}` : null, pid: 1, busy: false, out: 1, keyed: 0 });
+      terms.push({ id, title: o.title ?? '셸', folder: o.folder, branch: '', tab: terms.find((t) => t.id === o.near)?.tab ?? id, sid: o.agent ? `sid-${id}` : null, pid: 1, busy: false, out: 1, keyed: 0, used: 0 });
       seen.rows.set(id, { state: o.agent ? 'idle' : 'shell' });
       return id;
     },
@@ -35,6 +35,7 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
     sure: async () => seen.sure,
     name: (id, name) => { const t = terms.find((x) => x.id === id); if (t) t.title = name; },
     tell: (...x) => { seen.told.push(x); },
+    lend: (id) => { seen.lent.push(id); },
     sealed: (id) => seen.sealed.has(id),
   };
   return { room, seen };
@@ -67,7 +68,7 @@ export async function stage(t: TestContext) {
   shell.claude = process.execPath;
   mkdirSync(state);
   mkdirSync(join(dir, 'projects'));
-  const terms: DeskTerm[] = [A, B].map((id, i) => ({ id, title: '가나'[i], folder: dir, branch: '', tab: `tab${i}`, sid: `s${i}`, pid: 1, busy: false, out: 1, keyed: 0 })), typed: { id: string; d: string }[] = [];
+  const terms: DeskTerm[] = [A, B].map((id, i) => ({ id, title: '가나'[i], folder: dir, branch: '', tab: `tab${i}`, sid: `s${i}`, pid: 1, busy: false, out: 1, keyed: 0, used: 0 })), typed: { id: string; d: string }[] = [];
   /** 화면을 정해 둔 터미널 */
   const screens = new Map<string, string>();
   const f = fake({ list: async () => terms.slice(), hold: async () => '', text: async (id) => screens.get(id) ?? '화면', type: async (id, d) => { typed.push({ id, d }); } }, terms);

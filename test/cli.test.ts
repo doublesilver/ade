@@ -15,7 +15,7 @@ import { scratch } from './scratch.ts';
 async function setup(t: TestContext, opts: { keepaliveMs?: number } = {}) {
   const dir = scratch('cli-');
   process.env.GYEOLJAE_STATE = dir;
-  const term = (id: string, title: string): DeskTerm => ({ id, title, folder: '/tmp/일', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 1, keyed: 0 });
+  const term = (id: string, title: string): DeskTerm => ({ id, title, folder: '/tmp/일', branch: 'main', tab: 'tab', sid: 's', pid: 1, busy: false, out: 1, keyed: 0, used: 0 });
   const terms = [term(A, '가'), term(B, '나')];
   const typed: { id: string; d: string; at: number }[] = [];
   // box 가 null 이면 입력칸 없이 screen 만 보인다

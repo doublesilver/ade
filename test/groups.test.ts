@@ -37,16 +37,16 @@ test('terminal: 남의 것이나 일하는 것, 은석님이 손대신 것은 �
     assert.equal(await close(id), 'terminal_busy', JSON.stringify(row));
   }
   s.seen.rows.set(id, { state: 'idle' });
-  mine.keyed = 5;
+  mine.used = 5;
   assert.equal(await close(id), 'terminal_busy', '은석님이 글을 치신 칸');
-  mine.keyed = 0;
+  mine.used = 0;
   s.seen.sure = false;
   assert.equal(await close(id), 'terminal_busy', '목록을 못 읽으면 모른다');
   s.seen.sure = true;
   assert.equal(await s.code(['terminal', 'close', '--worktree', 'active', '--all']), 'invalid_argument');
   assert.deepEqual(s.seen.closed, []);
   assert.equal(await close(id), '');
-  s.terms[0].keyed = 1;
+  s.terms[0].used = 1;
   assert.equal(await close(A), 'terminal_busy', '자기 자신이라도 은석님이 말씀하시던 칸이면 닫지 않는다');
   assert.equal(await close(id), 'terminal_not_found');
 });

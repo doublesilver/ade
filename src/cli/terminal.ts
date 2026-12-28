@@ -42,7 +42,7 @@ export function terminalCommands(k: Kit): Commands {
     if (!await room.sure()) throw new Fail('terminal_busy', '닫지 않았습니다: 세션 목록을 읽지 못해 일하는 중인지 모릅니다.');
     const d = crew.workerAt(t.id), r = room.row(t.id), held = (why: string) => new Fail('terminal_busy', `닫지 않았습니다: ${why}. 앱은 도는 세션을 스스로 닫지 않습니다. 은석님께 여쭈십시오.`);
     if (d && t.id !== c.from) throw new Fail('terminal_busy', `${d.id} 를 맡아 일하는 워커입니다. orca orchestration worker-stop 이나 worker-release 를 쓰십시오.`);
-    if (t.keyed) throw held('은석님이 직접 글을 치신 칸입니다');
+    if (t.used) throw held('은석님이 직접 글을 치신 칸입니다');
     if (r?.state === 'window' || r?.asks) throw held('은석님의 답을 기다리는 것이 있습니다');
     if (t.id !== c.from && (!r || ['working', 'background', 'starting'].includes(r.state))) throw held('아직 일하고 있습니다');
   };
@@ -60,6 +60,7 @@ export function terminalCommands(k: Kit): Commands {
   const raw = async (t: DeskTerm, text: string, enter: boolean, mark: string): Promise<number> => {
     for (let i = 0, was = ''; i < 40; i++) { await sleep(100); const now = await room.text(t.id, 5); if (now.trim() && now === was) break; was = now; }
     if (Date.now() - t.keyed < 3000) throw new Fail('terminal_held', '넣지 않았습니다: 은석님이 글을 쓰고 계십니다');
+    if (!mark) room.lend(t.id);
     // 한 줄이면 그대로 친다. 붙여넣기 표시를 모르는 셸에서는 그 표시가 글자로 찍힌다
     const paste = !text ? '' : text.includes('\n') ? `${mark}\x1b[200~${text}\x1b[201~` : mark + text;
     if (paste) await room.type(t.id, paste);

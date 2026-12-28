@@ -13,10 +13,12 @@ export type Live = {
   /** 이 앱이 모르는 상태 낱말. Claude 가 새 판으로 바뀌면 생긴다. 일하는 중으로 치되 글은 넣지 않는다 */
   odd: string;
   since: number;
+  /** 이 Claude 가 뜬 때 */
+  born: number;
   /** 이 세션이 붙은 우리 터미널 번호. 다른 앱에서 연 것이면 '' */
   term: string;
 };
-type Entry = { pid: number; sessionId: string; cwd: string; name?: string; status?: string; waitingFor?: string; statusUpdatedAt?: number; entrypoint: string; procStart?: string };
+type Entry = { pid: number; sessionId: string; cwd: string; name?: string; status?: string; waitingFor?: string; statusUpdatedAt?: number; entrypoint: string; procStart?: string; startedAt?: number };
 
 /** 밖에 기대는 것. 시험에서 바꿔 끼운다 */
 export const sys = {
@@ -85,7 +87,7 @@ export async function live(shells: Map<number, string>): Promise<Live[]> {
   const pids = new Set(es.map((e) => e.pid)), line = (e: Entry) => lines.get(key(e)) ?? [];
   // 세션이 시험 삼아 안에서 또 띄운 Claude 는 은석님이 여신 것이 아니다
   return es.filter((e) => !line(e).some((p) => pids.has(p))).map((e) => ({
-    pid: e.pid, sid: e.sessionId, cwd: e.cwd, name: e.name ?? '', waitingFor: e.waitingFor ?? '', since: e.statusUpdatedAt ?? 0,
+    pid: e.pid, sid: e.sessionId, cwd: e.cwd, name: e.name ?? '', waitingFor: e.waitingFor ?? '', since: e.statusUpdatedAt ?? 0, born: e.startedAt ?? 0,
     // 모르는 낱말 하나 때문에 다른 세션까지 못 보게 되면 안 된다
     status: (STATUS.includes(e.status ?? '') ? e.status : 'busy') as Status, odd: e.status && !STATUS.includes(e.status) ? e.status : '',
     term: line(e).map((p) => shells.get(p)).find(Boolean) ?? '',

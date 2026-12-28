@@ -326,7 +326,7 @@ export class Crew {
   /** 은석님이 손대신 칸인가. 그런 칸은 세션이 닫지 않는다 */
   async #taken(d: Dispatch, since: number): Promise<string> {
     const t = (await this.#mail.live()).get(d.term);
-    return !t ? '' : t.mine ? '은석님이 되살리신 칸입니다' : t.keyed > since ? '은석님이 이 칸에 직접 글을 치셨습니다' : await this.#mail.drafted(t) ? '은석님이 이 칸에 쓰다 만 글이 있습니다' : '';
+    return !t ? '' : t.mine ? '은석님이 되살리신 칸입니다' : t.used > since ? '은석님이 이 칸에 직접 글을 치셨습니다' : await this.#mail.drafted(t) ? '은석님이 이 칸에 쓰다 만 글이 있습니다' : '';
   }
   #asking(d: Dispatch): string { const r = this.#room.row(d.term); return r?.state === 'window' || r?.asks ? '은석님의 답을 기다리는 것이 있습니다' : ''; }
   async #shut(d: Dispatch): Promise<void> {
@@ -419,7 +419,7 @@ export class Crew {
           const what = r.state === 'window' ? `은석님의 답을 기다리는 창이 떠 있습니다: ${r.line}` : r.state === 'program' ? '화면이 2분 넘게 멎어 있습니다. 다 했거나, 무언가를 묻고 있습니다.' : `차례를 끝냈는데 worker_done 을 보내지 않았습니다.${r.asks ? ` 은석님께 여쭌 것이 있습니다: ${r.line}` : ''}`;
           await this.#tell(d, `워커가 보고 없이 쉼: ${title}`, `${what}\n맡김은 아직 열려 있습니다. worker-read --dispatch ${d.id} 로 어디까지 했는지 보십시오. 이어 시키려면 send --to dispatch:${d.id}, 그만두려면 worker-stop --dispatch ${d.id} 를 쓰십시오.\n같은 멈춤은 다시 알리지 않습니다.`);
           // 은석님이 직접 이야기하시는 칸은 차례마다 쉰다. 그때마다 지휘한 세션을 깨우지 않는다
-          told(REST_TOLD | (t.keyed > d.created_at ? TALK : 0));
+          told(REST_TOLD | (t.used > d.created_at ? TALK : 0));
         } else if (d.warned && (r?.state === 'working' || (r?.state === 'program' && now - t!.out < 5000))) this.#do('update dispatches set warned=warned&? where id=?', TALK, d.id);
       }
     } catch (e) { if (!this.#closed) console.error(`워커 살피기 실패: ${(e as Error).message}`); } finally { this.#busy = false; }
@@ -430,7 +430,7 @@ export class Crew {
     if (!(r.state === 'idle' ? still(r.since, REST) : r.state === 'window' ? still(r.since, ASKING) : r.state === 'program' && still(t.out, STILL))) return false;
     if (r.state === 'window') return true;
     return !this.#one('select 1 from mail where to_h=? and read_at is null', d.term)
-      && !this.#one(`select 1 from mail m where from_h=? and created_at>=? and type in ('question','escalation','decision_gate') and coalesce(payload,'') not like '%"by":"ADE"%' and not exists(select 1 from mail a where a.to_h=m.from_h and a.seq>m.seq)`, d.term, d.created_at)
+      && !this.#one(`select 1 from mail m where from_h=? and created_at>=? and unproven is null and type in ('question','escalation','decision_gate') and coalesce(payload,'') not like '%"by":"ADE"%' and not exists(select 1 from mail a where a.to_h=m.from_h and a.seq>m.seq)`, d.term, d.created_at)
       && !this.#one(`select 1 from dispatches where boss=? and ${ACTIVE}`, d.term);
   }
   async #gone(d: Dispatch, why: string): Promise<void> {

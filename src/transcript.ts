@@ -2,6 +2,7 @@
 // 기록은 100MB 를 넘기도 해서, 한 번 읽은 뒤에는 늘어난 부분만 이어 읽는다.
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { strange } from './hands.ts';
 import { mask } from './mask.ts';
 import { transcriptOf } from './sources.ts';
 import { COMMANDS, RELAYED } from './words.ts';
@@ -97,7 +98,8 @@ export function humanText(o: Line): string | null {
 /** 이 줄 뒤에 세션이 이어서 일하거나 답해야 하는가 */
 const opens = (o: Line, t: string) => o.type === 'attachment' ? o.attachment?.type === 'queued_command' : !o.isCompactSummary && !LOCAL.test(t) && !BUILTIN.test(t) && (!o.isMeta || !!o.promptSource);
 
-export function apply(d: Digest, o: Line): void {
+/** sid 는 이 기록의 대화 번호다. 다른 세션이 셸에 쳐서 띄운 대화면 그 명령에 실린 말을 가려낸다 */
+export function apply(d: Digest, o: Line, sid = ''): void {
   if (o.isSidechain) return;
   const at = Date.parse(o.timestamp ?? '') || 0;
   const c = o.message?.content;
@@ -121,7 +123,7 @@ export function apply(d: Digest, o: Line): void {
       d.picked = { id: d.ask.id, at, answers: (typeof o.toolUseResult === 'object' && o.toolUseResult?.answers) || null };
       d.ask = null;
     }
-    const text = humanText(o);
+    const own = humanText(o), text = own !== null && strange(sid, at) ? null : own;
     if (text !== null || (o.type !== 'system' && opens(o, textOf(c)))) { d.open = true; d.halted = false; }
     if (text !== null) {
       d.human = { at, text };
@@ -211,7 +213,7 @@ async function read(path: string): Promise<Digest> {
             try {
               const o = JSON.parse(line.toString('utf8')) as Line;
               if (o.subtype === 'compact_boundary') await pass(path, e, o);
-              else if (!o.uuid || !e.skip.has(o.uuid)) { e.begun ||= !o.isSidechain; apply(e.digest, o); }
+              else if (!o.uuid || !e.skip.has(o.uuid)) { e.begun ||= !o.isSidechain; apply(e.digest, o, basename(path, '.jsonl')); }
             } catch { /* 깨진 줄은 건너뛴다 */ }
           }
         }

@@ -172,7 +172,7 @@ test('띄우지 못했거나 보고 없이 꺼지면 다시 맡길 수 있고, �
 test('멈추기와 거두기: 은석님이 손대신 칸은 닫지 않는다', async (t) => {
   const s = await stage(t), w = await start(s, ['--spec', 'x']), v = await start(s, ['--spec', 'y']), term = (id: string) => s.terms.find((x) => x.id === id)!;
   assert.equal(await s.code(['terminal', 'close', '--terminal', w.terminal]), 'terminal_busy', '워커는 terminal close 로 닫지 않는다');
-  term(w.terminal).keyed = Date.now() + 1000;
+  term(w.terminal).used = Date.now() + 1000;
   assert.equal(await s.code([O, 'worker-stop', '--dispatch', w.dispatchId]), 'worker_in_use');
   assert.equal((await s.ok([O, 'worker-abandon', '--dispatch', w.dispatchId])).state, 'abandoned');
   assert.deepEqual(s.seen.closed, []);
@@ -229,12 +229,24 @@ const ago = (s: Stage, d: { dispatchId: string }, ms: number) => s.crew().db.pre
 const drop = (s: Stage, id: string) => s.terms.splice(s.terms.findIndex((x) => x.id === id), 1);
 const mails = async (s: Stage, from = A) => (await s.ok([O, 'check'], { from })).messages as { type: string; subject: string; body: string; from: string }[];
 
+test('보낸 곳을 확인하지 못한 편지로는 「보고 없이 쉼」 알림을 막지 못한다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), tick = async () => { await s.crew().tick(); return (await mails(s)).filter((m) => /보고 없이 쉼/.test(m.subject)); };
+  s.seen.sealed.add(w.terminal);
+  ago(s, w, 600_000);
+  s.seen.rows.set(w.terminal, { state: 'idle', since: Date.now() - 300_000 });
+  await s.ok([O, 'send', '--to', A, '--type', 'escalation', '--subject', '막힘', '--from', w.terminal], { from: '', env: { ADE_SEAL: '' } });
+  assert.equal((await tick()).length, 1);
+});
+
 test('쓰다 만 글이 있는 칸은 닫지 않는다. 보고가 오기 전에 쓰기 시작하셨어도 같다', async (t) => {
   const s = await stage(t), w = await start(s, ['--spec', 'x']), v = await start(s, ['--spec', 'y']), release = (d: { dispatchId: string }) => s.ok([O, 'worker-release', '--dispatch', d.dispatchId]), term = s.terms.find((x) => x.id === w.terminal)!;
-  term.keyed = Date.now() - 5000;
+  term.used = Date.now() - 5000;
   s.crew().db.prepare('update dispatches set created_at=created_at-10000').run();
   s.screens.set(w.terminal, box('아 그리고 하나 더'));
   await s.ok(done(w), { from: w.terminal });
+  assert.deepEqual([(await release(w)).state, s.seen.closed], ['retained', []]);
+  // ⌃S 로 치워 두신 글도 닫으면 사라진다
+  s.screens.set(w.terminal, box().replace('⏺ 다 했습니다\n', '⏺ 다 했습니다\n◐ draft stashed\n'));
   assert.deepEqual([(await release(w)).state, s.seen.closed], ['retained', []]);
   // 우리가 넣어 둔 우편 알림은 쓰다 만 글이 아니다
   s.screens.set(w.terminal, box(`You have 1 orchestration message. Run \`orca orchestration check --terminal ${w.terminal}\`.`));
@@ -296,7 +308,7 @@ test('보고 없이 차례를 끝낸 워커는 한 번 알린다. 기다리는 �
   await mails(s, w.terminal);
   assert.equal((await tick()).length, 1);
   // 은석님이 직접 이야기하시는 칸은 차례마다 알리지 않는다
-  s.terms.find((x) => x.id === w.terminal)!.keyed = Date.now();
+  s.terms.find((x) => x.id === w.terminal)!.used = Date.now();
   for (const n of [1, 0]) { s.seen.rows.set(w.terminal, { state: 'working' }); await tick(); rest(); assert.equal((await tick()).length, n); }
   assert.equal((await s.ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, 'ready', '맡김은 열어 둔다');
 });
