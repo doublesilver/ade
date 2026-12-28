@@ -13,6 +13,8 @@ export type Meta = {
   title: string;
   /** 은석님이 아니라 자동 처리가 띄운 것이면 그 이름 */
   auto?: string;
+  /** 봇의 칸이면 그 봇의 이름. 닫아도 봇이 대화를 기억하므로 「닫은 세션」에 두지 않는다 */
+  bot?: string;
   /** 마지막으로 이 터미널에서 돌던 대화 번호. 되살릴 때 쓴다 */
   sid: string;
   born: number;
@@ -92,7 +94,7 @@ export class Tabs {
     }
     // 빈 셸은 되살릴 것이 없다
     delete this.#s.terms[term];
-    if (meta?.sid) this.remember({ ...meta, term, at: now }); else this.#save();
+    if (meta?.sid && !meta.bot) this.remember({ ...meta, term, at: now }); else this.#save();
   }
   /** 닫은 것으로 적어 둔다 */
   remember(c: Closed): void {

@@ -55,6 +55,8 @@ a { color: var(--blue); text-underline-offset: 3px; }
 .sess.fresh:not(.wants) i { background: var(--ink); }
 .sess.dead i { height: 2px; border-radius: 0; background: var(--dim); }
 .sess.dead b { color: var(--dim); }
+.sess.asleep i { border: 1.5px solid var(--dim); }
+.sess small.warn { color: var(--seal); }
 /* 끌어 옮기는 줄과 놓일 자리 */
 .dragged { opacity: .45; }
 .drop-above { box-shadow: 0 -2px 0 var(--blue); }
@@ -186,6 +188,13 @@ dialog.wide { width: min(980px, 94vw); }
 dialog::backdrop { background: #0006; }
 dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog input[type="text"] { width: 100%; }
+.newbot textarea { display: block; width: 100%; margin-top: 8px; border: 1px solid #4c5462; border-radius: var(--r); background: #22262d; padding: 8px 11px; resize: vertical; line-height: 1.55; }
+.botline { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 8px 4px; border-top: 1px solid var(--line); }
+.botline b { font-weight: 500; }
+.botline button { grid-column: 2; grid-row: 1 / span 2; border: 1px solid #4c5462; background: var(--raise); border-radius: var(--r); padding: 5px 13px; }
+.botline button:disabled { opacity: .45; cursor: default; }
+.botline small { grid-column: 1; color: var(--soft); font-size: 13px; }
+.botline small.warn { color: var(--seal); }
 dialog .facts { margin-top: 8px; }
 .choices { margin: 10px -8px 0; max-height: 52vh; overflow-y: auto; }
 .choices button { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--r); background: none; text-align: left; }

@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { probe, proof } from './boot.ts';
+import { botActs, orcaBots } from './bots.ts';
 import type { Card } from './cards.ts';
 import { serveCli } from './cli.ts';
 import { Hub, type Open, type Push } from './hub.ts';
@@ -93,6 +94,7 @@ export function app(port: number, hub: Hub, token: string): App {
     bring: (b: { key: string; sid: string }) => hub.bring(b.key, b.sid),
     auto: (b: { id: string; on: boolean }) => hub.autos.turn(b.id, b.on === true),
     ticket: () => ({ url: url() }),
+    ...botActs(hub),
   };
 
   const reply = (res: ServerResponse, code: number, type: string, data: string | Buffer) => {
@@ -137,6 +139,7 @@ export function app(port: number, hub: Hub, token: string): App {
           return;
         }
         if (pathname === '/api/folders') return json(res, 200, { folders: await folders() });
+        if (pathname === '/api/orcabots') return json(res, 200, { bots: orcaBots() });
         if (pathname === '/api/theirs') return json(res, 200, { theirs: await hub.theirs() });
         return plain(res, 404, '');
       }

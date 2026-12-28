@@ -13,7 +13,7 @@ export const store = {
 };
 
 export const S = {
-  view: { tabs: [], rows: [], closed: [], branches: {}, autos: [], error: '', notice: [] } as View,
+  view: { tabs: [], rows: [], closed: [], branches: {}, autos: [], bots: [], error: '', notice: [] } as View,
   cards: new Map<string, Card>(), order: [] as string[],
   /** 카드를 한 번이라도 받았는가 */
   ready: false, error: '',
@@ -21,11 +21,18 @@ export const S = {
 export const rowOf = (term: string) => S.view.rows.find((r) => r.term === term);
 export const board = () => S.order.map((id) => S.cards.get(id)!).filter(Boolean);
 export const cardOf = (term: string) => board().find((c) => c.terminal === term);
-/** 왼쪽 목록에 보이는 순서: 폴더별로 묶고, 묶음 안에서는 연 순서 */
+/** 봇 묶음의 열쇠. 폴더 이름에는 NUL 이 없다 */
+export const BOTS = '\0봇';
+/** 왼쪽 목록에 보이는 순서: 봇이 맨 위(이름순), 그 아래는 폴더별로 묶고 묶음 안에서는 연 순서 */
 export const groups = () => {
-  const out = new Map<string, Row[]>();
-  for (const t of S.view.tabs) { const rs = termsIn(t.layout).map(rowOf).filter((r): r is Row => !!r); if (rs.length) out.set(rs[0].folder, [...(out.get(rs[0].folder) ?? []), ...rs]); }
-  return out;
+  const out = new Map<string, Row[]>(), bots: Row[] = [], names = S.view.bots.map((b) => b.name);
+  for (const t of S.view.tabs) {
+    const all = termsIn(t.layout).map(rowOf).filter((r): r is Row => !!r), rs = all.filter((r) => !names.includes(r.bot));
+    bots.push(...all.filter((r) => names.includes(r.bot)));
+    if (rs.length) out.set(rs[0].folder, [...(out.get(rs[0].folder) ?? []), ...rs]);
+  }
+  bots.sort((a, b) => names.indexOf(a.bot) - names.indexOf(b.bot));
+  return bots.length ? new Map([[BOTS, bots], ...out]) : out;
 };
 export const tabIds = () => [...new Set([...groups().values()].flat().map((r) => r.tab))];
 

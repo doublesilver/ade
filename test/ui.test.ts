@@ -231,10 +231,10 @@ test('목록에서 줄과 폴더를 끌어 순서를 바꾸고, 놓을 때 그 �
   await key('Escape');
   await p.mouse('Released', [ex, top + 2]);
   assert.deepEqual([(await mine()).join(), await c.js(`document.querySelectorAll('.dragged, .drop-above, .drop-below').length`)], [[ts[1], ts[2], ts[0]].join(), 0]);
-  // 폴더 이름을 끌면 그 폴더의 줄이 모두 따라간다
-  const heads = () => c.js(`[...document.querySelectorAll('#sessions h2 span')].map((h) => h.textContent)`) as Promise<string[]>, was = await heads();
+  // 폴더 이름을 끌면 그 폴더의 줄이 모두 따라간다. 맨 위의 「봇」 머리는 폴더가 아니다
+  const heads = () => c.js(`[...document.querySelectorAll('#sessions section[data-folder] h2 span')].map((h) => h.textContent)`) as Promise<string[]>, was = await heads();
   assert.equal(was.at(-1), '다라');
-  await c.js(`document.querySelectorAll('#sessions h2').forEach((h, i) => { h.id = 'h' + i; })`);
+  await c.js(`document.querySelectorAll('#sessions section[data-folder] h2').forEach((h, i) => { h.id = 'h' + i; })`);
   const [hx, htop] = await mid('#h0');
   await pull(`#h${was.length - 1}`, hx, htop + 1);
   await wait(async () => (await heads()).join() === ['다라', ...was.slice(0, -1)].join(), '폴더가 맨 앞으로');

@@ -24,10 +24,11 @@ export const plainName = (s: string) => s.replace(/(?:\s*\((?:Branch|Fork)(?: \d
 const files = new Map<string, string>();
 /** 폴더(cwd)를 알면 바로 찾는다. 기록 폴더가 2천 개가 넘어 다 뒤지면 몇 초씩 걸린다 */
 export async function transcriptOf(sid: string, cwd = ''): Promise<string | null> {
-  const hit = files.get(sid);
-  if (hit) return hit;
-  const root = join(sys.home, '.claude', 'projects'), near = join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sid}.jsonl`);
+  const hit = files.get(sid), root = join(sys.home, '.claude', 'projects'), near = join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sid}.jsonl`);
+  // 복사해 온 대화(봇)는 같은 번호의 기록이 두 곳에 있다. 폴더를 알면 앞서 찾은 것보다 그 폴더의 것이 먼저다
+  if (hit && (!cwd || hit === near)) return hit;
   if (cwd && await stat(near).then(() => true, () => false)) { files.set(sid, near); return near; }
+  if (hit) return hit;
   const found = (await Promise.all((await readdir(root)).map(async (d) => {
     const p = join(root, d, `${sid}.jsonl`);
     return stat(p).then((s) => ({ p, m: s.mtimeMs }), () => null);
