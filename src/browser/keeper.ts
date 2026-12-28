@@ -22,6 +22,8 @@ const chrome = spawn(process.env.ADE_BROWSER_CHROME || '/Applications/Google Chr
   '--restore-last-session',
   // 쿠키 암호를 맥 키체인에 두지 않는다. 키체인을 묻는 창이 뜨지 않고, 파일은 0600·폴더는 0700 이 지킨다
   '--use-mock-keychain', '--password-store=basic',
+  // 크롬은 앞에 없는 탭의 프로세스를 맥의 가장 낮은 순위로 내린다. 맥이 바쁘면 그 탭은 차례가 오지 않아 명령이 30초를 채우고 실패한다
+  '--disable-renderer-backgrounding',
   '--no-first-run', '--no-default-browser-check', '--window-size=1280,800', 'about:blank',
 ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 const input = chrome.stdio[3] as Writable, output = chrome.stdio[4] as Readable;

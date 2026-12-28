@@ -409,6 +409,17 @@ test('페이지를 열기만 해서는 파일이 받아지지 않는다. 내려�
   await stopAll();
 });
 
+test('앞에 없는 탭도 맥이 낮은 순위로 내리지 않는다', async () => {
+  // 내려가면 맥이 바쁠 때 그 탭은 차례가 오지 않아, 세션의 명령이 30초를 채우고 실패한다
+  for (const n of ['하나', '둘']) await json('term_a', 'tab', 'create', '--url', `${base}/?${n}`);
+  await new Promise((ok) => setTimeout(ok, 1500));
+  const main = processes().find((l) => l.includes('user-data-dir') && !l.includes('--type='))!.trim().split(/\s+/)[0];
+  const rows = execFileSync('ps', ['-axo', 'ppid=,pri=,command='], { encoding: 'utf8' }).split('\n').map((l) => l.trim().split(/\s+/)).filter((c) => c[0] === main && c.includes('--type=renderer'));
+  assert.ok(rows.length >= 2, `탭 프로세스 ${rows.length}`);
+  assert.deepEqual(rows.map((c) => Number(c[1])).filter((n) => n < 20), []);
+  await stopAll();
+});
+
 test('안 쓰면 스스로 꺼지고 프로세스가 남지 않는다. 터미널이 사라져도 같다', async () => {
   await stopAll();
   // 맥이 바쁘면 여는 데만 몇 초가 걸린다. 여는 사이에 꺼지지 않을 만큼 둔다
