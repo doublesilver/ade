@@ -2,9 +2,10 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { live, sys } from './live.ts';
+import { mask } from './mask.ts';
 import { keep, readState } from './state.ts';
 
 export type Repo = { id: string; path: string; name: string };
@@ -14,7 +15,7 @@ type Note = { name?: string; comment?: string; status?: string; parent?: string 
 /** 글을 남기는 명령은 오래 걸릴 수 있다(큰 저장소를 꺼내거나 지울 때). 묻는 창에 멈추지 않게 한다 */
 export const git = (cwd: string, ...args: string[]) => new Promise<string>((ok, no) => {
   // 저장소 설정의 core.fsmonitor 는 그 저장소가 고른 프로그램을 돌리고 감시 프로세스를 남긴다
-  execFile('/usr/bin/git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-C', cwd, ...args], { timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }, (e, out, err) => (e ? no(new Error(err.trim() || e.message)) : ok(out)));
+  execFile('/usr/bin/git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-C', cwd, ...args], { timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } }, (e, out, err) => (e ? no(Object.assign(new Error(err.trim() || e.message), { code: e.code })) : ok(out)));
 });
 const quiet = (cwd: string, ...args: string[]) => git(cwd, ...args).then((s) => s.trim(), () => '');
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
@@ -169,15 +170,22 @@ async function hidden(t: Tree): Promise<string[]> {
 const REBUILT = new Set(['node_modules', 'bower_components', '.pnpm-store', '.yarn', '.next', '.nuxt', '.svelte-kit', '.angular', '.expo', '.output', '.vite', '.turbo', '.parcel-cache', '.cache', 'target', '.gradle', '.dart_tool', 'Pods', '_build', '.terraform', 'DerivedData', '.build', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nyc_output', 'playwright-report']);
 // 사람이 파일을 넣어 두기도 하는 이름은 안을 훑어, 다시 만들 수 있다고 아는 것만 넘긴다
 const MIXED = new Set(['dist', 'build', 'out', 'vendor', 'coverage', 'test-results']);
-const KEY = /^\.env|\.env$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.(?:npmrc|netrc|pgpass)$|^(?:credentials|secrets?|service[-_]?account|client_secret).*\.json$|\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx?|mobileprovision|provisionprofile|ppk|ovpn)$/i;
+const KEY = /^\.env|\.env$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.(?:npmrc|netrc|pgpass)$|(?:^|[-_.])(?:credentials?|secrets?|service[-_]?account|client[-_]?secret).*\.(?:json|ya?ml|toml|ini|txt)$|\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx?|mobileprovision|provisionprofile|ppk|ovpn)$/i;
+/** 이름만으로는 열쇠인지 모르는 것(번역문의 auth.json, 디자인의 token.json, 이름을 바꿔 넣은 열쇠)은 안을 본다 */
+const OPENED = /\.(?:json|ya?ml|txt)$/i;
 /** 꾸러미가 넣어 둔 예시와 공개 인증서 묶음 */
 const SAMPLE = /^\.env\..*(?:example|sample|dist)$|^cacert\.pem$/;
 /** 시험 도구가 test-results 에 스스로 적는 이름. 이 밖의 것은 사람이 모아 둔 증거일 수 있다 */
 const TESTED = /^(?:\.last-run\.json|trace\.zip|error-context\.md|test-(?:failed|finished)-\d+\.png|video(?:-\d+)?\.webm|(?:results|junit)\.(?:json|xml)|TEST-[\w.$-]+\.xml)$/;
 /** 화면 견주기 그림. 사람도 이렇게 이름 짓기에, 도구가 실패를 적은 폴더에서만 도구의 것으로 본다 */
 const SHOT = /^[\w-]+-(?:actual|expected|diff|previous)\.png$/, FAILED = /^(?:trace\.zip|error-context\.md|test-failed-\d+\.png)$/;
-/** 도구만 쓰는 꼴(뒤의 것은 번들러의 해시 이름과 istanbul). 이것이 있어야 빌드가 낸 폴더로 본다 */
-const MADE = /\.(?:map|d\.[cm]?ts|class|o|dex|py[co])$|[-.](?:(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{8}|(?=[a-f]*\d)(?=\d*[a-f])[\da-f]{8,20})\.(?:[cm]?js|css|woff2?)$|(?:^|\/)assets\/[^/]+-[\w-]{8}\.(?:js|css)$|(?:^|\/)(?:lcov\.info|clover\.xml|cobertura-coverage\.xml|coverage-final\.json|block-navigation\.js)$/;
+/** 도구만 쓰는 꼴(뒤의 것은 istanbul). 이것이 있어야 빌드가 낸 폴더로 본다 */
+const MADE = /\.(?:map|d\.[cm]?ts|class|o|dex|py[co])$|(?:^|\/)(?:lcov\.info|clover\.xml|cobertura-coverage\.xml|coverage-final\.json|block-navigation\.js)$/;
+/** 번들러가 해시를 붙인 이름인가(index-C3Ow5GDi.js, main.3f2a9c1b.js, chunk-XJ3ZK2QH.js). 사람이 지은 이름(check-OPS-1234.js, summary-Q4Report.js, run-20261228b.js)은 글자의 갈래가 이만큼 섞이지 않는다 */
+const hashed = (name: string): boolean => {
+  const h = /[-.](\w{8,20})\.(?:[cm]?js|css|woff2?)$/.exec(name)?.[1] ?? '';
+  return /^(?!(?:19|20)\d{6})(?=[a-f]*\d)(?=\d*[a-f])[\da-f]+$/.test(h) || (h.length === 8 && ((h.match(/[a-z]+|[A-Z]+|\d+/g)?.length ?? 0) > 4 || /^(?=\w*\d[A-Z])[A-Z2-7]+$/.test(h)));
+};
 /** 빌드도 내고 사람도 만드는 것. 빌드가 낸 폴더일 때만 넘긴다. 빌드가 내지 않는 문서·영상·압축은 넣지 않는다 */
 const SIDE = /\.(?:[cm]?js|css|html?|json|txt|xml|webmanifest|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|wasm|node|a|so|dylib|dll)$/i;
 const REMADE = ['.DS_Store', 'Thumbs.db', 'desktop.ini', '.eslintcache', 'next-env.d.ts', '.flutter-plugins', '.flutter-plugins-dependencies', 'Generated.xcconfig', 'flutter_export_environment.sh'];
@@ -199,6 +207,15 @@ async function same(a: string, b: string, size: number, end: number): Promise<bo
     return true;
   } finally { await x.close(); await y.close(); }
 }
+
+/** 폴더 자체가 무시된 것인가. 도구가 만들며 안에 「*」 를 적어 둔 폴더(.venv·.mypy_cache)도 그렇게 본다 */
+async function whole(tree: string, rel: string): Promise<boolean> {
+  if (/^\*$/m.test(await readFile(join(tree, rel, '.gitignore'), 'utf8').catch(() => ''))) return true;
+  // 1 은 「무시되지 않음」이고, 그 밖은 모르는 것이다
+  return git(tree, 'check-ignore', '-q', '--', rel).then(() => true, (e: { code?: unknown }) => { if (e.code === 1) return false; throw e; });
+}
+/** 글 안에 비밀값이 있는가. 너무 크면 있다고 본다 */
+const keyed = async (file: string): Promise<boolean> => { if ((await stat(file)).size > CHUNK) return true; const s = await readFile(file, 'utf8'); return mask(s) !== s; };
 
 /** 지우면 되찾을 수 없는 무시된 파일. unsure 는 다 견주지 못한 것 */
 async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
@@ -224,9 +241,11 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
       if (equal === null) unsure = rel; else if (!equal) lost.push(rel);
     } catch { unsure = rel; }
   };
+  /** 다시 만들 수 있는 것인가. 이름이 도구의 것이라도 폴더가 통째로 무시된 것이 아니면(*.csv 만 무시하는 저장소의 data/target) 사람이 만든 폴더일 수 있다 */
+  const skip = async (rel: string, dir: boolean): Promise<boolean> => rebuilt(rel, dir) && (!dir || await whole(t.path, rel));
   const enter = async (rel: string, dir: boolean): Promise<void> => {
-    if (rebuilt(rel, dir)) return;
-    return dir && MIXED.has(basename(rel)) ? sift(rel) : see(rel);
+    if (await skip(rel, dir)) return;
+    return dir && (MIXED.has(basename(rel)) || rebuilt(rel, dir)) ? sift(rel) : see(rel);
   };
   /** 섞인 이름의 폴더는 다시 만들 수 있다고 아는 것만 넘기고 나머지를 견준다 */
   const sift = async (top: string): Promise<void> => {
@@ -241,12 +260,12 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
           if (lost.length > 3 || unsure) return;
           const rel = join(dir, x.name);
           if (--seen < 0 || Date.now() > end) unsure = dir;
-          else if (x.isDirectory()) { if (x.name === '_next') made = true; if (!rebuilt(rel, true)) await into(rel); }
+          else if (x.isDirectory()) { if (x.name === '_next') made = true; if (!await skip(rel, true)) await into(rel); }
           else if (KEY.test(x.name)) { if (!got || !SAMPLE.test(x.name)) await see(rel); }
           else if (got || rebuilt(rel, false) || (name === 'test-results' && (TESTED.test(x.name) || (failed && SHOT.test(x.name))))) continue;
           // 빌드는 이름에 한글이나 빈칸을 쓰지 않는다
           else if (/[^!-~]/.test(x.name)) await see(rel);
-          else if (MADE.test(rel)) made = true;
+          else if (MADE.test(rel) || hashed(x.name)) made = true;
           // dist·build 의 js 는 표식이 없어도 컴파일한 것이다. out 에는 손으로 쓴 스크립트도 둔다
           else if (/^(?:dist|build)$/.test(name) && /\.(?:[cm]?js|css)$/.test(x.name)) continue;
           else if (SIDE.test(x.name)) kept.push(rel);
@@ -255,9 +274,9 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
       } catch { unsure = dir; }
     };
     await into(top);
-    if (!made) for (const rel of kept) await see(rel);
+    for (const rel of kept) if (!made || (OPENED.test(rel) && await keyed(join(at, rel)))) await see(rel);
   };
-  // git 은 통째로 무시된 폴더만 폴더로 댄다. 추적되는 build/ 안의 .env 는 낱개로 나오므로 위 폴더 이름으로 넘기지 않는다
+  // git 은 무시된 파일만 든 폴더도 폴더로 댄다. 추적되는 build/ 안의 .env 는 낱개로 나오므로 위 폴더 이름으로 넘기지 않는다
   const rows = (await git(t.path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory')).split('\0').filter(Boolean);
   // .env 를 먼저 말한다
   const env = (p: string) => Number(!/(^|\/)\.env[^/]*\/?$/.test(p));
@@ -265,6 +284,24 @@ async function ignored(t: Tree): Promise<{ lost: string[]; unsure: string }> {
   return { lost, unsure };
 }
 
+/** HEAD 의 기록(「커밋 한 일」, 옛것부터)에서, 떨어진 채로 있다가 떠난 커밋 */
+function departed(log: string[]): string[] {
+  const out: string[] = [], did = log.map((l) => l.slice(l.indexOf(' ') + 1));
+  let off = false;
+  for (const [i, x] of did.entries()) {
+    const [, from, to] = /^checkout: moving from (\S+) to (\S+)$/.exec(x) ?? [];
+    if (to) {
+      if (/^[\da-f]{40,64}$/.test(from)) out.push(from);
+      // 「git checkout --detach」 는 「to HEAD」 라고만 적힌다
+      off = /^(?:HEAD\b.*|[\da-f]{7,64}|origin\/.+)$/.test(to);
+    } else if (off && i) {
+      // 떨어진 채로 「git rebase <위> <브랜치>」 나 「git checkout --orphan」 으로 떠나면 checkout 이라 적히지 않는다. 브랜치로 돌아오지 않은 rebase 는 떠난 것이 아니라 다시 쓴 것이다
+      const next = did.slice(i + 1).find((d) => /^(?:checkout|rebase(?: \((?:start|finish|abort)\))?): /.test(d)) ?? '';
+      if (/^(?:commit \(initial\)|rebase): /.test(x) || (x.startsWith('rebase (start): ') && /^rebase \((?:finish|abort)\): returning to refs\/heads\//.test(next))) { out.push(log[i - 1].split(' ')[0]); off = false; }
+    }
+  }
+  return out;
+}
 /** 이 작업 폴더만 붙들고 있는 커밋. HEAD 의 기록과 bisect·worktree·rewritten 아래 ref 는 폴더와 함께 사라진다 */
 async function stray(t: Tree): Promise<string> {
   const mine = ['refs/bisect', 'refs/worktree', 'refs/rewritten'], tips = t.branch ? [] : ['HEAD'];
@@ -274,7 +311,10 @@ async function stray(t: Tree): Promise<string> {
     tips.push(sha);
   }
   // 떨어진 HEAD 를 떠난 자리만 본다. amend·rebase 가 남긴 옛 커밋까지 세면 거의 모든 폴더가 걸린다
-  for (const [, sha] of (await git(t.path, 'log', '-g', '--format=%gs', 'HEAD', '--')).matchAll(/^checkout: moving from ([\da-f]{40,64}) to /gm)) tips.push(sha);
+  const left = departed((await git(t.path, 'log', '-g', '--format=%H %gs', 'HEAD', '--')).split('\n').filter(Boolean).reverse());
+  // 브랜치에 담았다가 그 브랜치에서 다시 쓴 것은 브랜치의 기록에 남아 있어, 폴더를 지워도 되찾는다
+  const held = left.length ? new Set((await git(t.path, 'log', '-g', '--branches', '--format=%H', '--')).split('\n')) : null;
+  tips.push(...left.filter((sha) => !held!.has(sha)));
   if (!tips.length) return '';
   const only = (await git(t.path, 'rev-list', '--topo-order', '--max-count=1', '--ignore-missing', ...new Set(tips), '--not', ...mine.map((r) => `--exclude=${r}/*`), '--glob=refs/*')).trim();
   return only && `어느 브랜치에도 없는 커밋이 여기에만 있습니다(${only.slice(0, 10)}). git branch <이름> ${only.slice(0, 10)} 로 브랜치를 만들어 둔 뒤 다시 하십시오`;

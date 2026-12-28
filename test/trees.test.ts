@@ -257,6 +257,20 @@ test('T8: 추적되는 build/·vendor/ 안에 낱개로 무시된 파일은 남�
   await s.gone(w);
 });
 
+test('T8: 도구의 이름을 가진 폴더라도 폴더째 무시된 것이 아니면 안의 파일을 본다', async (t) => {
+  const s = await shop(t);
+  writeFileSync(join(s.main, '.git/info/exclude'), '*.csv\nout/\n');
+  for (const [i, file] of ['data/target/customers.csv', 'target/.env', '.cache/.env', 'venv/.env', 'work/.next/a/.env'].entries()) {
+    const w = await s.mk(`named${i}`);
+    s.put(join(w, file), '여기에만');
+    await s.kept(w, new RegExp(file.replaceAll('.', '\\.')));
+  }
+  // 도구가 만들며 스스로 무시하게 해 둔 폴더와, 무시된 폴더 안의 것은 넘긴다
+  const w = await s.mk('selfmade');
+  for (const [file, text] of [['.venv/.gitignore', '*\n'], ['.venv/lib/x.py', 'x'], ['py/.mypy_cache/.gitignore', '# Automatically created by mypy\n*\n'], ['py/.mypy_cache/a.json', '{}'], ['out/node_modules/p/.env', 'x'], ['out/a.js.map', '{}']]) s.put(join(w, file), text);
+  await s.gone(w);
+});
+
 test('T9: 통째로 무시된 out·build·dist·vendor·coverage 안에 다시 만들 수 없는 파일이 있으면 남긴다', async (t) => {
   const s = await shop(t);
   writeFileSync(join(s.main, '.git/info/exclude'), 'out/\nbuild/\nvendor/\ncoverage/\ntarget/\n.venv/\n.next/\nPods/\n');
@@ -324,6 +338,15 @@ test('T12: 손으로 쓴 소스와 캐시 폴더는 빌드의 증거가 아니�
   }
 });
 
+test('T12: 사람이 지은 이름은 번들러의 해시로 보지 않는다', async (t) => {
+  const s = await shop(t), w = await s.mk('named');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const js of ['check-OPS-1234.js', 'fix-PICK-123.js', 'fix-PICK1234.js', 'summary-Q4Report.js', 'run-20261228.js', 'run-20261228b.js', 'assets/chart-overview.js', 'assets/chart-overview.css']) {
+    const said = await judge(s, w, [`out/${js}`, 'out/report.html', 'out/shot.png']);
+    for (const f of [js, 'report.html', 'shot.png']) assert.ok(said.includes(`out/${f}`), `${js} 옆의 ${f}: ${said || '지울 수 있음'}`);
+  }
+});
+
 test('T12: 흔한 빌드 산출물뿐이면 여전히 지울 수 있다', async (t) => {
   const s = await shop(t), w = await s.mk('built');
   writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
@@ -334,6 +357,7 @@ test('T12: 흔한 빌드 산출물뿐이면 여전히 지울 수 있다', async 
     ['dist/index.html', 'dist/manifest.webmanifest', 'dist/logo.png', 'dist/assets/index-BdJxkQab.js', 'dist/assets/index-C3Ow5GDi.css'],
     ['out/main/index.js', 'out/preload/pos.cjs', 'out/main/chunks/src-C3Ow5GDi.js', 'out/renderer/index.html'],
     ['build/index.html', 'build/static/js/main.3f2a1b4c.js', 'build/static/js/main.3f2a1b4c.js.LICENSE.txt', 'build/static/media/a.png'],
+    ['out/index.html', 'out/chunk-XJ3ZK2QH.js', 'out/logo.png'],
     ['build/A.class', 'build/main.o', 'build/.DS_Store', 'build/run.log'],
     ['coverage/lcov.info', 'coverage/clover.xml', 'coverage/coverage-final.json', 'coverage/lcov-report/index.html', 'coverage/lcov-report/base.css', 'coverage/lcov-report/block-navigation.js', 'coverage/lcov-report/favicon.png'],
   ]) assert.equal(await judge(s, w, files), '', files.join(' '));
@@ -359,6 +383,24 @@ test('T14: composer·go 가 받은 vendor 안에서도 .env 와 열쇠는 남긴
   assert.equal(await judge(s, w, ['vendor/autoload.php', 'vendor/composer/ca-bundle/res/cacert.pem', 'vendor/a/b/.env.example', 'vendor/a/b/README.md', 'vendor/a/b/x.php']), '');
 });
 
+test('T14: 빌드가 낸 것 사이에 섞인 열쇠는 이름 앞에 무엇이 붙었든 남기고, 이름으로 모르면 안을 본다', async (t) => {
+  const s = await shop(t), w = await s.mk('keys');
+  writeFileSync(join(s.main, '.git/info/exclude'), MIXED);
+  for (const name of ['gcp-service-account.json', 'prod-credentials.json', 'client_secret_1.json', 'db-secrets.txt']) for (const [top, mark] of [['dist', 'a.js.map'], ['vendor', 'autoload.php']]) {
+    const said = await judge(s, w, [`${top}/${mark}`, `${top}/x/${name}`]);
+    assert.ok(said.includes(`${top}/x/${name}`), `${top}/${name}: ${said || '지울 수 있음'}`);
+  }
+  const { treeAt, wouldLose } = await import('../src/trees.ts');
+  for (const [name, text, kept] of [
+    ['token.json', JSON.stringify({ ['refresh_' + 'token']: 'fake-refresh-value-7788' }), true], ['app.json', JSON.stringify({ db: { ['pass' + 'word']: 'fake7788!' } }), true],
+    ['auth.json', JSON.stringify({ login: '로그인', title: '계정 만들기' }), false], ['tokens.json', JSON.stringify({ color: { blue: '#0055ff' } }), false],
+  ] as const) {
+    await judge(s, w, ['dist/a.js.map']);
+    s.put(join(w, 'dist', name), text);
+    assert.equal((await wouldLose((await treeAt(w))!)).includes(`dist/${name}`), kept, name);
+  }
+});
+
 test('T15: 떨어진 HEAD 에 쌓고 떠난 커밋은 남긴다. 브랜치에 담으면 지운다', async (t) => {
   const s = await shop(t);
   for (const [name, ...leave] of [['left', 'checkout', '-q', '--detach', 'main'], ['switched', 'switch', '-q', '-c', 'other', 'main']]) {
@@ -370,6 +412,30 @@ test('T15: 떨어진 HEAD 에 쌓고 떠난 커밋은 남긴다. 브랜치에 �
     git(w, 'branch', `saved-${name}`, sha);
     await s.gone(w);
   }
+});
+
+test('T15: 떨어진 HEAD 에 쌓은 커밋을 rebase 나 --orphan 으로 떠나도 남긴다. 다시 쓴 것뿐이면 지운다', async (t) => {
+  const s = await shop(t);
+  for (const [name, up, leave] of [['moved', false, (w: string) => git(w, 'rebase', '-q', 'main', 'moved')], ['ahead', true, (w: string) => git(w, 'rebase', '-q', 'main', 'ahead')], ['orphan', false, (w: string) => { git(w, 'checkout', '-q', '--orphan', 'fresh'); git(w, 'commit', '-qm', 'first'); }]] as const) {
+    const w = await s.mk(name);
+    git(w, 'checkout', '-q', '--detach');
+    const sha = commit(w, `only-${name}`);
+    if (up) git(s.main, 'commit', '-q', '--allow-empty', '-m', 'up');
+    leave(w);
+    await s.kept(w, new RegExp(`어느 브랜치에도 없는 커밋.*${sha.slice(0, 10)}`));
+    git(w, 'branch', `saved-${name}`, sha);
+    await s.gone(w);
+  }
+  // 떨어진 채로 다시 쓴 뒤 브랜치에 담았고, 그 브랜치도 rebase 했다
+  const w = await s.mk('again');
+  git(w, 'checkout', '-q', '--detach');
+  commit(w, 'mine');
+  git(s.main, 'commit', '-q', '--allow-empty', '-m', 'up2');
+  git(w, 'rebase', '-q', 'main');
+  git(w, 'checkout', '-q', '-B', 'again');
+  git(s.main, 'commit', '-q', '--allow-empty', '-m', 'up3');
+  git(w, 'rebase', '-q', 'main');
+  await s.gone(w);
 });
 
 test('T15: refs/worktree 에만 있는 것은 HEAD 가 브랜치에 있어도 남긴다', async (t) => {
