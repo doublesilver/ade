@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apart, inSource, knownOption, missed, sameAsk, settle, settleAll, sift, spots } from '../src/check.ts';
+import { apart, inSource, knownOption, missed, posed, raised, sameAsk, settle, settleAll, sift, spots } from '../src/check.ts';
 import { asked, HOLD, LEAD } from '../src/words.ts';
 import type { RawItem } from '../src/judge.ts';
 
@@ -29,18 +29,18 @@ test('조건이 바뀌어 다시 물었으면 가장 최근 문장을 근거로 
 });
 
 test('이미 했는지를 묻는 말을 해도 되는지로 바꾸지 못한다', () => {
-  const i = settle(raw({ ask: '이머니 송금을 진행해도 될까요?', quote: '이미 송금하셨는지 알려 주십시오.', options: ['송금한다'] }), at('**이머니 639,200원:** 이미 송금하셨는지 알려 주십시오.'), [])!;
+  const i = settle(raw({ ask: '이머니 송금을 진행해도 될까요?', quote: '이미 송금하셨는지 알려 주십시오.', options: ['송금한다'] }), at('**이머니 123,400원:** 이미 송금하셨는지 알려 주십시오.'), [])!;
   assert.deepEqual([i.kind, i.ask, i.options], ['손', '이미 송금하셨는지 알려 주십시오.', []]);
 });
 
 test('줄임말만 남은 허락 물음에는 단추를 주지 않는다', () => {
-  const i = settle(raw({ quote: '이머니 639,200원 송금 여부는 그대로 남아 있습니다.' }), at('이머니 639,200원 송금 여부는 그대로 남아 있습니다.'), [])!;
+  const i = settle(raw({ quote: '이머니 123,400원 송금 여부는 그대로 남아 있습니다.' }), at('이머니 123,400원 송금 여부는 그대로 남아 있습니다.'), [])!;
   assert.equal(i.vague, true);
 });
 
 test('앞 보고에만 있는 물음은 뒤에서 다시 말했을 때만 살아 있다', () => {
-  const before = at('이머니 639,200원은 이미 송금하셨는지 알려 주십시오.'), q = raw({ quote: '이머니 639,200원은 이미 송금하셨는지 알려 주십시오.' });
-  assert.equal(settle(q, at('이머니 639,200원 송금 여부는 확인을 기다립니다.'), before)?.verified, true);
+  const before = at('이머니 123,400원은 이미 송금하셨는지 알려 주십시오.'), q = raw({ quote: '이머니 123,400원은 이미 송금하셨는지 알려 주십시오.' });
+  assert.equal(settle(q, at('이머니 123,400원 송금 여부는 확인을 기다립니다.'), before)?.verified, true);
   assert.equal(settle(q, at('새 화면을 만들었습니다.'), before), null);
 });
 
@@ -192,7 +192,7 @@ test('물음의 번호는 세션이 마지막 보고에서 붙인 것이다', ()
 });
 
 test('짧은 물음은 원문의 한 문장과 통째로 같을 때만 찾은 것으로 본다', () => {
-  for (const q of ['지울까요?', '올릴까요?', '켤까요?']) assert.equal(settle(raw({ quote: q }), at(`옛 로그 106개를 찾았습니다.\n\n**${q}**`), [])!.verified, true, q);
+  for (const q of ['지울까요?', '올릴까요?', '켤까요?']) assert.equal(settle(raw({ quote: q }), at(`옛 로그 12개를 찾았습니다.\n\n**${q}**`), [])!.verified, true, q);
   assert.ok(inSource('지울까요?', '1. 준비가 끝났습니다. 지울까요? 27GB입니다.'));
   assert.ok(!inSource('지울까요?', '옛 로그를 지울까요?') && !inSource('네.', '네.'));
 });
@@ -206,6 +206,21 @@ test('추천은 이 물음에 대한 것만 받는다', () => {
   assert.equal(of('1. 가 매장을 켤까요?\n2. 나 매장을 켤까요?\n\n둘 다 켜는 쪽을 추천합니다.', '가 매장을 켤까요?', '둘 다 켜는 쪽을 추천합니다.'), '둘 다 켜는 쪽을 추천합니다.', '목록이 끝난 뒤의 말');
   assert.equal(of('### 1. 콘솔\n\n콘솔 DB를 닫을까요?\n\n닫는 것을 추천합니다.\n\n### 2. 기간', '콘솔 DB를 닫을까요?', '닫는 것을 추천합니다.'), '닫는 것을 추천합니다.');
   assert.equal(settle(raw({ quote: '운영에 배포할까요?', recommend: '배포를 권합니다.' }), at('배포를 권합니다.', '운영에 배포할까요?'), [])!.recommend, '', '다른 보고의 추천');
+});
+
+test('판정 없이 글만 훑어, 묻거나 부탁하는 마지막 문장을 찾는다. 놓치기보다 헛잡는다', () => {
+  for (const [text, want] of [
+    ['준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?', '알림을 켤까요?'], ['승인해 주시면 배포하겠습니다.\n\n기록은 남겨 두었습니다.', '승인해 주시면 배포하겠습니다.'],
+    ['어느 쪽으로 할지 골라 주세요. 저는 1번을 권합니다.', '어느 쪽으로 할지 골라 주세요.'], ['배포 전에 결정이 필요합니다.', '배포 전에 결정이 필요합니다.'], ['확인 부탁드립니다', '확인 부탁드립니다'],
+    ['정리를 마쳤습니다. 시험 12건이 통과했습니다.', ''], ['승인하시면 배포하겠습니다.', '승인하시면 배포하겠습니다.'], ['어느 쪽인지 말씀해 주시는 대로 하겠습니다.', '어느 쪽인지 말씀해 주시는 대로 하겠습니다.'],
+    ['결정하신 대로 7일로 맞췄습니다.', '결정하신 대로 7일로 맞췄습니다.'], ['다 했습니다. 더 필요하신 것이 있을까요?', ''], ['', ''],
+  ]) assert.equal(posed(text), want, text);
+  // 끝에서 이미 잡은 물음은 빼고 찾되, 같은 문장이 앞에 또 있으면 그것은 따로다
+  const twice = { at: 1, text: '### 크롤러\n이대로 진행할까요?\n- 하나\n- 둘\n- 셋\n\n### 알림\n이대로 진행할까요?' }, end = missed(twice);
+  assert.deepEqual([end.length, posed(twice.text, end), posed('이대로 진행할까요?', end)], [1, '이대로 진행할까요?', '']);
+  // 뒤에서 같은 문장으로 여쭌 것이라도, 풀어 써야 아는 물음이면 다른 일일 수 있다
+  const item = (ask: string, quote: string) => settleAll([{ ask, quote, kind: '선택', recommend: '', options: [], notes: [], deadline: '' }], [{ at: 2, text: quote }], []);
+  assert.deepEqual([raised('운영에 배포할까요?', item('운영에 배포할까요?', '다 됐습니다. 운영에 배포할까요?')), raised('이대로 진행할까요?', item('알림을 켤까요?', '이대로 진행할까요?')), raised('', end)], [true, false, false]);
 });
 
 test('모델이 놓친 물음을 마지막 보고의 끝에서 찾는다', () => {

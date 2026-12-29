@@ -2,6 +2,13 @@
 import type { Autos } from './auto.ts';
 import type { Row } from './hub.ts';
 
+/** 은석님을 기다리는 칸이라 세션이 닫으면 안 되는 까닭. 없으면 ''. 먼저 Room 의 read 로 읽게 하고 부른다 */
+export const stays = (r: ReturnType<Room['row']>): string => (!r ? ''
+  : r.state === 'window' || r.asks ? '은석님의 답을 기다리는 것이 있습니다'
+  : ['cut', 'ended', 'lost'].includes(r.state) && r.sid && !r.twin ? '꺼진 세션이라 은석님이 되살리실 수 있는 칸입니다'
+  : r.maybe ? `은석님의 답을 기다리는 것이 있을 수 있습니다(${r.maybe})`
+  : r.unsure ? '마지막 보고를 아직 읽지 못해 은석님께 여쭌 것이 있는지 모릅니다(잠시 뒤 다시 해 보십시오)' : '');
+
 export type DeskTerm = {
   /** term_<uuid>. 상주 프로세스가 붙든 터미널의 번호이자 우편 주소 */
   id: string;
@@ -44,7 +51,9 @@ export type Room = Desk & {
   /** 묻지 않고 닫고, 목록을 새로 읽는다. 닫아도 되는지는 부르는 쪽이 먼저 따진다 */
   close(id: string): Promise<void>;
   /** 목록의 줄. 닫힌 터미널이면 없다 */
-  row(id: string): Pick<Row, 'state' | 'asks' | 'line' | 'since' | 'named'> | undefined;
+  row(id: string): Pick<Row, 'state' | 'asks' | 'maybe' | 'unsure' | 'line' | 'since' | 'named' | 'sid' | 'twin'> | undefined;
+  /** 이 칸의 보고를 아직 읽지 못했으면 읽게 하고 기다린다(1분까지). 앱을 꺼 두셨어도 읽는다. 목록을 제대로 읽었는가(signal 이 끊기면 아니다). 기다리는 사이에 은석님이 손대셨을 수 있으니 뒤에 다시 살핀다 */
+  read(id: string, signal?: AbortSignal): Promise<boolean>;
   /** 목록을 지금 다시 읽는다. 제대로 읽었는가. 못 읽은 것을 「닫혔다」로 알면 도는 워커를 실패로 적는다 */
   sure(): Promise<boolean>;
   name(id: string, name: string): void;

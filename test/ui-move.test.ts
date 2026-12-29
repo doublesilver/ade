@@ -1,6 +1,6 @@
 // 옮겨 다니고 정리할 때: 초점과 자리를 잃지 않고, 하던 일이나 물음을 모르고 끊게 하지 않는다.
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { page, sleep, TEXT } from './page.ts';
@@ -111,6 +111,30 @@ test('요약하지 못했거나 그사이 일을 시작한 세션을 「물음�
   await c.js(`document.querySelectorAll('dialog').forEach((d) => d.close())`);
   s = row(s) ? s : await hub.open({ folder: join(p.home, 'projects/다라'), claude: false });
   for (const t of [x, y]) await hub.close(t, true);
+});
+
+test('앞 보고를 요약하지 못한 채 다음 일을 마친 세션은, 물음이 있었을 수 있다고 알리고 한꺼번에 닫지 않는다', async () => {
+  const x = await p.claude(folder), reply = join(p.home, 'reply.txt'), Q = '크롤러를 운영에 배포할까요?';
+  hub.name(x, '지나온 세션');
+  writeFileSync(reply, `${Q}\n\n그동안 이것을 합니다.\n- 하나\n- 둘\n- 셋`);
+  broken = true;
+  try {
+    await p.say(x, '점검해 줘');
+    await wait(() => card(x)?.by === 'failed' && row(x)?.state === 'idle', '요약 실패');
+  } finally { broken = false; rmSync(reply); }
+  await p.say(x, '다른 일부터 해 줘');
+  await wait(() => card(x)?.by === 'model' && card(x)!.lane === '끝남' && row(x)?.state === 'idle', '다음 일을 마침');
+  await go();
+  await tab(x);
+  await drawer(true);
+  await c.until(`document.querySelector('#drawer .card .warn')?.textContent.includes(${JSON.stringify(Q)})`);
+  await drawer(false);
+  await sweep();
+  await press('물음도 도는 일도', 'dialog');
+  assert.ok(!(await chosen()).includes('지나온 세션'));
+  assert.equal(await c.js(`[...document.querySelectorAll('.sweep label')].find((l) => l.textContent.includes('지나온 세션')).querySelector('span').textContent`), '앞 보고 요약 못 함');
+  await key('Escape');
+  await hub.close(x, true);
 });
 
 test('셸에서 프로그램이 돌면 무엇인지 보이고, 닫기 전에 한 번만 묻는다', async () => {

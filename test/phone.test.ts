@@ -11,7 +11,7 @@ import { HOST, LOGIN, net, OTHER, ours, PHONE, real, STORE, via } from './fake-t
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, wait, row, card } = r, { Phone, pace } = await import('../src/phone.ts'), { screenText, talk, unfold } = await import('../src/talk.ts');
-const { phone } = await r.serve(), port = Number(new URL(r.at()).port) + 1, origin = `https://${HOST}`;
+const { phone, seen } = await r.serve(), port = Number(new URL(r.at()).port) + 1, origin = `https://${HOST}`;
 hub.start();
 after(() => r.close());
 type Heads = Record<string, string | undefined>;
@@ -46,6 +46,18 @@ test('꺼진 채로 시작하고, 꺼져 있으면 문이 없다', async () => {
   assert.throws(() => phone.ticket(), /먼저 켜/);
   assert.deepEqual(net.ran, [], '켜시기 전에는 Tailscale 에 아무것도 묻지 않는다');
   await assert.rejects(real(['serve', '--help']), /시험 중인 서버/, '시험이 진짜 설정을 바꾸지 못한다');
+});
+
+test('폰 문이 켜져 있거나 브라우저가 붙어 있으면 카드를 볼 화면이 있는 것이다', async () => {
+  assert.equal(seen(), false);
+  await phone.on();
+  assert.equal(seen(), true);
+  await phone.off();
+  assert.equal(seen(), false);
+  const w = new WebSocket(`${r.at().replace('http', 'ws')}/ws`, { headers: { authorization: `Bearer ${r.token}`, origin: r.at() } });
+  await wait(seen, '브라우저가 붙음');
+  w.close();
+  await wait(() => !seen(), '브라우저를 닫음');
 });
 
 test('443 을 다른 것이 쓰고 있으면 덮지 않는다', async () => {

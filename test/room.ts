@@ -17,7 +17,7 @@ export const A = 'term_aaaaaaaa-0000-0000-0000-000000000001', B = 'term_bbbbbbbb
 type Row = NonNullable<ReturnType<Room['row']>>;
 
 export function fake(desk: Desk, terms: DeskTerm[]) {
-  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], lent: [] as string[], told: [] as string[][], rows: new Map<string, Partial<Row>>(), sealed: new Set<string>(), sure: true, busy: false, fail: '' };
+  const seen = { opened: [] as (NewTerm & { id: string })[], closed: [] as string[], lent: [] as string[], read: [] as string[], onRead: (() => {}) as (id: string, signal?: AbortSignal) => unknown, told: [] as string[][], rows: new Map<string, Partial<Row>>(), sealed: new Set<string>(), sure: true, busy: false, fail: '' };
   const autos = new Autos({ open: async (a, line) => room.open({ folder: a.folder, title: a.name, line, agent: true }), busy: () => seen.busy, tell: (...x) => { seen.told.push(x); }, changed() {} });
   autos.orca = () => false;
   const room: Room = {
@@ -31,7 +31,8 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
       return id;
     },
     close: async (id) => { seen.closed.push(id); const i = terms.findIndex((t) => t.id === id); if (i >= 0) terms.splice(i, 1); },
-    row: (id) => (terms.some((t) => t.id === id) ? { state: 'idle', asks: 0, line: '', since: 0, named: false, ...seen.rows.get(id) } : undefined),
+    row: (id) => (terms.some((t) => t.id === id) ? { state: 'idle', asks: 0, unsure: false, maybe: '', line: '', since: 0, named: false, sid: '', twin: false, ...seen.rows.get(id) } : undefined),
+    read: async (id, signal) => { seen.read.push(id); await seen.onRead(id, signal); return seen.sure && !signal?.aborted; },
     sure: async () => seen.sure,
     name: (id, name) => { const t = terms.find((x) => x.id === id); if (t) t.title = name; },
     tell: (...x) => { seen.told.push(x); },
@@ -78,6 +79,13 @@ export async function stage(t: TestContext) {
   t.after(() => { c.kill(); server.close(); });
   return {
     dir, terms, typed, screens, ...f, ...c, crew: () => server.crew, mail: () => server.mail,
+    /** 보고를 읽는 사이에 부른 쪽을 강제로 끈다. 세션의 명령은 2분이면 이렇게 끊긴다 */
+    cut: async (args: string[]): Promise<void> => {
+      const run = c.start(args), { promise, resolve } = Promise.withResolvers<void>();
+      f.seen.onRead = async (_, signal) => { run.child.kill('SIGKILL'); await new Promise((ok) => (signal ? signal.addEventListener('abort', ok, { once: true }) : setTimeout(ok, 500))); f.seen.onRead = () => {}; setTimeout(resolve, 200); };
+      await run.done;
+      await promise;
+    },
     restart: async () => { server.close(); server = await serveCli(sock, f.room, { watchMs: 3600_000 }); },
     /** 실패의 갈래. 됐으면 '' */
     code: async (args: string[], o?: How): Promise<string> => (await c.json(args, o)).error?.code ?? '',

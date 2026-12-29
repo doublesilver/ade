@@ -6,7 +6,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { AGENTS, installed, line, WORD, type Agent } from './agents.ts';
-import type { DeskTerm, Room } from './desk.ts';
+import { stays, type DeskTerm, type Room } from './desk.ts';
 import type { Mail } from './mail.ts';
 import { stateDir } from './state.ts';
 import { relay } from './words.ts';
@@ -314,10 +314,11 @@ export class Crew {
     return this.dispatch(did);
   }
   /** 일하는 중인 워커를 멈춘다. 닫은 세션 목록에 남아 되살릴 수 있다 */
-  async stop(did: string): Promise<Dispatch> {
+  async stop(did: string, signal?: AbortSignal): Promise<Dispatch> {
     const d = this.dispatch(did);
     if (!active(d)) throw new No('dispatch_already_settled', `이미 끝난 맡김입니다(${d.state}). 터미널을 닫으려면 worker-release 를 쓰십시오.`);
-    const why = await this.#taken(d, d.created_at) || this.#asking(d);
+    const why = await this.#held(d.term, () => this.#taken(d, d.created_at), signal);
+    if (!active(this.dispatch(did))) throw new No('dispatch_already_settled', '멈추는 사이에 보고가 왔습니다. worker-show 로 보십시오.');
     if (why) throw new No('worker_in_use', `${why}. 은석님께 여쭙거나, 맡긴 것만 거두려면 worker-abandon 을 쓰십시오.`);
     if (d.term) await this.#shut(d);
     if (!this.#settle(d, 'stopped', 'blocked', { error: '지휘한 세션이 멈췄습니다' })) throw new No('dispatch_already_settled', '멈추는 사이에 보고가 왔습니다. worker-show 로 보십시오.');
@@ -328,21 +329,26 @@ export class Crew {
     const t = (await this.#mail.live()).get(d.term);
     return !t ? '' : t.mine ? '은석님이 되살리신 칸입니다' : t.used > since ? '은석님이 이 칸에 직접 글을 치셨습니다' : await this.#mail.drafted(t) ? '은석님이 이 칸에 쓰다 만 글이 있습니다' : '';
   }
-  #asking(d: Dispatch): string { const r = this.#room.row(d.term); return r?.state === 'window' || r?.asks ? '은석님의 답을 기다리는 것이 있습니다' : ''; }
+  /** 이 칸을 닫으면 안 되는 까닭. 보고를 읽느라 기다린 사이에 은석님이 손대셨거나 다시 일할 수 있어 look 을 두 번 한다 */
+  async #held(term: string, look: () => Promise<string>, signal?: AbortSignal): Promise<string> {
+    return await look() || (await this.#room.read(term, signal) ? await look() || stays(this.#room.row(term)) : '세션 목록을 읽지 못해 은석님을 기다리는 칸인지 모릅니다');
+  }
   async #shut(d: Dispatch): Promise<void> {
     await this.#room.close(d.term);
     if (this.#room.row(d.term) || (await this.#mail.live()).has(d.term)) throw new No('stop_unknown', '닫으라고 했지만 꺼졌는지 확인하지 못했습니다. worker-show 로 본 뒤 다시 하십시오.');
     this.#do('update dispatches set released_at=? where id=?', Date.now(), d.id);
   }
   /** 끝난 워커의 터미널을 닫는다. 남겨 둘 까닭이 있으면 그것을 준다 */
-  async release(did: string): Promise<{ state: 'released' | 'already_released' | 'retained'; reason?: string }> {
+  async release(did: string, signal?: AbortSignal): Promise<{ state: 'released' | 'already_released' | 'retained'; reason?: string }> {
     const d = this.dispatch(did);
     if (active(d)) throw new No('dispatch_not_settled', '아직 일하고 있습니다. 보고를 기다리거나 worker-stop 으로 멈추십시오.');
-    const r = this.#room.row(d.term);
-    if (d.released_at || !d.term || (!r && await this.#room.sure())) return { state: 'already_released' };
-    const next = this.workerAt(d.term);
-    if (next) return { state: 'retained', reason: `이 칸에서 이어 맡긴 일(${next.id})을 하고 있습니다` };
-    const why = await this.#taken(d, d.settled_at ?? d.created_at) || (!r || r.state === 'working' || r.state === 'background' ? '아직 도는 것이 있습니다' : this.#asking(d));
+    const gone = async () => !d.term || !!this.dispatch(did).released_at || (!this.#room.row(d.term) && await this.#room.sure());
+    if (await gone()) return { state: 'already_released' };
+    const why = await this.#held(d.term, async () => {
+      const next = this.workerAt(d.term), r = this.#room.row(d.term);
+      return next ? `이 칸에서 이어 맡긴 일(${next.id})을 하고 있습니다` : await this.#taken(d, d.settled_at ?? d.created_at) || (!r || r.state === 'working' || r.state === 'background' ? '아직 도는 것이 있습니다' : '');
+    }, signal);
+    if (await gone()) return { state: 'already_released' };
     if (why) return { state: 'retained', reason: why };
     await this.#shut(d);
     return { state: 'released' };
@@ -416,7 +422,7 @@ export class Crew {
           if (!(d.warned & CUT)) await this.#tell(d, `워커가 멈춤: ${title}`, `${r.line}\n은석님이 앱에서 되살리시면 이어서 합니다. 기다리지 않으려면 worker-abandon --dispatch ${d.id} 로 거두십시오.`);
           told(CUT);
         } else if (r && t && !(d.warned & (REST_TOLD | TALK)) && this.#resting(d, r, t, now)) {
-          const what = r.state === 'window' ? `은석님의 답을 기다리는 창이 떠 있습니다: ${r.line}` : r.state === 'program' ? '화면이 2분 넘게 멎어 있습니다. 다 했거나, 무언가를 묻고 있습니다.' : `차례를 끝냈는데 worker_done 을 보내지 않았습니다.${r.asks ? ` 은석님께 여쭌 것이 있습니다: ${r.line}` : ''}`;
+          const what = r.state === 'window' ? `은석님의 답을 기다리는 창이 떠 있습니다: ${r.line}` : r.state === 'program' ? '화면이 2분 넘게 멎어 있습니다. 다 했거나, 무언가를 묻고 있습니다.' : `차례를 끝냈는데 worker_done 을 보내지 않았습니다.${r.asks ? ` 은석님께 여쭌 것이 있습니다: ${r.line}` : r.maybe ? ` 은석님께 여쭌 것이 있을 수 있습니다: ${r.maybe}` : ''}`;
           await this.#tell(d, `워커가 보고 없이 쉼: ${title}`, `${what}\n맡김은 아직 열려 있습니다. worker-read --dispatch ${d.id} 로 어디까지 했는지 보십시오. 이어 시키려면 send --to dispatch:${d.id}, 그만두려면 worker-stop --dispatch ${d.id} 를 쓰십시오.\n같은 멈춤은 다시 알리지 않습니다.`);
           // 은석님이 직접 이야기하시는 칸은 차례마다 쉰다. 그때마다 지휘한 세션을 깨우지 않는다
           told(REST_TOLD | (t.used > d.created_at ? TALK : 0));
@@ -426,7 +432,8 @@ export class Crew {
   }
   /** 차례를 끝내고 쉬는데 까닭이 보이지 않는가. 묻고 답을 기다리거나, 읽을 편지가 있거나, 도울 워커를 기다리는 것이면 그대로 둔다 */
   #resting(d: Dispatch, r: { state: string; since: number }, t: DeskTerm, now: number): boolean {
-    const still = (at: number, ms: number) => now - Math.max(at, d.created_at) > ms;
+    // 은석님이 방금 치셨거나 답을 보내시는 중이면 아직 쉬는 것이 아니다
+    const still = (at: number, ms: number) => now - Math.max(at, t.used, d.created_at) > ms;
     if (!(r.state === 'idle' ? still(r.since, REST) : r.state === 'window' ? still(r.since, ASKING) : r.state === 'program' && still(t.out, STILL))) return false;
     if (r.state === 'window') return true;
     return !this.#one('select 1 from mail where to_h=? and read_at is null', d.term)

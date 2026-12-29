@@ -209,6 +209,33 @@ test('열쇠 없는 연결도, 붙잡지 못한 오류도 서버를 끄지 못�
   } finally { await a.stop(); }
 });
 
+test('앱을 끄시면 서버는 남아도 판정을 부르지 않는다. 다시 켜시면 그때의 보고를 읽는다', async () => {
+  const bin = scratch('judge-'), calls = join(bin, 'calls'), n = () => (existsSync(calls) ? readFileSync(calls, 'utf8').length : 0), sid = 'seen-1';
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat > /dev/null\nprintf x >> '${calls}'\necho '${JSON.stringify({ structured_output: { title: '시험', items: [], plans: [], done: '', running: '' } })}'\n`, { mode: 0o755 });
+  const at = await free(), a = alone(at, [], { PATH: `${bin}:/usr/bin:/bin` }), claude = spawn('/bin/sleep', ['60'], { stdio: 'ignore' }), said: string[] = [];
+  const line = (o: object) => `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`, log = join(a.home, '.claude/projects/x', `${sid}.jsonl`);
+  const report = (text: string) => { said.push(line({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } })); writeFileSync(log, said.join('')); };
+  /** 맥 앱이 거는 줄 */
+  const open = async () => { const off = new AbortController(); await fetch(`http://127.0.0.1:${at}/shell/events`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: off.signal }); return () => off.abort(); };
+  try {
+    await wait(() => a.said().includes('ADE: http'), '서버가 뜸');
+    mkdirSync(join(a.home, '.claude/projects/x'), { recursive: true });
+    said.push(line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: '해줘' } }));
+    report('첫 보고입니다.');
+    writeFileSync(join(a.home, '.claude/sessions', `${claude.pid}.json`), JSON.stringify({ pid: claude.pid, sessionId: sid, cwd: a.home, name: '세션', status: 'idle', statusUpdatedAt: 1, entrypoint: 'cli', procStart: '1' }));
+    const quit = await open();
+    await wait(() => n() === 1, '첫 보고를 읽음');
+    quit();
+    await sleep(300);
+    report('앱을 끈 뒤의 보고입니다.');
+    await sleep(4500);
+    assert.equal(n(), 1);
+    const bye = await open();
+    await wait(() => n() === 2, '다시 켠 뒤에 읽음');
+    bye();
+  } finally { claude.kill(); await a.stop(); }
+});
+
 test('포트를 잡지 못하면 돌지 않고 끝난다', async () => {
   for (const bad of [1, 99999]) {
     const a = alone(bad);

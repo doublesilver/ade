@@ -269,11 +269,62 @@ test('이어 맡긴 일이 도는 칸은 앞 번호로 닫히지 않는다', asy
   assert.deepEqual(s.seen.closed, []);
 });
 
-test('은석님의 답을 기다리는 워커는 멈추지 않는다', async (t) => {
-  const s = await stage(t), w = await start(s, ['--spec', 'x']), stop = () => s.code([O, 'worker-stop', '--dispatch', w.dispatchId]);
-  for (const face of [{ state: 'window' as const }, { state: 'idle' as const, asks: 1 }]) { s.seen.rows.set(w.terminal, face); assert.equal(await stop(), 'worker_in_use'); }
-  s.seen.rows.set(w.terminal, { state: 'working' });
-  assert.equal(await stop(), '');
+test('은석님의 답을 기다리는 워커는 멈추지 않는다. 읽지 못한 보고는 읽고 나서 가린다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), term = s.terms.find((x) => x.id === w.terminal)!, stop = () => s.code([O, 'worker-stop', '--dispatch', w.dispatchId]), face = (r: object) => { s.seen.rows.set(w.terminal, r); };
+  for (const r of [{ state: 'window' }, { asks: 1 }, { maybe: '지울까요?' }, { unsure: true }, { state: 'cut', sid: 's' }]) { face(r); assert.equal(await stop(), 'worker_in_use', JSON.stringify(r)); }
+  // 알려 주기만 하는 명령은 확실한 것만 말한다. 짐작으로 「은석님을 기다린다」고 하면 지휘하는 세션이 헛되이 멈춘다
+  const show = async () => { const x = await s.ok([O, 'worker-show', '--dispatch', w.dispatchId]); return [x.waitingOnHuman, /은석님께 알리십시오/.test(x.next)]; };
+  face({ unsure: true, maybe: '지울까요?' });
+  assert.deepEqual(await show(), [undefined, false]);
+  face({ asks: 1, line: '지울까요?' });
+  assert.deepEqual(await show(), ['지울까요?', true]);
+  const after = async (then: () => unknown) => { face({ unsure: true }); s.seen.onRead = then; try { return await stop(); } finally { s.seen.onRead = () => {}; } };
+  assert.equal(await after(() => face({ asks: 1 })), 'worker_in_use', '읽어 보니 물음이 있다');
+  assert.equal(await after(() => { face({}); term.used = Date.now() + 1000; }), 'worker_in_use', '읽는 사이에 은석님이 치셨다');
+  term.used = 0;
+  assert.equal(await after(() => { face({}); s.seen.sure = false; }), 'worker_in_use', '목록을 못 읽으면 모른다');
+  s.seen.sure = true;
+  assert.deepEqual(s.seen.closed, []);
+  assert.equal(await after(() => face({ state: 'working' })), '');
+  assert.deepEqual(s.seen.closed, [w.terminal]);
+  // 읽는 사이에 보고가 오면 끝난 일이다. 칸을 닫지 않는다
+  const v = await start(s, ['--spec', 'y']);
+  s.seen.onRead = () => { s.crew().report(v.terminal, { outcome: 'succeeded', text: '끝' }, () => 'msg_x'); };
+  assert.equal(await s.code([O, 'worker-stop', '--dispatch', v.dispatchId]), 'dispatch_already_settled');
+  assert.deepEqual(s.seen.closed, [w.terminal]);
+});
+
+test('보고를 읽는 사이에 부른 쪽이 끊기면 워커의 칸을 닫지 않는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), end = (how: string) => [O, `worker-${how}`, '--dispatch', w.dispatchId], state = async () => (await s.ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, was = await state();
+  await s.cut(end('stop'));
+  assert.deepEqual([s.seen.closed, await state()], [[], was]);
+  await s.ok(done(w), { from: w.terminal });
+  await s.cut(end('release'));
+  assert.deepEqual([s.seen.closed, s.seen.read.length], [[], 2]);
+  assert.equal((await s.ok(end('release'))).state, 'released', '다시 부르면 된다');
+});
+
+test('끝난 워커의 칸은 마지막 보고를 읽고 나서 닫는다', async (t) => {
+  const s = await stage(t), w = await start(s, ['--spec', 'x']), face = (r: object) => { s.seen.rows.set(w.terminal, r); };
+  await s.ok(done(w), { from: w.terminal });
+  const after = async (then: () => unknown) => { face({ unsure: true }); s.seen.onRead = then; const r = await s.ok([O, 'worker-release', '--dispatch', w.dispatchId]); return r.reason ?? r.state; };
+  assert.match(await after(() => face({ asks: 1 })), /답을 기다리는 것이 있습니다/);
+  assert.match(await after(() => {}), /아직 읽지 못해/);
+  assert.match(await after(() => face({ maybe: '지울까요?' })), /있을 수 있습니다\(지울까요\?\)/);
+  assert.match(await after(() => face({ state: 'working' })), /아직 도는 것/);
+  assert.match(await after(() => face({ state: 'cut', sid: 's' })), /되살리실 수 있는 칸/);
+  const n = s.crew().follow(A, s.crew().dispatch(w.dispatchId), '하나 더', '이것도');
+  s.crew().abandon(n.id);
+  assert.match(await after(() => { face({}); s.crew().db.prepare("update dispatches set state='ready' where id=?").run(n.id); }), new RegExp(n.id), '읽는 사이에 이어 맡겼다');
+  s.crew().abandon(n.id);
+  assert.deepEqual([s.seen.closed, new Set(s.seen.read)], [[], new Set([w.terminal])]);
+  // 같은 대화가 다른 칸에 열려 있으면 되살릴 것이 없다
+  assert.equal(await after(() => face({ state: 'cut', sid: 's', twin: true })), 'released');
+  assert.deepEqual(s.seen.closed, [w.terminal]);
+  const v = await start(s, ['--spec', 'y']);
+  await s.ok(done(v), { from: v.terminal });
+  s.seen.onRead = (id) => { s.terms.splice(s.terms.findIndex((x) => x.id === id), 1); };
+  assert.equal((await s.ok([O, 'worker-release', '--dispatch', v.dispatchId])).state, 'already_released', '읽는 사이에 은석님이 닫으셨다');
 });
 
 test('보고 없이 차례를 끝낸 워커는 한 번 알린다. 기다리는 것이 있어 쉬는 것은 알리지 않는다', async (t) => {
@@ -307,8 +358,16 @@ test('보고 없이 차례를 끝낸 워커는 한 번 알린다. 기다리는 �
   await s.ok(done(h), { from: h.terminal });
   await mails(s, w.terminal);
   assert.equal((await tick()).length, 1);
+  // 답을 보내시는 중이면 아직 쉬는 것이 아니다. 보내지 못했으면 이야기하신 것도 아니다
+  const cell = s.terms.find((x) => x.id === w.terminal)!, again = async () => { s.seen.rows.set(w.terminal, { state: 'working' }); await tick(); rest(); };
+  await again();
+  cell.used = Date.now();
+  assert.deepEqual(await tick(), []);
+  cell.used = 0;
+  for (const n of [1, 1]) { assert.equal((await tick()).length, n); await again(); }
+  await tick();
   // 은석님이 직접 이야기하시는 칸은 차례마다 알리지 않는다
-  s.terms.find((x) => x.id === w.terminal)!.used = Date.now();
+  cell.used = Date.now() - 30_000;
   for (const n of [1, 0]) { s.seen.rows.set(w.terminal, { state: 'working' }); await tick(); rest(); assert.equal((await tick()).length, n); }
   assert.equal((await s.ok([O, 'worker-show', '--dispatch', w.dispatchId])).state, 'ready', '맡김은 열어 둔다');
 });

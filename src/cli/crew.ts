@@ -184,11 +184,11 @@ export function crewCommands(k: Kit): Commands {
     },
     'orchestration worker-stop': {
       use: `--dispatch <ctx_…> [--json]\n  일하는 중인 워커의 터미널을 닫고 할 일을 blocked 로 둡니다. 은석님이 직접 글을 치신 칸은 닫지 않습니다.`, flags: ['dispatch', 'from', 'reason'], pos: 'dispatch',
-      run: async (c) => { const d = await crew.stop((await mine(c)).id); return plain(c.flags, { dispatchId: d.id, taskId: d.task_id, state: d.state, processAction: 'closed', next: `orca orchestration worker-start --task ${d.task_id} --retry-of ${d.id}` }); },
+      run: async (c) => { const d = await crew.stop((await mine(c)).id, c.signal); return plain(c.flags, { dispatchId: d.id, taskId: d.task_id, state: d.state, processAction: 'closed', next: `orca orchestration worker-start --task ${d.task_id} --retry-of ${d.id}` }); },
     },
     'orchestration worker-release': {
       use: `--dispatch <ctx_…> [--json]\n  끝난 워커의 터미널을 닫습니다. 은석님이 이어 쓰시거나 아직 도는 것이 있으면 남겨 두고 retained 로 답합니다.`, flags: ['dispatch', 'from'], pos: 'dispatch',
-      run: async (c) => { const d = await mine(c), r = await crew.release(d.id); return plain(c.flags, { dispatchId: d.id, ...r, processAction: r.state === 'released' ? 'closed' : 'none' }); },
+      run: async (c) => { const d = await mine(c), r = await crew.release(d.id, c.signal); return plain(c.flags, { dispatchId: d.id, ...r, processAction: r.state === 'released' ? 'closed' : 'none' }); },
     },
     'orchestration worker-abandon': {
       use: `--dispatch <ctx_…> [--json]\n  맡긴 것을 거둡니다. 세션은 그대로 둡니다.`, flags: ['dispatch', 'from', 'reason'], pos: 'dispatch',

@@ -190,6 +190,16 @@ export function missed(last: Report): Item[] {
   return settleAll(asks.map((q) => ({ ask: sentence(q), quote: q, kind: '선택', recommend: '', options: [], notes: [], deadline: '' })), [last], []);
 }
 
+/** 묻거나 부탁하는 줄로 볼 만한 말. 넓게 잡는다 */
+export const ASKING = /[?？]["'”」』)*\s]*$|까요|나요|니까|겠어요|할지|셔야|주세요|주십시오|주시|주실|바랍니다|부탁|승인|허락|결정|정하|골라|고르|여쭙|기다리|말씀|필요합니다/;
+/** 판정 없이 글만 훑어 찾은, 물음으로 보이는 마지막 문장. 이미 물음으로 잡힌 것(found)은 하나씩 빼고 본다. 없으면 ''. 판정이 실패한 보고에만 기대므로 놓치기보다 헛잡는 쪽을 고른다 */
+export function posed(text: string, found: Item[] = []): string {
+  const taken = found.flatMap((i) => sentences(i.said)).map(flat);
+  return sentences(text).findLast((q) => { const n = taken.indexOf(flat(q)); if (n >= 0) taken.splice(n, 1); return n < 0 && ASKING.test(q) && !NOT_MINE.test(q); }) ?? '';
+}
+/** 그 문장으로 여쭌 것이 그 뒤에 카드에 올랐는가. 「이대로 진행할까요?」처럼 풀어 써야 아는 물음은 문장이 같아도 다른 일일 수 있다 */
+export const raised = (q: string, items: Item[]): boolean => items.some((i) => !gist(i.ask, i.said).length && sentences(i.said).some((s) => flat(s) === flat(q)));
+
 /** 화면이 여러 줄을 붙여 넣으면 앞뒤에 표시가 붙고, 그림은 맨 앞으로 옮겨진다 */
 const rowsOf = (text: string) => text.replace(LEAD.trim(), '\n').replace(PASTED, '\n').replace(/\[Image #\d+\]/g, '').split('\n').map((l) => l.trim());
 /** 앞서 보여 드린 물음 가운데, 그 뒤에 하신 말씀(차례대로)으로 정하신 것이 똑똑하지 않은 것. 단추로 고르신 것은 정해졌고, 「아직 답하지 않았습니다」 아래에 적힌 것(held)은 정하지 않으셨다. 나머지(ask)는 말씨를 읽어야 안다 */

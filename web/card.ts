@@ -117,7 +117,7 @@ export class CardView {
   }
   get card(): Card | null { return this.#card; }
   /** 시각만 흐른 것은 다시 그리지 않는다 */
-  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.report, c.origin.length, c.items]);
+  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.maybe, c.report, c.origin.length, c.items]);
   /** 글자를 치는 중인가. 이때 다시 그리면 조합하던 한글과 초점을 잃는다 */
   get typing(): boolean { return this.held || (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement) && !this.#bare); }
   /** 보이는 칸에 쓰시던 것이 있는가. 창이 떠 있는 동안은 답 칸이 없다 */
@@ -264,6 +264,7 @@ export class CardView {
       ...(c.unread ? [el('p', { class: 'warn' }, `보고가 많아 앞쪽 ${c.unread}개는 읽지 못했습니다. 그 안의 물음은 여기에 없습니다.`)] : []),
       ...(c.by === 'pending' ? [el('p', {}, '보고를 읽고 있습니다. 몇 초 뒤 정리됩니다.')] : []),
       ...(c.by === 'failed' ? [el('p', { class: 'warn' }, '요약하지 못했습니다. 답할 것이 있는지 원문에서 확인해 주세요.')] : []),
+      ...(c.maybe && (c.by === 'model' || c.by === 'none') ? [el('p', { class: 'warn' }, `앞 보고를 요약하지 못했습니다. 이런 물음이 있었을 수 있습니다: 「${c.maybe}」`)] : []),
       ...(c.plans.length ? [el('section', { class: 'plan' }, el('h3', {}, '답을 기다리지 않고 하겠다고 한 일'), ...c.plans.map((p) => el('p', {}, `“${plain(p)}”`)))] : []),
       ...(picker ? [picker.list] : c.items.length ? [el('ol', { class: 'items' }, ...c.items.map((i) => this.#item(c, i, pick, marks, attach)))] : []),
       ...(facts.length ? [el('ul', { class: 'facts' }, ...facts)] : []),

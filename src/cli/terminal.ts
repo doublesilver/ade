@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launching, speaks } from '../agents.ts';
-import type { DeskTerm } from '../desk.ts';
+import { stays, type DeskTerm } from '../desk.ts';
 import { clean } from '../mail.ts';
 import { inTurn, squeeze } from '../prompt.ts';
 import { pick, treeAt, type Tree } from '../trees.ts';
@@ -34,15 +34,26 @@ export function terminalCommands(k: Kit): Commands {
   const own = (c: Call, id: string, what: string) => {
     if (id !== c.from && crew.openedBy(id) !== c.from) throw new Fail('not_your_terminal', `${id} 은 이 세션이 연 터미널이 아니라 ${what} 수 없습니다. 은석님이 앱에서 하시도록 말씀드리십시오.`);
   };
-  /** 닫아도 되는가 */
-  const closable = async (c: Call, t: DeskTerm) => {
-    own(c, t.id, '닫을');
-    if (!await room.sure()) throw new Fail('terminal_busy', '닫지 않았습니다: 세션 목록을 읽지 못해 일하는 중인지 모릅니다.');
-    const d = crew.workerAt(t.id), r = room.row(t.id), held = (why: string) => new Fail('terminal_busy', `닫지 않았습니다: ${why}. 앱은 도는 세션을 스스로 닫지 않습니다. 은석님께 여쭈십시오.`);
-    if (d && t.id !== c.from) throw new Fail('terminal_busy', `${d.id} 를 맡아 일하는 워커입니다. orca orchestration worker-stop 이나 worker-release 를 쓰십시오.`);
-    if (t.used) throw held('은석님이 직접 글을 치신 칸입니다');
-    if (r?.state === 'window' || r?.asks) throw held('은석님의 답을 기다리는 것이 있습니다');
-    if (t.id !== c.from && (!r || ['working', 'background', 'starting'].includes(r.state))) throw held('아직 일하고 있습니다');
+  /** 닫아도 되는가. 여럿이면 모두 되어야 한다 */
+  const closable = async (c: Call, ts: DeskTerm[]) => {
+    for (const t of ts) own(c, t.id, '닫을');
+    const blind = () => new Fail('terminal_busy', '닫지 않았습니다: 세션 목록을 읽지 못해 일하는 중인지 모릅니다.'), held = (why: string) => new Fail('terminal_busy', `닫지 않았습니다: ${why}. 앱은 도는 세션을 스스로 닫지 않습니다. 은석님께 여쭈십시오.`);
+    const look = async () => {
+      const now = await mail.live();
+      for (const { id } of ts) {
+        const d = crew.workerAt(id), r = room.row(id);
+        if (d && id !== c.from) throw new Fail('terminal_busy', `${d.id} 를 맡아 일하는 워커입니다. orca orchestration worker-stop 이나 worker-release 를 쓰십시오.`);
+        if (now.get(id)?.used) throw held('은석님이 직접 글을 치신 칸입니다');
+        if (id !== c.from && (!r || ['working', 'background', 'starting'].includes(r.state))) throw held('아직 일하고 있습니다');
+      }
+    };
+    if (!await room.sure()) throw blind();
+    await look();
+    // 보고를 읽느라 기다린 사이에 은석님이 손대셨거나 다시 일할 수 있다
+    if ((await Promise.all(ts.map((t) => room.read(t.id, c.signal)))).includes(false)) throw blind();
+    await look();
+    const why = ts.map((t) => stays(room.row(t.id))).find(Boolean);
+    if (why) throw held(why);
   };
   /** 셸에 쳐서 세션을 띄운 터미널. 아직 앞에 나서지 않았어도 그 뒤에 친 글은 그 세션이 읽는다 */
   const summoned = new Set<string>();
@@ -263,9 +274,16 @@ export function terminalCommands(k: Kit): Commands {
       run: async (c) => {
         if (c.flags.all || c.flags.worktree) throw bad('한꺼번에 닫는 것은 받지 않습니다. 닫을 터미널을 --terminal 로 하나씩 적으십시오.');
         const t = await target(c), all = c.flags.tab ? [...(await mail.live()).values()].filter((x) => x.tab === t.tab) : [t];
-        for (const x of all) await closable(c, x);
-        // 자기를 먼저 닫으면 나머지를 닫을 수 없다
-        for (const x of all.sort((a, b) => Number(a.id === c.from) - Number(b.id === c.from))) await room.close(x.id);
+        await closable(c, all);
+        // 자기를 먼저 닫으면 나머지를 닫을 수 없다. 하나를 닫는 사이에 다음 칸이 달라질 수 있어 그때마다 다시 본다
+        let shut = 0;
+        for (const x of all.sort((a, b) => Number(a.id === c.from) - Number(b.id === c.from))) {
+          // 그사이 은석님이 직접 닫으신 칸은 닫을 것이 없다
+          if (shut && await room.sure() && !(await mail.live()).has(x.id)) continue;
+          if (shut) await closable(c, [x]).catch((e: Fail) => { throw new Fail(e.code, `${e.message} 이 탭의 다른 칸 ${shut}개는 이미 닫았습니다.`); });
+          await room.close(x.id);
+          shut++;
+        }
         return wrap(c.flags, { close: { handle: t.id, tabId: t.tab, ptyKilled: true, closeMode: c.flags.tab ? 'tab' : 'pane' } }, `Closed terminal ${t.id}`);
       },
     },

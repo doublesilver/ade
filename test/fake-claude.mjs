@@ -70,7 +70,7 @@ function submit(t) {
   doing = setTimeout(() => {
     // 워커 지시서를 받으면 적힌 번호로 직접 보고한다
     const job = /할 일 번호 (task_\w+), 맡김 번호 (ctx_\w+)/.exec(t);
-    if (job && t.includes('보고까지')) { say('했습니다'); return execFile('orca', ['orchestration', 'send', '--type', 'worker_done', '--subject', '끝', '--body', `여기서 했습니다: ${process.cwd()}`, '--task-id', job[1], '--dispatch-id', job[2], '--outcome', 'succeeded'], (e, _o, err) => { print(`보고: ${e ? err : '됨'}`); mark('idle'); }); }
+    if (job && t.includes('보고까지')) { say('했습니다'); return report(['orchestration', 'send', '--type', 'worker_done', '--subject', '끝', '--body', `여기서 했습니다: ${process.cwd()}`, '--task-id', job[1], '--dispatch-id', job[2], '--outcome', 'succeeded'], (how) => { print(`보고: ${how}`); mark('idle'); }); }
     if (t.startsWith('골라 ')) {
       wipe();
       asking = Object.assign(new Ask(JSON.parse(t.slice(3))), { id: `toolu_${randomUUID()}` });
@@ -89,6 +89,14 @@ function submit(t) {
     // 진짜는 보고를 적고 0.3초는 지나야 다음 말씀을 적는다(2,327건에서 잰 가장 짧은 사이)
     if (queue.length) setTimeout(() => submit(queue.shift()), 300);
   }, t.includes('아주 천천히') ? 5000 : t.includes('천천히') ? 1500 : 60);
+}
+/** 서버가 다시 켜지는 틈에 끊기면, 오류에 적힌 대로 됐는지 보고 다시 한다 */
+function report(args, done, left = 6) {
+  execFile('orca', args, (e, _o, err) => {
+    if (!e || !left || !err.includes('runtime_unavailable')) return done(e ? err : '됨');
+    const id = /request-show --request (\S+)/.exec(err)?.[1] ?? '', again = () => setTimeout(() => report(args, done, left - 1), 500);
+    execFile('orca', ['orchestration', 'request-show', '--request', id], (_e, out) => (out.includes('completed') ? done('됨') : again()));
+  });
 }
 /** 방금 붙여 넣은 글에서 그림 줄을 뗀다 */
 function attach() {

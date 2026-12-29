@@ -219,6 +219,81 @@ test('오르카에서 닫으신 세션은 「닫은 세션」에 올라와 여�
   assert.deepEqual([row(t)!.sid, row(t)!.name, hub.view.closed.map((x) => x.term)], [MOVED, c.name, ['other_s-short']]);
 });
 
+test('칸을 닫기 전에는 앱을 꺼 두셨어도 그 대화의 보고만 읽는다. 끝내 못 읽으면 모른다고 남긴다', async () => {
+  const { sys } = await import('../src/live.ts'), { deps } = await import('../src/cards.ts'), { ask } = deps, usual = sys.judgeFor, [a, b] = await Promise.all([r.claude(), r.claude()]), asked: string[] = [];
+  deps.seen = () => false;
+  deps.ask = (text) => { asked.push(text); return ask(text); };
+  try {
+    await say(a, '이것을 하고 물어봐');
+    await say(b, '저것을 하고 알려줘');
+    await wait(() => [a, b].every((t) => row(t)?.unsure && row(t)?.state === 'idle'), '못 읽은 보고 둘');
+    await hub.latest();
+    assert.deepEqual(asked, []);
+    assert.equal(await hub.read(a), true);
+    assert.deepEqual([row(a)!.unsure, row(a)!.asks, row(b)!.unsure, asked.length], [false, 2, true, 1]);
+    // 판정이 돌아오지 않으면 정해 둔 만큼만 기다린다
+    let free = () => {};
+    deps.ask = (text) => new Promise((ok) => { free = () => ok(ask(text)); });
+    sys.judgeFor = 700;
+    const from = Date.now();
+    assert.equal(await hub.read(b), true);
+    assert.ok(row(b)!.unsure && Date.now() - from < 5000, `${Date.now() - from}ms`);
+    sys.judgeFor = usual;
+    free();
+    await hub.read(b);
+    assert.deepEqual([row(b)!.unsure, row(b)!.asks], [false, 0]);
+  } finally { Object.assign(deps, { ask, seen: () => true }); sys.judgeFor = usual; }
+});
+
+test('답을 넣는 동안에는 은석님이 쓰시는 칸이다', async () => {
+  // 답하신 물음은 카드에서 먼저 내려가고 세션은 아직 쉬고 있다. 그 틈에 다른 세션이 닫으면 답이 사라진다
+  const term = await r.claude(), used = async () => (await hub.desk.list()).find((x) => x.id === term)!.used, { type } = terms, seen: number[] = [];
+  assert.equal(await used(), 0);
+  terms.type = async (id, d) => { if (id === term) seen.push(await used()); return type(id, d); };
+  try { assert.equal((await say(term, '일을 해 줘')).how, 'sent'); } finally { terms.type = type; }
+  assert.ok(seen.length && seen.every(Boolean), String(seen));
+  // 넣지 못했으면 쓰신 칸이 아니다
+  const other = await r.claude();
+  await say(other, '창 띄워');
+  await wait(() => row(other)?.state === 'window', '창');
+  const was = (await hub.desk.list()).find((x) => x.id === other)!.used;
+  assert.equal((await say(other, '승인합니다')).how, 'refused');
+  assert.equal((await hub.desk.list()).find((x) => x.id === other)!.used, was);
+});
+
+test('앱을 꺼 두신 사이의 물음은 다시 보실 때 몰아서 알리지 않는다. 잠깐 끊긴 것이면 알린다', async () => {
+  const { sys } = await import('../src/live.ts'), { deps } = await import('../src/cards.ts'), usual = sys.darkFor, term = await r.claude(), told = () => heard.filter((p) => p.ev === 'notify' && p.path === `/s/${term}`).length;
+  const away = async (text: string) => {
+    deps.seen = () => false;
+    await say(term, text);
+    await wait(() => row(term)?.maybe === '알림을 켤까요?', '읽지 못한 물음');
+    assert.deepEqual([row(term)!.asks, row(term)!.unsure, card(term)!.lane], [0, true, '읽는 중']);
+    const { maybe, unsure } = (await hub.close(term, false))!;
+    assert.deepEqual([maybe, unsure], ['알림을 켤까요?', true], '닫기 전에 보여 드린다');
+    deps.seen = () => true;
+    await wait(() => row(term)?.asks === 2 && !row(term)!.maybe, '물음');
+    await hub.latest();
+  };
+  try {
+    sys.darkFor = 0;
+    await away('앱을 끈 사이 물어봐');
+    assert.equal(told(), 0);
+    await say(term, '다시 켠 뒤 물어봐');
+    await wait(told, '새 물음');
+    sys.darkFor = usual;
+    await away('줄이 잠깐 끊긴 사이 물어봐');
+    assert.equal(told(), 2);
+    // 창은 읽지 않아도 안다. 받을 화면이 없을 때 알린 것으로 치면 다시 붙어도 모르신다
+    deps.seen = () => false;
+    await say(term, `골라 ${JSON.stringify([{ question: '어느 쪽으로 할까요?', header: '방향', options: [{ label: '왼쪽' }, { label: '오른쪽' }] }])}`);
+    await wait(() => card(term)?.by === 'window', '창');
+    await hub.latest();
+    assert.equal(told(), 2);
+    deps.seen = () => true;
+    await wait(() => told() === 3, '다시 붙은 뒤의 알림');
+  } finally { deps.seen = () => true; sys.darkFor = usual; }
+});
+
 test('켜기 전부터 있던 물음은 늦게 읽혀도 알리지 않고, 그 뒤의 새 물음만 알린다', async () => {
   const { sys } = await import('../src/live.ts'), { Hub } = await import('../src/hub.ts'), sid = randomUUID(), from = heard.length;
   const line = (o: object) => `${JSON.stringify({ timestamp: new Date(Date.now() - 3600_000).toISOString(), ...o })}\n`;
@@ -240,4 +315,36 @@ test('켜기 전부터 있던 물음은 늦게 읽혀도 알리지 않고, 그 �
   // 아직 읽지 못한 세션이 있으면 「기다리는 것 없음」이라고 하지 않는다
   const h = new Hub(terms), reading = seen(term)[0], count = (...cards: typeof reading[]) => { h.board = { cards, error: '' }; return h.count; };
   assert.deepEqual([count(), count(reading), count(reading, card(term)!), count({ ...reading, key: 'v4:판정 중' })], [0, -1, 1, 0]);
+});
+
+test('판정이 실패했던 보고도 쉬는 때가 지났으면 칸을 닫기 앞에서 다시 읽고, 부른 쪽이 끊기면 그만 기다린다', async () => {
+  const { deps } = await import('../src/cards.ts'), { ask } = deps, real = Date.now, term = await r.claude(), face = () => [row(term)!.asks, row(term)!.unsure, row(term)!.maybe];
+  let n = 0, free = () => {};
+  deps.seen = () => false;
+  deps.ask = async () => { n++; throw new Error('한도'); };
+  try {
+    r.write('reply.txt', '크롤러를 운영에 배포할까요?\n\n그동안 이것을 합니다.\n- 하나\n- 둘\n- 셋');
+    await say(term, '점검해 줘');
+    await wait(() => row(term)?.unsure && row(term)?.state === 'idle', '못 읽은 보고');
+    for (let i = 0; i < 2; i++) assert.equal(await hub.read(term), true);
+    assert.deepEqual([n, ...face()], [1, 0, false, '크롤러를 운영에 배포할까요?'], '쉬는 동안에는 다시 부르지 않는다');
+    // 앞 보고를 읽지 못한 채 다음 일을 마쳐도, 한꺼번에 정리할 때 닫지 않는다
+    rmSync(join(r.home, 'reply.txt'));
+    deps.ask = (text) => (text.includes('다른 일') ? ask(text) : Promise.reject(new Error('한도')));
+    await say(term, '다른 일은 어떻게 됐어?');
+    await wait(() => row(term)?.state === 'idle' && card(term)?.report.includes('다른 일'), '다음 보고');
+    await hub.read(term);
+    assert.deepEqual([card(term)!.lane, ...face()], ['끝남', 0, false, '크롤러를 운영에 배포할까요?']);
+    assert.equal((await hub.close(term, false, true))?.maybe, '크롤러를 운영에 배포할까요?');
+    deps.ask = (text) => new Promise((ok) => { free = () => ok(ask(text)); });
+    Date.now = () => real() + 120_000;
+    const stop = new AbortController(), from = real(), reading = hub.read(term, stop.signal);
+    setTimeout(() => stop.abort(), 700);
+    assert.equal(await reading, false);
+    assert.ok(real() - from < 10_000 && row(term)!.unsure, `${real() - from}ms`);
+    deps.ask = ask;
+    free();
+    assert.equal(await hub.read(term), true);
+    assert.deepEqual(face(), [1, false, '']);
+  } finally { Date.now = real; Object.assign(deps, { ask, seen: () => true }); }
 });

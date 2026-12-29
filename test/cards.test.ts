@@ -9,7 +9,7 @@ import { simple } from './rig.ts';
 import { scratch } from './scratch.ts';
 
 process.env.GYEOLJAE_STATE = scratch();
-const { board, deps, judgeInput, order, putKeys, toCard } = await import('../src/cards.ts');
+const { board, deps, judgeInput, order, putKeys, toCard, want } = await import('../src/cards.ts');
 const { settleAll } = await import('../src/check.ts');
 const { sys } = await import('../src/live.ts');
 const { answered, put } = await import('../src/state.ts');
@@ -103,8 +103,8 @@ test('물음 뒤에 보고가 아무리 쌓여도 물음은 판정에 들어가�
 });
 
 test('앞 보고의 줄임말은 참고 칸으로 넘긴다', () => {
-  const g = { ...d('이머니 송금 여부는 그대로 은석님 확인을 기다리고 있습니다.'), before: [{ at: T - 9, text: '이머니 639,200원은 이미 송금하셨는지 알려 주십시오.' }] };
-  assert.match(judgeInput(g).text, /^\[참고[^\n]*\]\n이머니 639,200원은 이미 송금하셨는지/);
+  const g = { ...d('이머니 송금 여부는 그대로 은석님 확인을 기다리고 있습니다.'), before: [{ at: T - 9, text: '이머니 123,400원은 이미 송금하셨는지 알려 주십시오.' }] };
+  assert.match(judgeInput(g).text, /^\[참고[^\n]*\]\n이머니 123,400원은 이미 송금하셨는지/);
   const many = { ...g, before: Array.from({ length: 9 }, (_, i) => ({ at: T - 9 + i, text: `${i}번 매장을 켤까요?` })) };
   assert.deepEqual(judgeInput(many).text.match(/\d번 매장/g)?.sort(), [3, 4, 5, 6, 7, 8].map((i) => `${i}번 매장`), '참고로는 가까운 것만 넘긴다');
 });
@@ -195,21 +195,79 @@ test('긴 보고의 가운데에 있는 물음도 넘기고, 못 넣으면 카�
   assert.equal((await done(d(long('이것도 할까요?\n'.repeat(400))))).unread, 1);
 });
 
-test('한꺼번에 부르는 판정은 다섯까지고, 실패하면 1분은 쉰다', async () => {
-  let now = 0, most = 0, n = 0;
-  deps.ask = async () => { n++; most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); now--; throw new Error('한도'); };
-  const gs = Array.from({ length: 12 }, (_, i) => d(`동시 보고 ${i}`));
-  for (const g of gs) toCard(s('idle'), g);
-  await new Promise((r) => setTimeout(r, 80));
-  assert.deepEqual([most, n], [5, 12]);
-  for (const g of gs) toCard(s('idle'), g);
+/** 그만큼(분) 지난 뒤로 치고 해 본다 */
+const after = async <R>(min: number, f: () => R | Promise<R>): Promise<R> => { const real = Date.now; Date.now = () => real() + min * 60_000; try { return await f(); } finally { Date.now = real; } };
+/** 판정이 지금 맡긴 것까지만 끝나기를 기다린다 */
+const beat = () => new Promise((r) => setImmediate(r));
+/** 몇 번을 한꺼번에 몇 개까지 불렀는지 센다 */
+function count(answer: (text: string) => Promise<Verdict>) {
+  const c = { n: 0, now: 0, most: 0, texts: [] as string[] };
+  deps.ask = async (text) => { c.n++; c.texts.push(text); c.most = Math.max(c.most, ++c.now); await null; try { return await answer(text); } finally { c.now--; } };
+  return c;
+}
+const many = (name: string, n = 12) => Array.from({ length: n }, (_, i) => d(`${name} ${i}번`)), look = (gs: Digest[]) => gs.map((g) => toCard(s('idle'), g).by);
+const refuse = async () => { throw new Error('한도'); };
+
+test('한꺼번에 부르는 판정은 다섯까지다', async () => {
+  const c = count(async () => verdict()), gs = many('동시 보고');
+  look(gs);
   await settle();
-  assert.equal(n, 12);
+  assert.deepEqual([c.most, c.n, new Set(look(gs))], [5, 12, new Set(['model'])]);
+});
+
+test('무엇을 맡겨도 실패하면 모두 쉬고 하나씩만 다시 해 본다. 하루를 막혀 있어도 수십 번이다', async () => {
+  const c = count(refuse), gs = many('막힌 보고');
+  look(gs);
+  await settle();
+  assert.equal(c.n, 5);
+  assert.deepEqual(new Set(look(gs)), new Set(['failed']), '부르지 않은 것도 「읽는 중」이라 하지 않는다');
+  await settle();
+  assert.equal(c.n, 5);
+  // 잠깐 끊긴 것이면 1분 뒤에 바로 안다
+  c.most = 0;
+  await after(1.1, async () => { look(gs); await beat(); look(gs); await beat(); });
+  assert.deepEqual([c.n, c.most], [6, 1]);
+  for (let m = 2; m <= 1440; m++) await after(m, async () => { look(gs); await beat(); });
+  assert.ok(c.n > 40 && c.n < 70 && c.most === 1, `하루에 ${c.n}번, 한꺼번에 ${c.most}개`);
+  // 쉬는 동안 지나간 보고는 나중에도 부르지 않는다
+  await after(1441, () => look(many('지나간 보고', 40)));
+  const ok = count(async () => verdict()), now = many('지금 보고');
+  await after(1500, async () => {
+    assert.equal(look(now).filter((by) => by === 'pending').length, 1, '하나로 먼저 해 본다');
+    await settle();
+    look(now);
+    await settle();
+    assert.deepEqual([new Set(look(now)), ok.n, ok.texts.some((t) => t.includes('지나간'))], [new Set(['model']), 12, false]);
+  });
+});
+
+test('글 하나가 늘 실패해도 그것만 드물게 다시 하고 나머지는 바로 읽는다', async () => {
+  const bad = d('읽히지 않는 보고'), c = count(async (text) => (text.includes('읽히지 않는') ? refuse() : verdict()));
+  let last = 0;
+  for (let m = 0; m <= 1440; m++) await after(m, async () => { const n = c.n; look([bad]); await beat(); if (c.n > n) last = m; });
+  assert.ok(c.n > 20 && c.n < 35, `하루에 ${c.n}번`);
+  await after(last + 1, async () => { assert.deepEqual(look([d('새 보고')]), ['pending']); await settle(); assert.deepEqual(look([d('새 보고'), bad]), ['model', 'failed']); });
+});
+
+test('카드를 볼 화면이 없는 동안에는 부르지 않고, 다시 보시면 그때의 보고만 읽는다', async () => {
+  const c = count(async () => verdict()), old = many('안 보실 때의 보고'), now = many('돌아와 보신 보고', 3);
+  // 줄이 남은 채로 끄셔도 거기서 멈춘다
+  look(old);
+  deps.seen = () => false;
+  try {
+    await settle();
+    assert.equal(c.n, 5, '이미 맡긴 것까지만');
+    assert.deepEqual(look(now), ['pending', 'pending', 'pending']);
+    await settle();
+    assert.equal(c.n, 5);
+  } finally { deps.seen = () => true; }
+  look(now);
+  await settle();
+  assert.deepEqual([look(now), c.n], [['model', 'model', 'model'], 8]);
 });
 
 test('판정이 바로 오류를 내도, 저장을 못 해도 다음 판정이 이어진다', async () => {
-  deps.ask = () => { throw new Error('바로 오류'); };
-  for (let i = 0; i < 7; i++) await done(d(`바로 오류 ${i}`));
+  for (let i = 0; i < 8; i++) { deps.ask = i % 4 === 3 ? async () => verdict() : () => { throw new Error('바로 오류'); }; await done(d(`바로 오류 ${i}`)); }
   chmodSync(process.env.GYEOLJAE_STATE!, 0o500);
   deps.ask = async () => verdict(raw);
   try { assert.equal((await done(d('저장이 안 되는 때. 운영에 배포할까요?'))).by, 'model'); } finally { chmodSync(process.env.GYEOLJAE_STATE!, 0o700); }
@@ -237,6 +295,170 @@ function chat(sid: string, more: Partial<Session> = {}) {
 }
 const Q = '크롤러를 운영에 배포할까요?', W = '문구를 바꿀까요?', of = (c: ReturnType<typeof toCard>) => [c.lane, ...c.items.map((i) => i.said)];
 const partly = `2. 「${W}」 → 진행\n\n${HOLD}\n1. 「${Q}」`;
+
+test('읽지 못한 보고는 모르는 것으로 적고, 물음이 있어 보이면 그 문장을 적어 둔다', async () => {
+  const c = chat('못 읽은 물음'), face = (x: ReturnType<typeof toCard>) => [x.by, x.items.length, x.unsure, x.maybe], look = async () => face(await c.see()), unseen = async (f: () => Promise<void>) => { deps.seen = () => false; try { await f(); } finally { deps.seen = () => true; } };
+  c.human('해줘');
+  await unseen(async () => {
+    c.miss('준비를 마쳤습니다.');
+    assert.deepEqual(await look(), ['pending', 0, true, '']);
+    c.miss(`준비를 마쳤습니다. ${Q}`);
+    assert.deepEqual(await look(), ['pending', 0, true, Q]);
+  });
+  assert.deepEqual(await look(), ['model', 1, false, ''], '읽고 나면 물음은 카드에 있다');
+  await unseen(async () => {
+    c.miss('그동안 로그를 정리했습니다.');
+    assert.deepEqual(await look(), ['pending', 0, true, `준비를 마쳤습니다. ${Q}`], '앞서 보여 드린 물음은 새 보고를 읽을 때까지 남은 것으로 친다');
+    c.human('다른 일부터 해줘');
+    c.miss('다른 일을 마쳤습니다.');
+    assert.deepEqual(await look(), ['pending', 0, true, ''], '앞 물음을 정하셨는지도 모른다');
+    // 칸을 닫아도 되는지 가릴 때는 볼 화면이 없어도 그 대화만, 그동안만 읽는다
+    const other = chat('다른 대화');
+    other.human('해줘');
+    other.miss(`이것도 마쳤습니다. ${W}`);
+    want('못 읽은 물음', 5000);
+    assert.deepEqual([face(await c.rest()), face(await other.see())], [['model', 0, false, ''], ['pending', 0, true, W]]);
+    want('못 읽은 물음', 0);
+    c.miss('하나 더 마쳤습니다.');
+    assert.deepEqual(await look(), ['pending', 0, true, '']);
+  });
+  // 판정이 막혔을 때도 같다. 직접 치우신 것은 더 따지지 않는다
+  const x = chat('막힌 물음');
+  x.human('해줘');
+  deps.ask = async () => { throw new Error('한도'); };
+  x.miss(`막혔습니다. ${Q}`);
+  const card = await x.see();
+  assert.deepEqual(face(card), ['failed', 0, false, Q]);
+  dismiss(card.key, '이미 처리함');
+  assert.equal((await x.see()).maybe, '');
+  // 다른 세션이 읽는 오류 말에도 실린다
+  const y = chat('긴 물음');
+  y.human('해줘');
+  y.miss(`\x1b]0;제목\x07\t${'아주 '.repeat(100)}긴 물음입니까?`);
+  deps.ask = refuse;
+  const long = (await y.see()).maybe;
+  assert.ok(long.length > 100 && long.length <= 161 && !/\p{Cc}/u.test(long), JSON.stringify(long));
+  deps.ask = simple();
+  await done(d('풀렸습니다.'));
+});
+
+/** 물음이 가운데에 있어, 판정이 실패하면 글만 훑어야 보이는 보고 */
+const middle = (what: string) => `${what}\n${Q}\n\n그동안 이것을 합니다.\n- 하나\n- 둘\n- 셋`, whole = (c: ReturnType<typeof toCard>) => [c.lane, c.by, c.items.map((i) => i.said), c.unsure, c.maybe];
+/** 그 말이 든 글만 읽히고 나머지는 실패한다 */
+const only = (word: string) => { deps.ask = async (text) => (text.includes(word) ? simple()(text) : refuse()); };
+
+test('앞 보고를 판정하지 못한 채 다음 말씀을 하셨으면, 이번 보고를 읽었어도 물음이 있었을 수 있다고 남긴다', async () => {
+  const c = chat('지나온 실패');
+  c.human('해줘');
+  deps.ask = refuse;
+  c.miss(middle('준비했습니다.'));
+  assert.deepEqual(whole(await c.see()), ['답할 것', 'failed', [], false, Q]);
+  only('다른 일을 마쳤습니다');
+  c.human('다른 일부터 해줘');
+  c.miss('다른 일을 마쳤습니다.');
+  assert.deepEqual(whole(await c.rest()), ['끝남', 'model', [], false, Q]);
+  // 이번 것까지 판정하지 못했으면 이번 보고에서 찾은 문장이 먼저이고, 없으면 앞의 것이 남는다
+  c.miss('하나 더 했습니다.');
+  deps.ask = refuse;
+  assert.deepEqual(whole(await c.see()), ['답할 것', 'failed', [], false, Q]);
+  c.miss(`하나 더 했습니다.\n${W}\n- 하나\n- 둘\n- 셋`);
+  assert.deepEqual(whole(await c.see()), ['답할 것', 'failed', [], false, W]);
+  // 쉬는 때가 지나면 다시 읽는다. 읽는 동안은 모르는 것이고, 읽히면 물음이 돌아온다
+  deps.ask = simple();
+  c.fate('미룸');
+  await after(2, async () => {
+    assert.equal(toCard(c.me, c.g).unsure, true);
+    assert.deepEqual(whole(await c.rest()), ['답할 것', 'model', [W, Q], false, '']);
+  });
+  // 직접 치우신 보고는 다음 말씀 뒤에도 따지지 않는다
+  const x = chat('치운 실패');
+  x.human('해줘');
+  deps.ask = refuse;
+  x.miss(middle('다 됐습니다.'));
+  dismiss((await x.see()).key, '이미 처리함');
+  only('또 다른 일을 마쳤습니다');
+  x.human('다른 일부터 해줘');
+  x.miss('또 다른 일을 마쳤습니다.');
+  assert.deepEqual(whole(await x.rest()), ['끝남', 'model', [], false, '']);
+});
+
+test('판정하지 못한 보고의 끝 물음에만 답하셨으면, 가운데 물음은 있었을 수 있다고 남긴다', async () => {
+  const c = chat('가운데 물음');
+  c.human('해줘');
+  deps.ask = refuse;
+  c.miss(`${middle('가운데를 준비했습니다.')}\n\n${W}`);
+  await c.see();
+  only('문구를 바꿨습니다');
+  c.fate('정함');
+  c.human('문구는 바꿔줘');
+  c.miss('문구를 바꿨습니다.');
+  const card = await c.rest();
+  assert.deepEqual([whole(card), card.closed], [['끝남', 'model', [], false, Q], [W]]);
+  deps.ask = simple(true);
+  c.fate((ask) => (ask.includes(Q) ? '미룸' : '정함'));
+  await after(3, async () => {
+    assert.deepEqual(whole(toCard(c.me, c.g)), ['끝남', 'model', [], true, Q], '이번 보고는 읽었어도, 앞 보고를 다시 읽는 동안은 모르는 것이다');
+    assert.deepEqual(whole(await c.rest()), ['답할 것', 'model', [Q], false, '']);
+  });
+});
+
+test('지나온 물음의 경고는 카드를 치우시거나, 다시 여쭌 것에 답하시거나, 말씀을 두 번 더 하시면 거둔다', async () => {
+  const start = async (name: string) => {
+    const c = chat(name);
+    c.human('해줘');
+    deps.ask = refuse;
+    c.miss(middle(`${name}를 준비했습니다.`));
+    await c.see();
+    return c;
+  }, next = async (c: Awaited<ReturnType<typeof start>>, said: string, text: string) => { only(text); c.human(said); c.miss(text); return c.rest(); };
+  // 경고까지 함께 보고 치우셨다
+  const a = await start('치운 경고');
+  dismiss((await next(a, '다른 일', '치운 경고의 둘째 일입니다.')).key, '이미 처리함');
+  assert.equal((await next(a, '셋째 일', '치운 경고의 셋째 일입니다.')).maybe, '');
+  // 같은 문장으로 다시 여쭈었고 답하셨다. 단추로 답하신 것은 정해진 물음의 목록에도 오르지 않는다
+  for (const [how, said, closed] of [['말로', '네, 배포해 주세요', [Q]], ['단추로', `「${Q}」 → 진행`, []]] as const) {
+    const b = await start(`다시 여쭙고 ${how}`), asked = await next(b, '다른 일', `다시 여쭙니다(${how}).\n${Q}`);
+    assert.deepEqual(whole(asked), ['답할 것', 'model', [Q], false, '']);
+    b.fate('정함');
+    const shut = await next(b, said, `${how} 답하신 대로 배포했습니다.`);
+    assert.deepEqual([whole(shut), shut.closed], [['끝남', 'model', [], false, ''], closed], how);
+  }
+  // 두 차례는 알려 드리고, 그래도 이어 가시면 더 따지지 않는다
+  const e = await start('이어 가신 말씀'), seen: string[] = [];
+  for (const n of ['둘째', '셋째', '넷째']) seen.push((await next(e, `${n} 일`, `이어 가신 ${n} 일입니다.`)).maybe);
+  assert.deepEqual(seen, [Q, Q, '']);
+});
+
+test('실패한 판정은 볼 화면이 없어도, 칸을 닫기 앞에서 쉬는 때가 지났으면 다시 읽는다', async () => {
+  const sid = '닫기 앞의 실패', c = chat(sid), n = count(refuse), look = () => whole(toCard(c.me, c.g));
+  c.human('해줘');
+  c.miss(middle('마쳤습니다.'));
+  await c.see();
+  deps.seen = () => false;
+  try {
+    want(sid, 5000);
+    assert.deepEqual([whole(await c.see()), n.n], [['답할 것', 'failed', [], false, Q], 1], '쉬는 동안에는 다시 부르지 않는다');
+    await after(2, async () => {
+      deps.ask = simple();
+      assert.deepEqual([look(), look()], Array(2).fill(['답할 것', 'failed', [], false, Q]), '적어 두지 않으면 부르지 않는다');
+      want(sid, 5000);
+      assert.deepEqual(look(), ['답할 것', 'failed', [], true, Q], '다시 읽는 동안은 모르는 것이다');
+      await settle();
+      assert.deepEqual(look(), ['답할 것', 'model', [Q], false, '']);
+    });
+  } finally { deps.seen = () => true; want(sid, 0); }
+});
+
+test('기록을 다 읽지 못한 때도 모르는 것이다', () => {
+  const now = T + 10_000, just = { ...s('idle'), since: now - 100 }, g = d('준비를 마쳤습니다.'), key = toCard(s('idle'), g).key;
+  dismiss(key, '이미 처리함');
+  assert.equal(toCard(just, g, now).unsure, false, '치우신 보고');
+  assert.equal(toCard(just, g, now, true).unsure, true, '상태가 바뀐 뒤의 기록을 아직 못 읽음');
+  assert.equal(toCard(just, { ...g, open: true }, now).unsure, true, '막 쉬었는데 마지막 말이 아직 적히지 않음');
+  assert.equal(toCard(s('idle'), { ...g, open: true }, now).unsure, false, '한참 지나도 끝맺지 않았으면 끊긴 것이다');
+  assert.equal(toCard(just, { ...empty(), human: { at: now - 50, text: '해줘' } }, now).unsure, true, '막 쉬었는데 보고가 하나도 없음');
+  assert.deepEqual([toCard(s('idle'), null).unsure, toCard({ ...s('idle'), path: null }, null).unsure], [true, false], '기록을 못 읽음과, 말을 나누지 않아 기록이 없음');
+});
 
 test('일부만 답하시면 나머지는 뒤 보고에서도 「답할 것」에 있고, 말로 정하시면 사라진다', async () => {
   const c = chat('일부');
@@ -721,6 +943,8 @@ test('칸이 빠진 판정은 저장하지 않고, 한 세션의 오류가 다�
     deps.ask = async () => bad as Verdict;
     const c = await done(d(`깨질 보고 ${JSON.stringify(bad)}`));
     assert.deepEqual([c.lane, c.by], ['답할 것', 'failed']);
+    deps.ask = async () => verdict();
+    assert.equal((await done(d(`그다음 보고 ${JSON.stringify(bad)}`))).by, 'model');
   }
   // 선택지가 깨진 물음 창: 카드를 만들다 오류가 난다. 선택지 칸이 아예 없는 것은 터미널에서 답하실 물음이다
   const file = (l: object) => { const p = join(scratch(), 's.jsonl'); writeFileSync(p, `${JSON.stringify({ timestamp: new Date(T).toISOString(), ...l })}\n`); return p; };

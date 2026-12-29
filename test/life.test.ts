@@ -377,6 +377,22 @@ test('일하던 Claude 가 죽으면 알리고, 그 셸에 이어 띄운다', as
   assert.deepEqual([row(t)!.sid, count(sid), card(t)?.lane === '손이 필요한 것' && !card(t)!.pid], [sid, 1, false]);
 });
 
+test('앱을 꺼 두신 사이, 읽지 못한 보고를 남기고 꺼진 Claude 도 되살리시라고 알린다', async () => {
+  const { deps } = await import('../src/cards.ts');
+  deps.seen = () => false;
+  try {
+    const { t, sid } = await talked('아무도 안 볼 때 알려줘');
+    await wait(() => row(t)?.unsure, '읽지 못한 보고');
+    process.kill(pidOf(sid), 'SIGKILL');
+    await wait(() => row(t)?.state !== 'idle', '꺼짐');
+    // 꺼진 것이 확실해지기까지 몇 초도 모르는 때다. 그사이 세션이 닫으면 알릴 카드가 없어진다
+    assert.equal(row(t)!.unsure, true);
+    await hub.read(t);
+    assert.deepEqual([row(t)!.state, row(t)!.unsure, card(t)?.lane], ['cut', false, '손이 필요한 것']);
+    await hub.close(t, true);
+  } finally { deps.seen = () => true; }
+});
+
 test('직접 끄신 Claude 는 알리지 않고, 원하시면 이어 띄운다', async () => {
   const { t, sid } = await talked('물어봐');
   await quit(t, sid);

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { probe, proof } from './boot.ts';
 import { botActs, orcaBots } from './bots.ts';
-import type { Card } from './cards.ts';
+import { deps, type Card } from './cards.ts';
 import { hand, type Act } from './browser/stream.ts';
 import { serveCli } from './cli.ts';
 import { body, Refuse, replier, same, savePicture } from './http.ts';
@@ -31,7 +31,7 @@ const build = () => createHash('sha256').update(file('app.js')).update(file('app
 /** 자판이 아닌 것: 초점이 오갔다는 알림과 마우스 */
 const NOT_TYPED = /^(?:\x1b\[(?:[IO]|<[\d;]+[Mm]|M[\s\S]{3}))+$/;
 
-export type App = { server: Server; url(): string; phone: Phone; close(): void };
+export type App = { server: Server; url(): string; phone: Phone; /** 카드를 보실 화면(맥 앱·브라우저·폰)이 있는가 */ seen(): boolean; close(): void };
 export function app(port: number, hub: Hub, token: string): App {
   // 주소에는 한 번짜리 표만 싣는다 — 방문 기록에 남아도 다시 쓸 수 없다. 화면이 이것을 열쇠로 바꿔 간다(web/key.ts)
   let ticket = '';
@@ -195,12 +195,14 @@ export function app(port: number, hub: Hub, token: string): App {
       views.add(ws);
     });
   }
-  return { server, url, phone, close: () => { phone.close(); for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
+  return { server, url, phone, seen: () => shells.size + views.size > 0 || phone.view.on, close: () => { phone.close(); for (const v of views) v.terminate(); for (const r of shells) r.end(); server.close(); } };
 }
 
 if (process.argv[1] === import.meta.filename) {
   const port = Number(process.env.PORT ?? 4417), token = secret(), at = `http://127.0.0.1:${port}`;
-  const hub = new Hub(new Terms()), { server, url } = app(port, hub, token);
+  const hub = new Hub(new Terms()), { server, url, seen } = app(port, hub, token);
+  // 앱을 끄셔도 서버는 남는다. 보실 화면이 없는 동안에는 판정을 부르지 않는다
+  deps.seen = seen;
   const show = (u: string) => (process.argv.includes('--open') ? void execFile('open', [u]) : process.stdout.isTTY && console.log(`여는 주소(한 번만 쓸 수 있음): ${u}`));
   // 여기서 죽어도 세션은 살지만 화면이 끊긴다. 적어 두고 계속 돈다
   const note = (e: unknown) => console.error(`${new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' })} ${(e as Error)?.stack ?? e}`);

@@ -47,13 +47,21 @@ test('terminal: 남의 것이나 일하는 것, 은석님이 손대신 것은 �
   for (const args of [['rename', '--terminal', B, '--title', 'x'], ['clear', '--terminal', B], ['split', '--terminal', B]]) assert.equal(await s.code(['terminal', ...args]), 'not_your_terminal');
   const id = (await s.ok(['terminal', 'create'])).terminal.handle, mine = s.terms.at(-1)!;
   assert.equal(await close(id, { from: B }), 'not_your_terminal', '다른 세션이 연 것도 남의 것이다');
-  for (const row of [{ state: 'working' }, { state: 'background' }, { state: 'window' }, { state: 'idle', asks: 1 }] as const) {
+  for (const row of [{ state: 'working' }, { state: 'background' }, { state: 'window' }, { state: 'idle', asks: 1 }, { state: 'idle', maybe: '지울까요?' }, { state: 'idle', unsure: true }, { state: 'cut', sid: 's' }] as const) {
     s.seen.rows.set(id, row);
     assert.equal(await close(id), 'terminal_busy', JSON.stringify(row));
   }
   s.seen.rows.set(id, { state: 'idle' });
   mine.used = 5;
   assert.equal(await close(id), 'terminal_busy', '은석님이 글을 치신 칸');
+  mine.used = 0;
+  // 보고를 읽느라 기다린 사이에 달라졌다
+  for (const then of [() => { s.seen.rows.set(id, { state: 'idle', asks: 1 }); }, () => { s.seen.rows.set(id, { state: 'working' }); }, () => { s.seen.rows.set(id, { state: 'idle' }); mine.used = 5; }]) {
+    s.seen.rows.set(id, { state: 'idle', unsure: true });
+    s.seen.onRead = then;
+    assert.equal(await close(id), 'terminal_busy', String(then));
+  }
+  s.seen.onRead = () => {};
   mine.used = 0;
   s.seen.sure = false;
   assert.equal(await close(id), 'terminal_busy', '목록을 못 읽으면 모른다');
@@ -64,6 +72,39 @@ test('terminal: 남의 것이나 일하는 것, 은석님이 손대신 것은 �
   s.terms[0].used = 1;
   assert.equal(await close(A), 'terminal_busy', '자기 자신이라도 은석님이 말씀하시던 칸이면 닫지 않는다');
   assert.equal(await close(id), 'terminal_not_found');
+});
+
+test('terminal: 탭을 닫을 때는 한 칸이라도 걸리면 모두 두고, 닫는 사이에 달라진 칸은 남긴다', async (t) => {
+  const s = await stage(t), id = (await s.ok(['terminal', 'create'])).terminal.handle, kid = (await s.ok(['terminal', 'split', '--terminal', id])).split.handle, close = () => s.json(['terminal', 'close', '--terminal', id, '--tab']);
+  const calm = () => { for (const x of s.terms) { x.used = 0; s.seen.rows.set(x.id, { state: 'idle' }); } };
+  // 한 칸의 보고를 읽는 사이에 다른 칸이 달라졌다. 어느 쪽을 먼저 보았든 같다
+  for (const [read, other] of [[id, kid], [kid, id]]) for (const late of [{ state: 'window' }, { state: 'working' }, { state: 'idle', asks: 1 }, null] as const) {
+    calm();
+    s.seen.onRead = (x) => { if (x !== read) return; if (late) s.seen.rows.set(other, late); else s.terms.find((y) => y.id === other)!.used = 5; };
+    assert.equal((await close()).error?.code, 'terminal_busy', JSON.stringify([read === id, late]));
+  }
+  s.seen.onRead = () => {};
+  assert.deepEqual(s.seen.closed, []);
+  // 앞 칸을 닫는 사이에 다음 칸에 창이 떴다
+  calm();
+  const shut = s.room.close;
+  s.room.close = async (x) => { await shut(x); s.seen.rows.set(kid, { state: 'window' }); };
+  const { error } = await close();
+  assert.deepEqual([s.seen.closed, error.code], [[id], 'terminal_busy']);
+  assert.match(error.message, /다른 칸 1개는 이미 닫았습니다/);
+  // 앞 칸을 닫는 사이에 은석님이 다음 칸을 직접 닫으셨다. 나머지는 마저 닫는다
+  calm();
+  const more = (await s.ok(['terminal', 'split', '--terminal', kid])).split.handle, last = (await s.ok(['terminal', 'split', '--terminal', kid])).split.handle;
+  s.room.close = async (x) => { await shut(x); if (x === kid) s.terms.splice(s.terms.findIndex((y) => y.id === more), 1); };
+  assert.equal((await s.json(['terminal', 'close', '--terminal', kid, '--tab'])).ok, true);
+  assert.deepEqual(s.seen.closed, [id, kid, last]);
+});
+
+test('terminal: 보고를 읽는 사이에 부른 쪽이 끊기면 닫지 않는다', async (t) => {
+  const s = await stage(t), id = (await s.ok(['terminal', 'create'])).terminal.handle;
+  await s.cut(['terminal', 'close', '--terminal', id]);
+  assert.deepEqual([s.seen.read, s.seen.closed], [[id], []]);
+  assert.equal(await s.code(['terminal', 'close', '--terminal', id]), '', '다시 부르면 된다');
 });
 
 test('terminal wait: 쉬면 0, 창이 뜨거나 시간이 지나면 1', async (t) => {

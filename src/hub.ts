@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Autos, spoken, type Auto } from './auto.ts';
 import { bindBots, listBots, readBot, remember } from './bots.ts';
 import { pages } from './browser/state.ts';
-import { board, putKeys, type Board, type Card } from './cards.ts';
+import { board, deps, putKeys, want, type Board, type Card } from './cards.ts';
 import type { DeskTerm, Room } from './desk.ts';
 import type { Info } from './host.ts';
 import { branchOf } from './git.ts';
@@ -34,6 +34,9 @@ export type Row = {
   state: RowState;
   /** 답하실 것의 수 */
   asks: number;
+  /** 답하실 것이 있는지 아직 모르는가와, 판정하지 못한 보고에서 물음으로 보이는 문장(Card 의 것과 같다) */
+  unsure: boolean;
+  maybe: string;
   /** 지금 어떤지 한 줄 */
   line: string;
   /** 이 상태가 된 때 */
@@ -61,7 +64,7 @@ export type View = {
 /** more: 카드가 바로 이어서 간다. 목록만 먼저 그리면 「답하실 것이 없습니다」가 잠깐 비친다 */
 export type Push = { ev: 'view'; view: View; more: boolean } | { ev: 'board'; board: Board } | { ev: 'notify'; id: string; title: string; body: string; path: string; silent?: boolean } | { ev: 'badge'; count: number };
 /** 닫기 전에 보여 드릴 것 */
-export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
+export type CloseAsk = { name: string; line: string; working: boolean; running: string[]; asks: string[]; unsure: boolean; maybe: string; /** 목록을 읽지 못한 까닭. 도는 중인지 모른다 */ blind: string };
 export type Open = { id?: string; folder: string; claude: boolean; near?: string; dir?: 'row' | 'col'; sid?: string; size?: { cols: number; rows: number };
   /** 봇을 띄울 때 그 이름 */
   bot?: string;
@@ -152,7 +155,10 @@ export class Hub {
   #left = new Map<string, { l: Live; at: number; title: string }>();
   #told: Set<string> | null = null;
   #sent = { view: '', board: '', badge: null as number | null };
-  #born = Date.now();
+  /** 이보다 앞의 것은 묵은 것이라 알리지 않는다 */
+  #from = Date.now() - 60_000;
+  /** 볼 화면이 없어진 때. 있으면 0 */
+  #dark = 0;
   #run: Promise<void> | null = null;
   #again = false;
   #stop: (() => void)[] = [];
@@ -253,7 +259,7 @@ export class Hub {
     // ccr 이 계정을 바꾸는 중이면 곧 다시 뜬다. 뒷정리만 하고 끝나는 때도 있으니, 앞에 남아 있는 동안만 기다린다
     if (this.#fronts.get(old.term)?.cmd) this.#boot.set(old.term, now);
     // 직접 끄신 것이 아니면 하던 일이나 물음이 그대로 묻힌다
-    if ((old.status !== 'idle' || card?.items.length) && now - (this.keyed.get(old.term) ?? 0) > 5000) this.#gone.set(old.term, now);
+    if ((old.status !== 'idle' || card?.items.length || card?.maybe || card?.unsure) && now - (this.keyed.get(old.term) ?? 0) > 5000) this.#gone.set(old.term, now);
   }
   /** Claude 가 없는 셸마다 앞에서 도는 프로그램을 알아낸다. 글이 나온 지 3초가 지난 셸은 그대로일 테니 다시 묻지 않는다 */
   async #front(shells: Info[], anew = false): Promise<void> {
@@ -335,7 +341,7 @@ export class Hub {
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.bot || m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '', web: this.#webs.has(term),
+      state, asks: items.length, unsure: card?.unsure ?? this.#gone.has(term), maybe: card?.maybe ?? '', line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '', web: this.#webs.has(term),
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
@@ -386,7 +392,7 @@ export class Hub {
     if (this.#liveOf(r.term) || r.twin || !(r.state === 'window' || r.state === 'cut' || (r.state === 'starting' && r.line === SLOW) || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
     return [{
       id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], closed: [], past: [], origin: [], done: '', running: '', now: '', working: false,
-      plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, key: '', put: null, sent: null,
+      plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, unsure: false, maybe: '', key: '', put: null, sent: null,
     }];
   }
 
@@ -411,9 +417,15 @@ export class Hub {
 
   /** 새 물음과, 오래 걸린 일이 끝난 것을 알린다. 보고 계신 세션과, 켜기 전부터 있던 묵은 것은 알리지 않는다 */
   #tell(): void {
+    // 화면이 없는 동안에는 보고를 읽지 않는다. 다시 보실 때 몰아서 읽히는 것까지 새 물음이라고 알리지 않는다
+    const now = Date.now(), seen = deps.seen();
+    if (!seen) this.#dark ||= now;
+    else { if (this.#dark && now - this.#dark > sys.darkFor) this.#from = now; this.#dark = 0; }
     const open = this.board.cards.filter(mine), ids = (c: Card) => (c.items.length ? c.items.map((i) => `${c.sid}|${i.id}`) : [`${c.id}|${c.title}`]);
     if (this.count !== this.#sent.badge) { this.#sent.badge = this.count; this.on({ ev: 'badge', count: this.count }); }
-    const told = this.#told ?? new Set(open.flatMap(ids)), quiet = (c: Card) => !c.terminal || this.#watched(c.terminal), old = (at: number) => at < this.#born - 60_000;
+    // 받을 화면이 없다. 알린 것으로 적으면, 줄이 잠깐 끊긴 사이에 뜬 창은 다시 붙어도 알리지 못한다
+    if (!seen && this.#told) return;
+    const told = this.#told ?? new Set(open.flatMap(ids)), quiet = (c: Card) => !c.terminal || this.#watched(c.terminal), old = (at: number) => at < this.#from;
     for (const c of open) {
       const fresh = ids(c).filter((i) => !told.has(i)), item = c.items.find((i) => fresh.includes(`${c.sid}|${i.id}`) && !old(i.at));
       for (const i of fresh) told.add(i);
@@ -556,9 +568,9 @@ export class Hub {
     const l = this.#liveOf(term), info = this.#infos.get(term), card = this.board.cards.find((c) => c.terminal === term), row = this.view.rows.find((r) => r.term === term);
     if (!l && info?.exit === null) await this.#front([info], true);
     const front = l ? '' : this.#fronts.get(term)?.cmd ?? '', blind = this.view.error;
-    if (!sure && (blind || (calm && l ? l.status !== 'idle' || card?.lane !== '끝남' : l || (info?.exit === null && front)))) return {
+    if (!sure && (blind || (calm && l ? l.status !== 'idle' || card?.lane !== '끝남' || card.unsure || !!card.maybe : l || (info?.exit === null && front)))) return {
       name: row?.name ?? '', line: card?.done || card?.report.split('\n').find((x) => x.trim()) || '', working: l?.status === 'busy',
-      running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], blind,
+      running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], unsure: card?.unsure ?? false, maybe: card?.maybe ?? '', blind,
     };
     this.#closing.add(term);
     this.#boot.delete(term); this.#tried.delete(term);
@@ -569,6 +581,18 @@ export class Hub {
     } catch (e) { this.#closing.delete(term); if (l) this.#ending.delete(l.pid); throw e; }
     void this.refresh();
     return null;
+  }
+  /** 이 칸의 보고가 다 읽힐 때까지 기다린다. 볼 화면이 없어도 이 대화의 것은 읽게 한다. 목록을 제대로 읽었는가 */
+  async read(term: string, signal?: AbortSignal): Promise<boolean> {
+    await this.latest();
+    for (const end = Date.now() + sys.judgeFor; ; await sleep(300)) {
+      // 앞서 실패한 판정도 쉬는 때가 지났으면 이때 다시 맡긴다
+      const sid = this.#liveOf(term)?.sid;
+      if (sid) want(sid, 5000);
+      await this.latest();
+      if (this.view.error || signal?.aborted) return false;
+      if (!this.view.rows.find((r) => r.term === term)?.unsure || Date.now() >= end) return true;
+    }
   }
   /** 닫은 세션을 되살린다. 고르지 않으면 여기서 가장 나중에 닫은 것. 번호는 그대로다. 바뀌면 그 세션이 맡은 일을 보고하지 못하고, 세션끼리 알던 주소도 끊긴다 */
   async reopen(term = ''): Promise<{ term: string; note: string } | null> {
@@ -723,12 +747,14 @@ export class Hub {
   choose(o: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }): Promise<Sent> { return this.#once(o, () => this.#choose(o)); }
   /** 마지막으로 멈추신 때 */
   #halts = new Map<string, number>();
+  /** 지금 말씀을 넣고 있는 칸. 답하신 물음은 카드에서 먼저 내려가는데 세션은 아직 쉬고 있어, 그사이에 다른 세션이 닫으면 답이 사라진다 */
+  #sending = new Set<string>();
   #once(o: { n?: string; term: string }, f: () => Promise<Sent>): Promise<Sent> {
     const n = o.n ?? '', going = this.#sends.get(n), before = n ? answered.get(`n|${n}`) : null;
     if (going) return going;
     if (before) return Promise.resolve({ how: before.how, why: before.why });
     // 두 화면에서 거의 동시에 답하셔도 하나씩 한다. 뒤엣것은 앞 답이 적힌 것을 보고 거절된다. 여기까지 온 뒤의 뜻밖의 오류는 글이 들어간 뒤일 수도 있다
-    const r = inTurn(`답|${o.term}`, f).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
+    const r = inTurn(`답|${o.term}`, async () => { this.#sending.add(o.term); try { return await f(); } finally { this.#sending.delete(o.term); } }).catch((e: Error): Sent => ({ how: 'unknown', why: `보내다 탈이 났습니다(${e.message}). 갔는지 터미널에서 확인해 주세요` }));
     if (n) this.#sends.set(n, r);
     if (this.#sends.size > 200) this.#sends.delete(this.#sends.keys().next().value!);
     return r;
@@ -787,7 +813,7 @@ export class Hub {
   readonly desk: Room = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, used: this.#lately(r.term).typed ?? 0, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, used: this.#sending.has(r.term) ? Date.now() : this.#lately(r.term).typed ?? 0, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
     }),
     text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
@@ -808,6 +834,7 @@ export class Hub {
     },
     close: async (id) => { await this.close(id, true); await this.latest(); },
     row: (id) => this.view.rows.find((r) => r.term === id),
+    read: (id, signal) => this.read(id, signal),
     sure: async () => { await this.latest(); return !this.view.error; },
     name: (id, name) => this.name(id, name),
     lend,

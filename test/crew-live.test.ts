@@ -1,6 +1,6 @@
 // 정품이 없는 맥에서 /team 이 하는 일을 끝까지 돌려 본다: 진짜 상주 터미널에 가짜 Claude 워커 둘을 띄우고, 워커가 스스로 orca 를 불러 보고한다.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { rig } from './rig.ts';
@@ -11,7 +11,7 @@ const sock = join(r.home, 'state', 'cli.sock');
 hub.start();
 let server = await serveCli(sock, hub.desk, { watchMs: 500 });
 const folder = repo(join(r.home, 'projects', 'shop')), boss = await r.claude(folder);
-const { orca, json, kill } = caller({ cwd: folder, from: boss, env: { ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent' } });
+const { start, orca, json, kill } = caller({ cwd: folder, from: boss, env: { ADE_SOCK: sock, ADE_REAL_ORCA: '/nonexistent' } });
 after(async () => { kill(); server.close(); await r.close(); });
 const O = 'orchestration', ok = async (args: string[]) => { const v = await json(args); assert.ok(v.ok, JSON.stringify(v.error)); return v.result; };
 
@@ -40,6 +40,43 @@ test('워커 둘 → 일 → 보고 → 할 일이 끝남 → 닫기. 사이에 
   const workers = (await ok([O, 'worker-list', '--environment', 'local', '--run', runId])).workers;
   assert.deepEqual(workers.map((w: { state: string; terminalState: string }) => [w.state, w.terminalState]), [['succeeded', 'released'], ['succeeded', 'released']]);
   assert.equal((await json(['worktree', 'rm', '--worktree', `path:${b.workspace}`])).ok, true);
+});
+
+test('앱을 꺼 두셨어도 물음으로 끝난 워커의 칸은 남기고, 물음이 없으면 닫는다', { timeout: 90_000 }, async () => {
+  const { deps } = await import('../src/cards.ts'), start = () => ok([O, 'worker-start', '--worktree', 'current', '--spec', '한 줄 고치고 보고까지']);
+  deps.seen = () => false;
+  try {
+    const [a, b] = await Promise.all([start(), start()]);
+    await wait(async () => (await Promise.all([a, b].map((d) => ok([O, 'worker-show', '--dispatch', d.dispatchId])))).every((d) => d.state === 'succeeded') && [a, b].every((d) => row(d.terminal)?.state === 'idle'), '둘 다 보고함', 30_000);
+    for (const [d, text] of [[a, '하나 더 하고 물어봐'], [b, '하나 더 하고 알려줘']] as const) await ok(['terminal', 'send', '--terminal', d.terminal, '--text', text, '--enter']);
+    await wait(() => row(a.terminal)?.maybe && [a, b].every((d) => row(d.terminal)?.state === 'idle' && row(d.terminal)!.unsure), '읽지 못한 보고 둘');
+    assert.equal(row(a.terminal)!.asks, 0);
+    const [x, y] = await Promise.all([a, b].map((d) => ok([O, 'worker-release', '--dispatch', d.dispatchId])));
+    assert.deepEqual([x.state, x.reason, y.state], ['retained', '은석님의 답을 기다리는 것이 있습니다', 'released']);
+    assert.deepEqual([row(a.terminal)?.asks, row(b.terminal)], [2, undefined]);
+    await hub.close(a.terminal, true);
+  } finally { deps.seen = () => true; }
+});
+
+test('보고가 읽히기를 기다리는 사이에 부른 명령이 끊기면 워커의 칸을 닫지 않는다', { timeout: 60_000 }, async () => {
+  const { deps } = await import('../src/cards.ts'), { ask } = deps, d = await ok([O, 'worker-start', '--worktree', 'current', '--spec', '한 줄 고치고 보고까지']), frees: (() => void)[] = [];
+  await wait(async () => (await ok([O, 'worker-show', '--dispatch', d.dispatchId])).state === 'succeeded' && row(d.terminal)?.state === 'idle', '보고함', 30_000);
+  Object.assign(deps, { seen: () => false, ask: (text: string) => new Promise((go) => { frees.push(() => go(ask(text))); }) });
+  // 앞 시험의 워커와 글이 같으면 이미 읽은 것이 된다
+  r.write('reply.txt', '이것까지 했습니다.');
+  try {
+    await ok(['terminal', 'send', '--terminal', d.terminal, '--text', '하나 더 하고 알려줘', '--enter']);
+    await wait(() => row(d.terminal)?.state === 'idle' && row(d.terminal)!.unsure, '읽지 못한 보고');
+    const release = start([O, 'worker-release', '--dispatch', d.dispatchId]);
+    await wait(() => frees.length, '읽기 시작함', 20_000);
+    release.child.kill('SIGKILL');
+    await release.done;
+    for (const f of frees) f();
+    await wait(() => row(d.terminal)?.unsure === false, '읽음');
+    await new Promise((go) => setTimeout(go, 1000));
+    assert.ok(row(d.terminal), '물음이 없어도, 부른 쪽이 없으면 닫지 않는다');
+  } finally { Object.assign(deps, { seen: () => true, ask }); rmSync(join(r.home, 'reply.txt')); }
+  assert.equal((await ok([O, 'worker-release', '--dispatch', d.dispatchId])).state, 'released');
 });
 
 test('은석님이 워커의 칸을 닫으시면 지휘한 세션이 안다', { timeout: 60_000 }, async () => {
