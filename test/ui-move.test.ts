@@ -1,6 +1,6 @@
 // 옮겨 다니고 정리할 때: 초점과 자리를 잃지 않고, 하던 일이나 물음을 모르고 끊게 하지 않는다.
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { page, sleep, TEXT } from './page.ts';
@@ -115,24 +115,67 @@ test('요약하지 못했거나 그사이 일을 시작한 세션을 「물음�
 
 test('앞 보고를 요약하지 못한 채 다음 일을 마친 세션은, 물음이 있었을 수 있다고 알리고 한꺼번에 닫지 않는다', async () => {
   const x = await p.claude(folder), reply = join(p.home, 'reply.txt'), Q = '크롤러를 운영에 배포할까요?';
+  /** 경고와, 그 물음이 든 앞 보고의 원문이 카드에 함께 있는가 */
+  const shows = (on: boolean) => c.until(`[...document.querySelectorAll('#drawer .card .warn')].some((w) => w.textContent.includes(${JSON.stringify(`「${Q}」`)})) === ${on} && [...document.querySelectorAll('#drawer .card .body')].some((b) => /^요약하지 못한 앞 보고/.test(b.textContent) && b.textContent.includes('그동안 이것을 합니다')) === ${on}`);
   hub.name(x, '지나온 세션');
   writeFileSync(reply, `${Q}\n\n그동안 이것을 합니다.\n- 하나\n- 둘\n- 셋`);
   broken = true;
   try {
     await p.say(x, '점검해 줘');
     await wait(() => card(x)?.by === 'failed' && row(x)?.state === 'idle', '요약 실패');
+    // 알림에 깨어나 한 번 더 보고했는데 그것도 읽지 못했다
+    appendFileSync(join(p.home, '.claude/projects/x', `${row(x)!.sid}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '로그를 정리했습니다.' }] } })}\n`);
+    await wait(async () => { await hub.latest(); return card(x)?.report === '로그를 정리했습니다.' && card(x)!.by === 'failed'; }, '둘째 보고');
+    await go();
+    await tab(x);
+    await drawer(true);
+    await shows(true);
+    await drawer(false);
   } finally { broken = false; rmSync(reply); }
   await p.say(x, '다른 일부터 해 줘');
   await wait(() => card(x)?.by === 'model' && card(x)!.lane === '끝남' && row(x)?.state === 'idle', '다음 일을 마침');
   await go();
   await tab(x);
   await drawer(true);
-  await c.until(`document.querySelector('#drawer .card .warn')?.textContent.includes(${JSON.stringify(Q)})`);
+  await shows(true);
   await drawer(false);
   await sweep();
   await press('물음도 도는 일도', 'dialog');
   assert.ok(!(await chosen()).includes('지나온 세션'));
   assert.equal(await c.js(`[...document.querySelectorAll('.sweep label')].find((l) => l.textContent.includes('지나온 세션')).querySelector('span').textContent`), '앞 보고 요약 못 함');
+  await key('Escape');
+  // 물음이 없는 카드라도 경고는 치우실 수 있다
+  await tab(x);
+  await drawer(true);
+  await c.js(`(() => { const t = document.querySelector('#drawer .card .out textarea'); t.value = '이어서 로그도 봐 주세요'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await c.js(`(() => { const real = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith('/put')) window.cleared = JSON.parse(o.body); return real(u, o); }; })()`);
+  await press('이미 처리함', '#drawer .card');
+  await wait(() => row(x)?.maybe === '', '경고가 치워짐');
+  assert.deepEqual(await c.js('[window.cleared.ids, window.cleared.seen.length, window.cleared.stuck]'), [[], 2, false], '그려져 있던 것을 함께 보낸다');
+  await shows(false);
+  await c.until(`!document.querySelector('#drawer .card .warn') && [...document.querySelectorAll('#drawer .card button')].some((b) => b.textContent === '되돌리기')`);
+  // 거기에 쓰시던 말은 남는다
+  await drawer(false);
+  await drawer(true);
+  await c.until(`document.querySelector('#drawer .card .out textarea')?.value === '이어서 로그도 봐 주세요'`);
+  await drawer(false);
+  // 묻는 말이 보이지 않아도, 요약하지 못한 보고는 원문을 붙이고 닫지 않는다
+  writeFileSync(reply, '### 크롤러 운영 배포\n밤 11시 이후에 냅니다.');
+  broken = true;
+  try {
+    await p.say(x, '크롤러도 봐 줘');
+    await wait(() => card(x)?.by === 'failed' && row(x)?.state === 'idle', '셋째 일도 요약 실패');
+  } finally { broken = false; rmSync(reply); }
+  await p.say(x, '넷째 일을 해 줘');
+  await wait(() => card(x)?.by === 'model' && card(x)!.lane === '끝남' && row(x)?.state === 'idle', '넷째 일을 마침');
+  await go();
+  await tab(x);
+  await drawer(true);
+  await c.until(`document.querySelector('#drawer .card .warn')?.textContent.startsWith('앞 보고를 요약하지 못했습니다. 답할 것이 있는지') && [...document.querySelectorAll('#drawer .card .body')].some((b) => /^요약하지 못한 앞 보고/.test(b.textContent) && b.textContent.includes('밤 11시 이후에 냅니다'))`);
+  await drawer(false);
+  await sweep();
+  await press('물음도 도는 일도', 'dialog');
+  assert.ok(!(await chosen()).includes('지나온 세션'));
   await key('Escape');
   await hub.close(x, true);
 });

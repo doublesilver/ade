@@ -44,7 +44,7 @@ export async function close(term: string, sure = false): Promise<void> {
     el('ul', { class: 'facts' }, a.blind ? el('li', { class: 'warn' }, '세션 목록을 읽지 못해 지금 일하는 중인지 모릅니다.') : null,
       a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
       a.running.length ? el('li', { class: 'warn' }, `도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
-      ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), a.maybe ? el('li', { class: 'warn' }, `읽지 못한 보고에 물음이 있을 수 있습니다: ${a.maybe}`) : a.unsure ? el('li', { class: 'warn' }, '마지막 보고를 아직 읽지 못해 물음이 있는지 모릅니다.') : null, !busy && !a.asks.length && !a.maybe && !a.unsure ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
+      ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), a.maybe ? el('li', { class: 'warn' }, `답을 기다리는 물음이 있을 수 있습니다: ${a.maybe}`) : a.unsure ? el('li', { class: 'warn' }, '마지막 보고를 아직 읽지 못해 물음이 있는지 모릅니다.') : null, !busy && !a.asks.length && !a.maybe && !a.unsure ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
     el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, bot ? `대화는 남아 ${onPhone ? '' : '왼쪽 '}「봇」에서 누르시면 이어집니다.` : talk ? `대화는 남아 ${onPhone ? '「닫은 세션」에서' : '⇧⌘T 로'} 되살릴 수 있습니다.` : '셸에서 하던 것은 되살릴 수 없습니다.')));
   d.addEventListener('close', () => asking.delete(term));
   (busy ? no : yes).focus();

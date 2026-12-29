@@ -297,6 +297,14 @@ test('폰에서 되는 일과 안 되는 일', async () => {
   assert.deepEqual([(await act('halt', { term: 'term_none', sid: 'x' })).body.error, (await act('halt', { term: t, sid: '남의 대화' })).body.error], ['목록에 없는 세션입니다', '그사이 이 칸의 대화가 바뀌었습니다']);
   await wait(() => row(t)?.name === '폰에서 지은 이름', '이름');
   for (const what of ['close', 'name', 'revive']) assert.equal((await act(what, { term: 'term_none', sure: true })).status, 500, what);
+  // 카드를 치우시면 폰에 그려져 있던 것만 치운다
+  await send('물어봐');
+  await wait(() => card(t)?.items.length === 2 && row(t)?.state === 'idle', '물음');
+  const [one, two] = card(t)!.items.map((i) => i.id), drop = (ids: string[]) => act('put', { id: card(t)!.id, key: card(t)!.key, why: '이미 처리함', ids, seen: [], stuck: false });
+  await drop([one]);
+  assert.deepEqual([card(t)!.put, card(t)!.items.map((i) => i.id)], [null, [two]]);
+  await drop([two]);
+  assert.equal(card(t)!.put, '이미 처리함');
   assert.equal((await act('close', { term: s, sure: true })).body.ask, null);
   await wait(() => !row(s), '닫힘');
 

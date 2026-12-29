@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Autos, spoken, type Auto } from './auto.ts';
 import { bindBots, listBots, readBot, remember } from './bots.ts';
 import { pages } from './browser/state.ts';
-import { board, deps, putKeys, want, type Board, type Card } from './cards.ts';
+import { board, clear, deps, doubt, want, type Board, type Card, type Drawn } from './cards.ts';
 import type { DeskTerm, Room } from './desk.ts';
 import type { Info } from './host.ts';
 import { branchOf } from './git.ts';
@@ -32,9 +32,11 @@ export type Row = {
   /** 은석님이 직접 붙이신 이름인가 */
   named: boolean;
   state: RowState;
-  /** 답하실 것의 수 */
+  /** 답하실 것의 수. 사흘 넘은 것은 보채지 않게 세지 않는다 */
   asks: number;
-  /** 답하실 것이 있는지 아직 모르는가와, 판정하지 못한 보고에서 물음으로 보이는 문장(Card 의 것과 같다) */
+  /** 카드가 은석님을 기다리는 칸에 있는가. 사흘 넘은 물음과, 물음 없이 한도나 오류로 멈춘 것도 든다 */
+  held: boolean;
+  /** 답하실 것이 있는지 아직 모르는가와, 있을 수 있으면 그 까닭(doubt) */
   unsure: boolean;
   maybe: string;
   /** 지금 어떤지 한 줄 */
@@ -259,7 +261,7 @@ export class Hub {
     // ccr 이 계정을 바꾸는 중이면 곧 다시 뜬다. 뒷정리만 하고 끝나는 때도 있으니, 앞에 남아 있는 동안만 기다린다
     if (this.#fronts.get(old.term)?.cmd) this.#boot.set(old.term, now);
     // 직접 끄신 것이 아니면 하던 일이나 물음이 그대로 묻힌다
-    if ((old.status !== 'idle' || card?.items.length || card?.maybe || card?.unsure) && now - (this.keyed.get(old.term) ?? 0) > 5000) this.#gone.set(old.term, now);
+    if ((old.status !== 'idle' || (card && (card.items.length || doubt(card) || card.unsure || card.stuck))) && now - (this.keyed.get(old.term) ?? 0) > 5000) this.#gone.set(old.term, now);
   }
   /** Claude 가 없는 셸마다 앞에서 도는 프로그램을 알아낸다. 글이 나온 지 3초가 지난 셸은 그대로일 테니 다시 묻지 않는다 */
   async #front(shells: Info[], anew = false): Promise<void> {
@@ -341,7 +343,7 @@ export class Hub {
     const first = l && !m.name && !m.title ? await this.#first(l.sid, l.cwd) : '';
     return {
       term, tab: this.tabs.tabOf(term)?.id ?? '', folder: tilde(m.folder), name: m.bot || m.name || m.title || first || m.auto || (l || m.sid || state === 'starting' || state === 'window' ? '새 세션' : '셸'), named: !!m.name,
-      state, asks: items.length, unsure: card?.unsure ?? this.#gone.has(term), maybe: card?.maybe ?? '', line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '', web: this.#webs.has(term),
+      state, asks: items.length, held: !!card && (mine(card) || card.lane === '묵은 물음'), unsure: card?.unsure ?? this.#gone.has(term), maybe: card ? doubt(card) : '', line, since, fresh: state === 'idle' && told > m.seen, sid: m.sid, twin, bot: m.bot ?? '', web: this.#webs.has(term),
     };
   }
   /** 오르카에서 닫으신 세션을 「닫은 세션」에 올려, 여기서 이어 여실 수 있게 한다 */
@@ -392,7 +394,7 @@ export class Hub {
     if (this.#liveOf(r.term) || r.twin || !(r.state === 'window' || r.state === 'cut' || (r.state === 'starting' && r.line === SLOW) || (r.state === 'ended' && this.tabs.terms[r.term].cut))) return [];
     return [{
       id: r.term, sid: '', lane: '손이 필요한 것', name: r.name, title: r.line, folder: r.folder, terminal: r.term, pid: 0, at: r.since, items: [], closed: [], past: [], origin: [], done: '', running: '', now: '', working: false,
-      plans: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, unsure: false, maybe: '', key: '', put: null, sent: null,
+      plans: [], seen: [], unread: 0, by: 'none', report: '', order: '', orderAt: 0, link: '', after: 0, stuck: '', halted: false, unsure: false, maybe: '', key: '', put: null, sent: null,
     }];
   }
 
@@ -568,9 +570,9 @@ export class Hub {
     const l = this.#liveOf(term), info = this.#infos.get(term), card = this.board.cards.find((c) => c.terminal === term), row = this.view.rows.find((r) => r.term === term);
     if (!l && info?.exit === null) await this.#front([info], true);
     const front = l ? '' : this.#fronts.get(term)?.cmd ?? '', blind = this.view.error;
-    if (!sure && (blind || (calm && l ? l.status !== 'idle' || card?.lane !== '끝남' || card.unsure || !!card.maybe : l || (info?.exit === null && front)))) return {
+    if (!sure && (blind || (calm && l ? l.status !== 'idle' || card?.lane !== '끝남' || card.unsure || !!doubt(card) : l || (info?.exit === null && front)))) return {
       name: row?.name ?? '', line: card?.done || card?.report.split('\n').find((x) => x.trim()) || '', working: l?.status === 'busy',
-      running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], unsure: card?.unsure ?? false, maybe: card?.maybe ?? '', blind,
+      running: l && info ? running(info) : front ? [front] : [], asks: card?.items.map((i) => i.ask) ?? [], unsure: card?.unsure ?? false, maybe: card ? doubt(card) : '', blind,
     };
     this.#closing.add(term);
     this.#boot.delete(term); this.#tried.delete(term);
@@ -693,11 +695,10 @@ export class Hub {
   resize(tab: string, path: number[], at: number): void { this.tabs.resize(tab, path, at); void this.refresh(); }
   order(ids: string[]): void { this.tabs.order(ids); void this.refresh(); }
   /** 카드를 치우거나(까닭) 되돌린다(null) */
-  async clear(id: string, key: string, why: Reason | null): Promise<void> {
+  async clear(id: string, key: string, why: Reason | null, drawn?: Drawn): Promise<void> {
     const c = this.board.cards.find((x) => x.id === id && x.key && x.key === key);
     if (!c) throw new Error('그사이 바뀐 카드입니다');
-    const keys = putKeys(c);
-    if (why) put.set(keys, { why, t: Date.now() }); else put.drop((k) => keys.includes(k));
+    clear(c, why, drawn);
     log(why ? `치움:${why}` : '되돌림', c.sid);
     await this.latest();
   }

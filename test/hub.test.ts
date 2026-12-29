@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import type { Push } from '../src/hub.ts';
@@ -347,4 +347,59 @@ test('판정이 실패했던 보고도 쉬는 때가 지났으면 칸을 닫기 
     assert.equal(await hub.read(term), true);
     assert.deepEqual(face(), [1, false, '']);
   } finally { Date.now = real; Object.assign(deps, { ask, seen: () => true }); }
+});
+
+/** 시계를 ms 만큼 앞으로 돌려 놓고 본다 */
+const later = async (ms: number, f: () => Promise<void>) => { const real = Date.now; Date.now = () => real() + ms; try { await hub.latest(); await f(); } finally { Date.now = real; } };
+test('답하지 않으신 지 사흘이 넘은 칸도 다른 세션이 닫지 못한다. 줄에서 보채지는 않는다', async () => {
+  const { stays } = await import('../src/desk.ts'), term = await r.claude();
+  await say(term, '점검하고 물어봐');
+  await wait(() => row(term)?.asks === 2, '물음');
+  assert.match(stays(hub.desk.row(term)), /답을 기다리는 것이 있습니다/);
+  await later(3 * 86400_000 + 60_000, async () => {
+    assert.deepEqual([card(term)!.lane, card(term)!.items.length, row(term)!.asks], ['묵은 물음', 2, 0]);
+    assert.match(stays(hub.desk.row(term)), /사흘이 넘은 물음/);
+  });
+});
+
+test('한도로 멈춘 칸은 다른 세션이 닫지 못하고, 거기서 Claude 가 꺼지면 되살리실 칸으로 남는다', async () => {
+  const { stays } = await import('../src/desk.ts'), term = await r.claude();
+  await say(term, '로그를 정리해');
+  await wait(() => row(term)?.state === 'idle' && card(term)?.by === 'model', '보고');
+  assert.equal(stays(hub.desk.row(term)), '');
+  const line = (o: object) => appendFileSync(join(r.home, '.claude/projects/x', `${row(term)!.sid}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
+  line({ type: 'user', promptSource: 'typed', origin: { kind: 'human' }, message: { content: '이어서 해줘' } });
+  line({ type: 'assistant', isApiErrorMessage: true, message: { stop_reason: 'stop_sequence', content: [{ type: 'text', text: "You've hit your limit" }] } });
+  await later(60_000, async () => {
+    assert.deepEqual([card(term)!.lane, !!card(term)!.stuck, row(term)!.asks], ['손이 필요한 것', true, 0]);
+    assert.match(stays(hub.desk.row(term)), /멈춰 있습니다/);
+    process.kill(card(term)!.pid, 'SIGKILL');
+    await wait(async () => { await hub.latest(); return !card(term); }, '꺼짐');
+  });
+  await later(120_000, async () => { await wait(() => row(term)!.state === 'cut', '되살릴 칸'); });
+});
+
+test('요약하지 못한 카드를 치우신 뒤에 읽혔어도, 되돌리시면 물음이 돌아온다', async () => {
+  const { deps } = await import('../src/cards.ts'), { ask } = deps, real = Date.now, term = await r.claude(), clear = (why: '이미 처리함' | null) => hub.clear(card(term)!.id, card(term)!.key, why), face = () => [card(term)!.by, card(term)!.lane, card(term)!.put, row(term)!.asks];
+  deps.ask = async () => { throw new Error('한도'); };
+  try {
+    await say(term, '치울 것을 물어봐');
+    await wait(() => card(term)?.by === 'failed' && row(term)?.state === 'idle', '요약 실패');
+    await hub.clear(card(term)!.id, card(term)!.key, '이미 처리함', { ids: [], seen: [] });
+    assert.deepEqual(face(), ['failed', '답할 것', null, 0], '그 원문이 없던 화면에서 누르셨다');
+    await clear('이미 처리함');
+    assert.deepEqual(face(), ['failed', '끝남', '이미 처리함', 0]);
+    deps.ask = ask;
+    Date.now = () => real() + 120_000;
+    await wait(async () => { await hub.latest(); return card(term)!.by === 'model'; }, '다시 읽힘');
+    assert.deepEqual(face(), ['model', '끝남', '이미 처리함', 0]);
+    await clear(null);
+    assert.deepEqual(face(), ['model', '답할 것', null, 2]);
+    // 쓰시는 동안에는 카드를 새로 그리지 않는다. 그 화면에 없던 물음까지 함께 치우지 않는다
+    const [one, two] = card(term)!.items.map((i) => i.id), only = (ids: string[]) => hub.clear(card(term)!.id, card(term)!.key, '이미 처리함', { ids, seen: [], stuck: false });
+    await only([one]);
+    assert.deepEqual([card(term)!.put, card(term)!.items.map((i) => i.id)], [null, [two]]);
+    await only([two]);
+    assert.deepEqual(face(), ['model', '끝남', '이미 처리함', 0]);
+  } finally { Date.now = real; deps.ask = ask; }
 });

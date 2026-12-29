@@ -126,6 +126,17 @@ test('맥 앱에는 숫자와 알림이 가고, 보고 계신 세션은 알리�
   await reader.cancel();
 });
 
+test('카드를 치우시면 그 화면에 그려져 있던 것만 치운다', async () => {
+  const t = await r.claude();
+  await hub.answer({ term: t, sid: row(t)!.sid, ids: [], text: '물어봐' });
+  await wait(() => card(t)?.items.length === 2, '물음 둘');
+  const [one, two] = card(t)!.items.map((i) => i.id), drop = (ids: string[]) => r.post('put', { id: card(t)!.id, key: card(t)!.key, why: '이미 처리함', ids, seen: [], stuck: false });
+  await drop([one]);
+  assert.deepEqual([card(t)!.put, card(t)!.items.map((i) => i.id)], [null, [two]]);
+  await drop([two]);
+  assert.equal(card(t)!.put, '이미 처리함');
+});
+
 test('붙여 넣은 그림은 본인만 읽는 파일로 남고, 그림이 아니면 받지 않는다', async () => {
   const png = Buffer.from('89504e470d0a1a0a00', 'hex');
   const ok = await call('/api/picture', { method: 'POST', headers: { ...key, origin, 'content-type': 'image/png' }, body: png }), { path } = JSON.parse(ok.body) as { path: string };

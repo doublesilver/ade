@@ -271,7 +271,7 @@ test('이어 맡긴 일이 도는 칸은 앞 번호로 닫히지 않는다', asy
 
 test('은석님의 답을 기다리는 워커는 멈추지 않는다. 읽지 못한 보고는 읽고 나서 가린다', async (t) => {
   const s = await stage(t), w = await start(s, ['--spec', 'x']), term = s.terms.find((x) => x.id === w.terminal)!, stop = () => s.code([O, 'worker-stop', '--dispatch', w.dispatchId]), face = (r: object) => { s.seen.rows.set(w.terminal, r); };
-  for (const r of [{ state: 'window' }, { asks: 1 }, { maybe: '지울까요?' }, { unsure: true }, { state: 'cut', sid: 's' }]) { face(r); assert.equal(await stop(), 'worker_in_use', JSON.stringify(r)); }
+  for (const r of [{ state: 'window' }, { asks: 1 }, { held: true }, { maybe: '지울까요?' }, { unsure: true }, { state: 'cut', sid: 's' }]) { face(r); assert.equal(await stop(), 'worker_in_use', JSON.stringify(r)); }
   // 알려 주기만 하는 명령은 확실한 것만 말한다. 짐작으로 「은석님을 기다린다」고 하면 지휘하는 세션이 헛되이 멈춘다
   const show = async () => { const x = await s.ok([O, 'worker-show', '--dispatch', w.dispatchId]); return [x.waitingOnHuman, /은석님께 알리십시오/.test(x.next)]; };
   face({ unsure: true, maybe: '지울까요?' });

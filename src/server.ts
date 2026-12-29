@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { probe, proof } from './boot.ts';
 import { botActs, orcaBots } from './bots.ts';
-import { deps, type Card } from './cards.ts';
+import { deps, type Card, type Drawn } from './cards.ts';
 import { hand, type Act } from './browser/stream.ts';
 import { serveCli } from './cli.ts';
 import { body, Refuse, replier, same, savePicture } from './http.ts';
@@ -71,7 +71,7 @@ export function app(port: number, hub: Hub, token: string): App {
     send: (b: { n?: string; term: string; sid: string; ids: string[]; text: string }) => hub.answer(b),
     pick: (b: { n?: string; term: string; sid: string; ask: string; picks: Choice[] }) => hub.choose(b),
     halt: (b: { term: string; sid: string }) => hub.halt(listed(b.term), b.sid),
-    put: (b: { id: string; key: string; why: Reason | null }) => hub.clear(b.id, b.key, b.why),
+    put: (b: { id: string; key: string; why: Reason | null } & Drawn) => hub.clear(b.id, b.key, b.why, b),
     orca: async (b: { pid: number }) => {
       const c = hub.board.cards.find((x) => x.pid === b.pid && !x.terminal);
       if (!c) throw new Refuse(404, '목록에 없는 세션입니다');

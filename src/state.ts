@@ -80,7 +80,7 @@ export function log(what: string, sid: string): void {
   try { appendFileSync(join(dir(), 'events.jsonl'), `${JSON.stringify({ t: Date.now(), what, sid: sid.slice(0, 8) })}\n`, { mode: 0o600 }); } catch { /* 디스크가 차도 하던 일은 한다 */ }
 }
 
-/** 물음마다 붙이는 표시. 30일 지나면 잊는다 */
+/** 물음마다 붙이는 표시. 반년이 지나면 잊는다. 한 달을 그대로 둔 세션도 있어, 일찍 잊으면 치우신 물음이 돌아온다 */
 class Marks<T extends { t: number }> {
   #file: string;
   #all: Record<string, T> | null = null;
@@ -88,16 +88,16 @@ class Marks<T extends { t: number }> {
   #load() { return (this.#all ??= readState<Record<string, T>>(this.#file, {})); }
   get(key: string): T | null { return this.#load()[key] ?? null; }
   set(keys: string[], v: T): void { this.#save({ ...this.#load(), ...Object.fromEntries(keys.map((k) => [k, v])) }); }
-  drop(which: (key: string) => boolean): void { this.#save(Object.fromEntries(Object.entries(this.#load()).filter(([k]) => !which(k)))); }
+  drop(which: (key: string, v: T) => boolean): void { this.#save(Object.fromEntries(Object.entries(this.#load()).filter(([k, v]) => !which(k, v)))); }
   #save(all: Record<string, T>): void {
-    const old = (k: string) => Date.now() - (k.startsWith('n|') ? 1 : 30) * 86400_000, kept = Object.fromEntries(Object.entries(all).filter(([k, v]) => v.t > old(k)));
+    const old = (k: string) => Date.now() - (k.startsWith('n|') ? 1 : 180) * 86400_000, kept = Object.fromEntries(Object.entries(all).filter(([k, v]) => v.t > old(k)));
     // 적지 못했으면 표시하지 않은 것이다. 메모리만 바뀌면 보내지도 않은 답이 「보내는 중」으로 묶인다
     writeState(this.#file, kept);
     this.#all = kept;
   }
 }
 export type Reason = '이미 처리함' | '물음이 아님';
-/** 은석님이 치우신 카드와 그 안의 물음(putKeys) */
-export const put = new Marks<{ why: Reason; t: number }>('dismissed.json');
+/** 은석님이 치우신 카드와 거기 보인 것들(putKeys). stuck 은 세션이 멈췄다는 것도 보고 치우셨는가다 */
+export const put = new Marks<{ why: Reason; t: number; stuck?: boolean }>('dismissed.json');
 /** 이미 답을 보낸 물음. 한 물음에 두 번 보내지 않는다. t 는 보내기 시작한 때라, 기록에 그 뒤의 말씀이 있으면 읽은 것이다. 「n|번호」는 화면이 보내기마다 붙인 한 번짜리 번호다 */
 export const answered = new Marks<{ how: 'sent' | 'left' | 'unknown'; why: string; t: number }>('answered.json');

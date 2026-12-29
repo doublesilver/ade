@@ -41,7 +41,7 @@ const SCHEMA = JSON.stringify({
   type: 'object', required: ['title', 'items', 'plans', 'done', 'running'], additionalProperties: false,
   properties: {
     title: str, done: str, running: str, plans: { type: 'array', items: str, maxItems: 2 },
-    items: { type: 'array', maxItems: 9, items: {
+    items: { type: 'array', maxItems: 20, items: {
       type: 'object', required: ['ask', 'quote', 'kind', 'recommend', 'options', 'notes', 'deadline'], additionalProperties: false,
       properties: { ask: str, quote: str, kind: { type: 'string', enum: ['승인', '선택', '손'] }, recommend: str, options: { type: 'array', items: str, maxItems: 4 }, notes: { type: 'array', items: str, maxItems: 2 }, deadline: str },
     } },

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apart, inSource, knownOption, missed, posed, raised, sameAsk, settle, settleAll, sift, spots } from '../src/check.ts';
+import { apart, inSource, knownOption, missed, posed, retold, sameAsk, settle, settleAll, sift, spots, type Item } from '../src/check.ts';
 import { asked, HOLD, LEAD } from '../src/words.ts';
+import { answer } from '../web/draft.ts';
 import type { RawItem } from '../src/judge.ts';
 
 const raw = (o: Partial<RawItem>): RawItem => ({ ask: '물음', quote: '', kind: '승인', recommend: '', options: [], notes: [], deadline: '', ...o });
@@ -109,6 +110,12 @@ test('단추로 고르신 것은 정하신 것이고, 아직이라고 적힌 것
   assert.equal(fate(three, mine.replace('→ 진행', '→ 보류. 진행하지 말고 기다려 주세요.')), 'held,shut,held');
 });
 
+test('앞 보고의 물음으로 보고 앞말을 붙여 답하셨어도, 그 물음의 답인 줄 안다', () => {
+  const [i] = settleAll([raw({ ask: '크롤러 알림을 5분 간격으로 켤까요?', quote: '이대로 진행할까요?' })], at('크롤러 알림을 5분 간격으로 켜려고 합니다.\n이대로 진행할까요?'), []), sent = answer([{ ...i, loose: true }], '', i.id, '진행');
+  assert.match(sent, /이대로 진행할까요\? \(크롤러 알림을/);
+  assert.equal(fate([i], sent), 'shut');
+});
+
 test('물음 속의 「」와 → 가 있어도 어느 물음에 답하셨는지 안다', () => {
   const q = '「크롤러」 스위치를 운영에 켤까요?', arrow = '「초록」 → 「파랑」으로 바꿀까요?', two = settleAll([raw({ quote: q }), raw({ quote: arrow })], at(`1. ${q}\n2. ${arrow}`), []);
   assert.equal(fate(two, `2. 「${arrow}」 → 하지 않음\n\n${HOLD}\n1. 「${q}」`), 'held,shut');
@@ -208,19 +215,73 @@ test('추천은 이 물음에 대한 것만 받는다', () => {
   assert.equal(settle(raw({ quote: '운영에 배포할까요?', recommend: '배포를 권합니다.' }), at('배포를 권합니다.', '운영에 배포할까요?'), [])!.recommend, '', '다른 보고의 추천');
 });
 
-test('판정 없이 글만 훑어, 묻거나 부탁하는 마지막 문장을 찾는다. 놓치기보다 헛잡는다', () => {
-  for (const [text, want] of [
-    ['준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?', '알림을 켤까요?'], ['승인해 주시면 배포하겠습니다.\n\n기록은 남겨 두었습니다.', '승인해 주시면 배포하겠습니다.'],
-    ['어느 쪽으로 할지 골라 주세요. 저는 1번을 권합니다.', '어느 쪽으로 할지 골라 주세요.'], ['배포 전에 결정이 필요합니다.', '배포 전에 결정이 필요합니다.'], ['확인 부탁드립니다', '확인 부탁드립니다'],
-    ['정리를 마쳤습니다. 시험 12건이 통과했습니다.', ''], ['승인하시면 배포하겠습니다.', '승인하시면 배포하겠습니다.'], ['어느 쪽인지 말씀해 주시는 대로 하겠습니다.', '어느 쪽인지 말씀해 주시는 대로 하겠습니다.'],
-    ['결정하신 대로 7일로 맞췄습니다.', '결정하신 대로 7일로 맞췄습니다.'], ['다 했습니다. 더 필요하신 것이 있을까요?', ''], ['', ''],
-  ]) assert.equal(posed(text), want, text);
+test('판정 없이 글만 훑어, 정말로 묻거나 부탁하는 문장을 뒤에서부터 짚는다', () => {
+  for (const [text, ...want] of [
+    ['준비를 마쳤습니다.\n1. 크롤러를 운영에 배포할까요?\n2. 알림을 켤까요?', '알림을 켤까요?', '크롤러를 운영에 배포할까요?'], ['승인해 주시면 배포하겠습니다.\n\n기록은 남겨 두었습니다.', '승인해 주시면 배포하겠습니다.'],
+    ['어느 쪽으로 할지 골라 주세요. 저는 1번을 권합니다.', '어느 쪽으로 할지 골라 주세요.'], ['운영에 배포할까요?\n\n**결정해 주셔야 할 것:**\n없습니다.', '운영에 배포할까요?'],
+    ...['배포 전에 결정이 필요합니다.', '확인 부탁드립니다', '승인하시면 배포하겠습니다.', '어느 쪽인지 말씀해 주시는 대로 하겠습니다.', '배포는 은석님 승인을 기다리고 있습니다.', '배포 승인 요청드립니다.', '언제 배포할지 결정이 필요해요.', '배포는 은석님 결정 대기 중입니다.', '다음 가운데 골라 주세요:',
+      '크롤러 운영 배포를 승인해 주셨으면 합니다.', '운영 배포는 은석님 승인만 남았습니다.', '배포는 지시를 기다립니다.', '**크롤러 운영 배포: 은석님 승인 필요**', '배포는 아직 답이 없어 멈춰 두었습니다.'].map((l) => [l, l]),
+    // 이미 하신 일과 제목은 짚지 않는다
+    ...['정리를 마쳤습니다. 시험 12건이 통과했습니다.', '결정하신 대로 7일로 맞췄습니다.', '승인은 받았습니다.', '말씀대로 배포했습니다.', '승인해 주신 대로 켰습니다.', '**정해 주실 것:**', '### 승인이 필요한 것', '결정 사항:', '다 했습니다. 더 필요하신 것이 있을까요?', ''].map((l) => [l]),
+  ]) assert.deepEqual(posed(text), want, text);
   // 끝에서 이미 잡은 물음은 빼고 찾되, 같은 문장이 앞에 또 있으면 그것은 따로다
   const twice = { at: 1, text: '### 크롤러\n이대로 진행할까요?\n- 하나\n- 둘\n- 셋\n\n### 알림\n이대로 진행할까요?' }, end = missed(twice);
-  assert.deepEqual([end.length, posed(twice.text, end), posed('이대로 진행할까요?', end)], [1, '이대로 진행할까요?', '']);
-  // 뒤에서 같은 문장으로 여쭌 것이라도, 풀어 써야 아는 물음이면 다른 일일 수 있다
-  const item = (ask: string, quote: string) => settleAll([{ ask, quote, kind: '선택', recommend: '', options: [], notes: [], deadline: '' }], [{ at: 2, text: quote }], []);
-  assert.deepEqual([raised('운영에 배포할까요?', item('운영에 배포할까요?', '다 됐습니다. 운영에 배포할까요?')), raised('이대로 진행할까요?', item('알림을 켤까요?', '이대로 진행할까요?')), raised('', end)], [true, false, false]);
+  assert.deepEqual([end.length, posed(twice.text, end), posed('이대로 진행할까요?', end), posed('승인은 받았습니다.\n이대로 진행할까요?', end)], [1, ['이대로 진행할까요?'], [], []]);
+});
+
+test('앞에서 물은 것을 뒤 보고가 줄여서 다시 기다린다고 하면 다시 물은 것이고, 이야기만 한 것은 아니다', () => {
+  const of = (said: string, ask = said): Item => settleAll([{ quote: said, ask, kind: '승인', recommend: '', options: [], notes: [], deadline: '' }], [{ at: 1, text: said }], [])[0];
+  const q = of('크롤러를 운영에 배포할까요?'), again = (i: Item, text: string, ...others: Item[]) => retold(i, [{ at: 1, text: i.said }, { at: 2, text }, { at: 3, text: '정리를 마쳤습니다.' }], others) === 2;
+  for (const t of ['로그를 봤습니다. 크롤러 운영 배포는 그대로 은석님 확인을 기다리고 있습니다.', '크롤러 운영 배포는 그대로 기다립니다.', '크롤러 운영 배포 건을 봤습니다. 그대로 은석님 확인을 기다립니다.', '### 크롤러 운영 배포\n\n은석님 확인을 기다립니다.', '- 로그 정리\n- 크롤러 배포\n  승인만 남았습니다.', '- 크롤러 운영 배포\n  - 승인 대기', '| 크롤러 배포 | 승인 대기 |', '남은 것: 크롤러 운영 배포(승인 필요)', '앞서 여쭌 크롤러 배포는 그대로입니다.',
+    '배포는 은석님 승인을 기다리고 있습니다.', '크롤러 운영 배포는 말씀 주신 뒤에 하겠습니다.', '크롤러 배포는 승인하시면 시작하겠습니다.', '크롤러 운영 배포는 다음 작업으로 은석님 승인을 기다립니다.', '크롤러 운영 배포는 은석님 확인이 더 필요합니다.', '1. 크롤러 운영 배포\n\n   은석님 승인을 기다립니다.', '## 크롤러 운영 배포\n### 지금\n은석님 승인을 기다립니다.',
+    '크롤러 운영 배포는 이렇습니다.\n- 준비: 끝남\n- 은석님 승인을 기다립니다', '크롤러 운영 배포 현황입니다:\n\n- 준비: 끝남\n\n- 은석님 승인을 기다립니다']) assert.ok(again(q, t), t);
+  for (const t of ['크롤러를 운영에 올린 기록을 정리했습니다.', '크롤러 운영 배포가 끝나기를 기다립니다.', '크롤러 운영 배포 완료를 기다립니다.', '크롤러 로그를 정리했습니다.\n\n운영 문구는 확인을 기다립니다.', '- 크롤러 로그 정리\n- 운영 문구는 확인을 기다립니다.', '크롤러 로그 문구를 바꿀까요?',
+    '크롤러 운영 로그를 정리했습니다. 더 필요하신 것이 있으면 말씀해 주세요.', '크롤러 운영 로그를 정리했습니다. 확인 부탁드립니다.', '크롤러 운영 로그를 정리했습니다. 은석님의 다음 지시를 기다립니다.', '크롤러 운영 기록은 대시보드에서 확인하시면 됩니다.', '크롤러 운영 서버에 디스크 여유 10GB 가 필요합니다. 지금은 넉넉합니다.',
+    '크롤러 운영 배포를 확인했고 문제가 없습니다.', '크롤러는 은석님이 승인하신 뒤에 운영에 배포했습니다.', '크롤러 운영 로그입니다.\n\n- 문구는 확인을 기다립니다.', '크롤러 운영 로그를 봤습니다.\n\n   은석님 확인을 기다립니다.\n'.replace('   ', '')]) assert.ok(!again(q, t), t);
+  // 판정문이 보기로 든 말. 기다리는 문장에 그 일의 낱말이 하나만 있다
+  assert.ok(again(of('강남점 보증금을 이미 송금하셨는지 알려 주십시오.'), '로그를 봤습니다. 송금 여부 확인을 기다립니다.'));
+  // 뒤에서 새로 물은 다른 물음의 문장은 그 물음의 것이다
+  const other = of('크롤러 운영 문구를 바꿀까요?');
+  assert.deepEqual([again(q, other.said), again(q, other.said, other), again(q, `${other.said}\n확인 부탁드립니다.`, other)], [true, false, false]);
+  // 문장만으로는 무엇인지 모르는 물음은 풀어 쓴 말로 찾는다
+  const plain = of('이대로 진행할까요?', '크롤러를 운영에 배포할까요?');
+  assert.deepEqual([again(plain, '크롤러 배포는 답을 기다립니다.'), again(plain, '알림은 이대로 진행하겠습니다. 확인 부탁드립니다.'), again(of('이대로 진행할까요?', '크롤러를 켤까요?'), '알림은 이대로 두고 답을 기다립니다.')], [true, false, false]);
+  // 물음에 붙은 까닭의 낱말로는 찾지 않는다
+  assert.ok(!again(of('로그 정리를 마쳤습니다. 크롤러를 운영에 배포할까요?', '크롤러를 운영에 배포할까요?'), '로그 정리 결과는 은석님 확인을 기다립니다.'));
+  assert.ok(again(of('이대로 진행할까요?', '크롤러를 켤까요?'), '크롤러는 답을 기다립니다.'));
+  assert.ok(!again(of('2026-12-30에 정산을 돌릴까요?'), '2026-12-29 기준 문구는 확인 부탁드립니다.'), '해는 어느 글에나 있다');
+  for (const x of [of('1297 매장을 켤까요?'), of('이대로 켤까요?', '1297 매장을 켤까요?')]) assert.deepEqual([again(x, '1297 은 그대로 기다립니다.'), again(x, '2491 매장은 그대로 기다립니다.')], [true, false]);
+  assert.ok(!again(of('1297 키오스크를 켤까요?'), '2491 키오스크는 은석님 답을 기다립니다.'), '번호가 있는 물음은 번호나 두 낱말이 같아야 한다');
+});
+
+test('앞 차례에 「이대로 진행할까요?」로 물은 것도, 뒤에서 무엇을 기다리는지 말하면 살아 있다', () => {
+  const X = '이대로 진행할까요?', before = [{ at: 1, text: `크롤러를 운영에 배포하려고 합니다.\n${X}` }], of = (text: string) => settleAll([{ quote: X, ask: '크롤러를 운영에 배포할까요?', kind: '선택', recommend: '', options: [], notes: [], deadline: '' }], [{ at: 2, text }], before).map((i) => i.at);
+  assert.deepEqual([of('크롤러 운영 배포는 그대로 답을 기다립니다.'), of('크롤러를 운영에 배포했습니다.'), of('로그를 정리했습니다. 확인 부탁드립니다.')], [[1], [], []]);
+});
+
+test('다른 보고에서 같은 문장으로 또 물어도 앞 물음의 이름은 그대로다', () => {
+  const X = '이대로 진행할까요?', item = (ask: string, quote = X) => ({ quote, ask, kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' }), one = { at: 1, text: `크롤러를 운영에 배포하려고 합니다.\n${X}` }, two = { at: 2, text: `알림 간격을 5분으로 줄이려고 합니다.\n${X}` };
+  const a = item('크롤러를 운영에 배포할까요?'), [was] = settleAll([a], [one], []), now = settleAll([a, item('알림 간격을 5분으로 줄일까요?')], [one, two], []);
+  assert.deepEqual([now.length, now[0].id, now[0].place, now[1].id === was.id], [2, was.id, was.place, false]);
+  // 한 줄의 두 물음은 하나로 묶였다가 갈리기도 한다. 줄은 같다
+  const line = { at: 3, text: '크롤러를 배포할까요? 알림도 켤까요?' }, whole = settleAll([item('크롤러를 배포할까요?', '크롤러를 배포할까요?')], [line], []), split = settleAll(['크롤러를 배포할까요?', '알림도 켤까요?'].map((x) => item(x, x)), [line], []);
+  assert.deepEqual([split.length, new Set([...whole, ...split].map((i) => i.place)).size, whole[0].id === split[0].id], [2, 1, false]);
+});
+
+test('「3번」과 「13번」, 「앱」과 「웹」, 「크롤러」와 「크롤러 알림」은 서로 다른 물음이다', () => {
+  const X = '이대로 진행할까요?', item = (ask: string, quote = ask) => ({ quote, ask, kind: '선택' as const, recommend: '', options: [], notes: [], deadline: '' }), pairs = [['3번 키오스크를', '13번 키오스크를'], ['앱을', '웹을'], ['크롤러를', '크롤러 알림을']];
+  assert.deepEqual([inSource('3번을 재시작할까요?', '13번을 재시작할까요?'), inSource('3번을 재시작할까요?', '| 1 | 3번을 재시작할까요? |'), inSource('기간을 1', '기간을 14일로'), inSource('재시작 대상은 3', '재시작 대상은 3')], [false, true, false, true]);
+  // 「장애」 속의 「애」는 앱이 아니다
+  assert.deepEqual([knownOption('앱', '장애 알림을 켤까요?'), knownOption('앱만', '앱만 먼저 켤까요?')], [false, true]);
+  for (const [a, b] of pairs) {
+    const A = `${a} 배포할까요?`, B = `${b} 배포할까요?`, one = { at: 1, text: `${a} 배포하려고 합니다.\n${X}` }, two = { at: 2, text: `${b} 배포하려고 합니다.\n${X}` };
+    // 같은 문장으로 물었어도 저마다 물은 보고에 놓이고, 뒤의 것이 앞의 것을 삼키지 않는다
+    const [x, y] = settleAll([item(A, X), item(B, X)], [one, two], []);
+    assert.deepEqual([x.at, y.at, sameAsk(x, y), sameAsk(x, settleAll([item(A, X)], [{ ...one, at: 3 }], [])[0])], [1, 2, false, true], `${a} ${b}`);
+  }
+  // 한 문장이 다른 문장 속에 통째로 들어 있어도 저마다의 줄을 찾는다
+  for (const [a, b] of [['3번 키오스크를 켤까요?', '13번 키오스크를 켤까요?'], ['크롤러를 켤까요?', '예약 크롤러를 켤까요?']])
+    assert.deepEqual(settleAll([item(a), item(b)], [{ at: 1, text: `점검한 목록입니다.\n1. ${a}\n2. ${b}` }], []).map((i) => [i.quote, i.no, i.vague]), [[a, '1', false], [b, '2', false]]);
 });
 
 test('모델이 놓친 물음을 마지막 보고의 끝에서 찾는다', () => {
@@ -228,6 +289,13 @@ test('모델이 놓친 물음을 마지막 보고의 끝에서 찾는다', () =>
   assert.deepEqual(of('정리를 마쳤습니다.\n\n**운영에 배포할까요?**'), ['**운영에 배포할까요?**']);
   assert.deepEqual(of('**남은 결정: 크롤러도 배포할까요?** 배포를 권합니다.\n"크롤러도 해"라고 답해 주시면 시작하겠습니다.'), ['**남은 결정: 크롤러도 배포할까요?** 배포를 권합니다.']);
   assert.deepEqual(missed({ at: 7, text: '지울까요?' }).map((i) => [i.verified, i.vague, i.at]), [[true, false, 7]]);
+  // 무엇인지 말해 주지 않는 물음에는 바로 앞말을 붙인다. 같은 문장이 둘이면 저마다의 앞말이다
+  const asks = (text: string) => missed({ at: 7, text }).map((i) => i.ask);
+  assert.deepEqual(asks('로그를 봤습니다.\n크롤러 배포를 준비했습니다.\n이대로 진행할까요?'), ['크롤러 배포를 준비했습니다. 이대로 진행할까요?']);
+  assert.deepEqual(asks('### 크롤러\n이대로 할까요?\n### 알림\n이대로 할까요?'), ['크롤러 이대로 할까요?', '알림 이대로 할까요?']);
+  assert.deepEqual(asks('크롤러 준비를 마쳤습니다. 이대로 할까요?\n알림 준비를 마쳤습니다. 이대로 할까요?'), ['크롤러 준비를 마쳤습니다. 이대로 할까요?', '알림 준비를 마쳤습니다. 이대로 할까요?']);
+  assert.deepEqual(asks('로그를 봤습니다.\n크롤러를 운영에 배포할까요?'), ['크롤러를 운영에 배포할까요?'], '문장만으로 아는 물음에는 붙이지 않는다');
+  assert.deepEqual(asks('문구를 바꿀까요?\n이대로 진행할까요?'), ['문구를 바꿀까요?', '이대로 진행할까요?'], '다른 물음은 앞말이 아니다');
   for (const t of ['더 필요하신 것이 있을까요?', '다른 궁금한 점 있으신가요?', '도와드릴까요?', '운영에 배포할까요?\n\n네, 배포했습니다.\n시험도 통과했습니다.\n기록을 남겼습니다.', '「운영에 배포할까요?」라는 물음에 답하셨습니다.', '보낼 답장\n> 언제 가능하실까요?', '팀장님, 번호는 접수됐나요?', '화면을 캡처해 이 상담창에 올려 주시겠어요?', '| 배포할까요? | 네 |'])
     assert.deepEqual(of(t), [], t);
 });

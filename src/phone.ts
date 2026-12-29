@@ -316,7 +316,7 @@ export class Phone {
     revive: (b) => { const r = this.#row(b.term); if (!r.sid) throw new Error('하던 대화가 없는 셸이라 폰에서는 열지 않습니다'); return this.#hub.revive(r.term); },
     name: (b) => this.#hub.name(this.#row(b.term).term, text(b.name, 200)),
     halt: (b) => this.#hub.halt(this.#row(b.term).term, text(b.sid, 100)),
-    put: (b) => this.#hub.clear(text(b.id, 200), text(b.key, 200), (['이미 처리함', '물음이 아님'] as Reason[]).find((x) => x === b.why) ?? null),
+    put: (b) => this.#hub.clear(text(b.id, 200), text(b.key, 200), (['이미 처리함', '물음이 아님'] as Reason[]).find((x) => x === b.why) ?? null, b),
     auto: (b) => this.#hub.autos.turn(text(b.id, 200), b.on === true),
     send: (b): Promise<Sent> | Sent => {
       const no = (why: string): Sent => ({ how: 'refused', why }), n = text(b.n, 100), term = text(b.term, 100), say = text(b.text, 200_000), ids = Array.isArray(b.ids) ? b.ids.filter((x: unknown): x is string => typeof x === 'string').slice(0, 100) : [];

@@ -47,7 +47,7 @@ test('terminal: 남의 것이나 일하는 것, 은석님이 손대신 것은 �
   for (const args of [['rename', '--terminal', B, '--title', 'x'], ['clear', '--terminal', B], ['split', '--terminal', B]]) assert.equal(await s.code(['terminal', ...args]), 'not_your_terminal');
   const id = (await s.ok(['terminal', 'create'])).terminal.handle, mine = s.terms.at(-1)!;
   assert.equal(await close(id, { from: B }), 'not_your_terminal', '다른 세션이 연 것도 남의 것이다');
-  for (const row of [{ state: 'working' }, { state: 'background' }, { state: 'window' }, { state: 'idle', asks: 1 }, { state: 'idle', maybe: '지울까요?' }, { state: 'idle', unsure: true }, { state: 'cut', sid: 's' }] as const) {
+  for (const row of [{ state: 'working' }, { state: 'background' }, { state: 'window' }, { state: 'idle', asks: 1 }, { state: 'idle', maybe: '지울까요?' }, { state: 'idle', held: true }, { state: 'idle', unsure: true }, { state: 'cut', sid: 's' }] as const) {
     s.seen.rows.set(id, row);
     assert.equal(await close(id), 'terminal_busy', JSON.stringify(row));
   }

@@ -31,7 +31,7 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
       return id;
     },
     close: async (id) => { seen.closed.push(id); const i = terms.findIndex((t) => t.id === id); if (i >= 0) terms.splice(i, 1); },
-    row: (id) => (terms.some((t) => t.id === id) ? { state: 'idle', asks: 0, unsure: false, maybe: '', line: '', since: 0, named: false, sid: '', twin: false, ...seen.rows.get(id) } : undefined),
+    row: (id) => (terms.some((t) => t.id === id) ? { state: 'idle', asks: 0, held: false, unsure: false, maybe: '', line: '', since: 0, named: false, sid: '', twin: false, ...seen.rows.get(id) } : undefined),
     used: (id) => terms.find((t) => t.id === id)?.used ?? 0,
     read: async (id, signal) => { seen.read.push(id); await seen.onRead(id, signal); return seen.sure && !signal?.aborted; },
     sure: async () => seen.sure,

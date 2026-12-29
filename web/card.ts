@@ -4,7 +4,7 @@ import type { Card } from '../src/cards.ts';
 import type { Item } from '../src/check.ts';
 import type { Choice } from '../src/pick.ts';
 import type { Sent } from '../src/send.ts';
-import { choices, LEAD, lead as leadOf, plain, read, say } from '../src/words.ts';
+import { called, choices, LEAD, lead as leadOf, plain, read, say } from '../src/words.ts';
 import { before, deliver, due, el, isOutside, kst, link, markdown, onPhone, post, today } from './dom.ts';
 import { answer, answers, carry, drafts, picks, type Going } from './draft.ts';
 import { filesIn, pathsOf, type FileHooks } from './files.ts';
@@ -53,6 +53,8 @@ const blank = (p: Choice) => !p.at.length && !p.text.trim();
 /** 남은 물음이 무엇인지 다 아는가. 보고를 읽는 중이거나, 일하는 중이거나, 요약하지 못했거나, 창이 떠 있거나, Claude 가 꺼져 있는 동안은 물음이 잠깐 비어 있다. 그때 쓰시던 답을 옮기면 곧 돌아올 물음의 답까지 빠진다 */
 const settled = (c: Card) => !!c.pid && (c.by === 'model' || (c.by === 'none' && c.lane !== '도는 중'));
 
+/** 카드 아래에 붙은 앞 보고의 제목 */
+const origin = (r: Card['origin'][number]) => (r.raw ? '요약하지 못한 앞 보고' : '남은 물음을 한 보고');
 export class CardView {
   readonly el = el('article', { class: 'card', tabindex: '-1' });
   #hooks: CardHooks;
@@ -117,7 +119,7 @@ export class CardView {
   }
   get card(): Card | null { return this.#card; }
   /** 시각만 흐른 것은 다시 그리지 않는다 */
-  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.maybe, c.report, c.origin.length, c.items]);
+  #keyOf = (c: Card) => JSON.stringify([c.id, c.lane, c.by, c.title, c.key, c.put, c.sent, c.stuck, c.halted, c.done, c.running, c.closed, c.past, c.maybe, c.report, c.origin.map((r) => r.at), c.seen, c.items]);
   /** 글자를 치는 중인가. 이때 다시 그리면 조합하던 한글과 초점을 잃는다 */
   get typing(): boolean { return this.held || (/^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName ?? '') && this.el.contains(document.activeElement) && !this.#bare); }
   /** 보이는 칸에 쓰시던 것이 있는가. 창이 떠 있는 동안은 답 칸이 없다 */
@@ -264,7 +266,7 @@ export class CardView {
       ...(c.unread ? [el('p', { class: 'warn' }, `보고가 많아 앞쪽 ${c.unread}개는 읽지 못했습니다. 그 안의 물음은 여기에 없습니다.`)] : []),
       ...(c.by === 'pending' ? [el('p', {}, '보고를 읽고 있습니다. 몇 초 뒤 정리됩니다.')] : []),
       ...(c.by === 'failed' ? [el('p', { class: 'warn' }, '요약하지 못했습니다. 답할 것이 있는지 원문에서 확인해 주세요.')] : []),
-      ...(c.maybe && (c.by === 'model' || c.by === 'none') ? [el('p', { class: 'warn' }, `앞 보고를 요약하지 못했습니다. 이런 물음이 있었을 수 있습니다: 「${c.maybe}」`)] : []),
+      ...(c.origin.some((r) => r.raw) ? [el('p', { class: 'warn' }, `앞 보고를 요약하지 못했습니다. ${c.maybe ? `이런 물음이 있었을 수 있습니다: 「${c.maybe}」. ` : ''}답할 것이 있는지 아래 「요약하지 못한 앞 보고」에서 확인해 주세요.`)] : []),
       ...(c.plans.length ? [el('section', { class: 'plan' }, el('h3', {}, '답을 기다리지 않고 하겠다고 한 일'), ...c.plans.map((p) => el('p', {}, `“${plain(p)}”`)))] : []),
       ...(picker ? [picker.list] : c.items.length ? [el('ol', { class: 'items' }, ...c.items.map((i) => this.#item(c, i, pick, marks, attach)))] : []),
       ...(facts.length ? [el('ul', { class: 'facts' }, ...facts)] : []),
@@ -273,9 +275,9 @@ export class CardView {
         : window ? el('p', { class: 'bar' }, open ?? go, el('span', {}, onPhone ? '이 창은 맥에서 직접 골라 주세요. 폰에서는 터미널을 보기만 합니다.' : '이 창은 터미널에서 직접 골라 주세요.'))
         : el('section', { class: 'out' }, text, lead, el('p', { class: 'bar' }, picture, file, go, onPhone ? null : open, again, this.#halt, note)),
       ...(c.put ? [el('p', { class: 'bar quiet' }, el('span', {}, `「${c.put}」로 치운 카드입니다.`), el('button', { type: 'button', onclick: () => this.#put(c, null) }, '되돌리기'))]
-        : c.items.length && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
+        : (c.items.length || c.seen.length || c.unread) && c.key && !window ? [el('p', { class: 'bar quiet' }, el('span', {}, '이 카드 치우기'), ...['이미 처리함', '물음이 아님'].map((w) => el('button', { type: 'button', onclick: () => this.#put(c, w) }, w)))] : []),
       ...(c.report ? [el('section', { class: 'body said' }, el('h3', {}, '보고 원문'), markdown(c.report))] : []),
-      ...c.origin.map((r) => el('section', { class: 'body' }, el('h3', {}, `남은 물음을 한 보고 · ${kst(r.at)}`), markdown(r.text))),
+      ...c.origin.map((r) => el('section', { class: 'body' }, el('h3', {}, `${origin(r)} · ${kst(r.at)}`), markdown(r.text))),
       ...(c.order ? [el('section', { class: 'body said' }, el('h3', {}, `마지막 지시 · ${kst(c.orderAt)}`), markdown(c.order))] : []),
     );
     this.#seat();
@@ -327,7 +329,7 @@ export class CardView {
   }
   #item(c: Card, i: Item, pick: (i: Item, v: string, but?: Node) => void, marks: Mark[], attach: Attach): HTMLElement {
     const free = el('input', { type: 'text', placeholder: '직접 쓰기', 'aria-label': `「${i.ask}」에 직접 쓰기` }), set = choices(i), window = c.by === 'window';
-    const where = !i.left ? `${onPhone ? '위' : '아래'} 보고를` : c.origin.some((r) => r.at === i.at) ? '아래 「남은 물음을 한 보고」를' : '터미널에서 그때의 보고를';
+    const from = c.origin.find((r) => r.at === i.at), where = !i.left ? `${onPhone ? '위' : '아래'} 보고를` : from ? `아래 「${origin(from)}」를` : '터미널에서 그때의 보고를';
     const bs = set.map((x) => el('button', { type: 'button', onclick: (e: Event) => pick(i, (e.currentTarget as Element).getAttribute('aria-pressed') === 'true' ? '' : say(i, x)) }, x));
     marks.push((said, but) => {
       const now = said.get(i.id)?.split('\n')[0] ?? '', at = set.findIndex((x) => say(i, x) === now);
@@ -389,9 +391,10 @@ export class CardView {
     this.#hooks.sent(c, r);
   }
   async #put(c: Card, why: string | null): Promise<void> {
-    const r = await post('put', { id: c.id, key: c.key, why });
+    const r = await post('put', { id: c.id, key: c.key, why, ids: c.items.flatMap(called), seen: c.seen, stuck: !!c.stuck });
     if (r.error) return this.#say(r.error);
-    if (why) drafts.drop(keyOf(c));
+    // 물음이 없는 카드에 쓰시던 글은 답이 아니라 새로 시키실 말이다
+    if (why && c.items.length) drafts.drop(keyOf(c));
   }
   async #toOrca(c: Card, text: string): Promise<string> {
     const copied = !text || await navigator.clipboard.writeText(text).then(() => true, () => false);

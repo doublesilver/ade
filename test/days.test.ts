@@ -17,6 +17,8 @@ let seed = 0, skew = 0, down = '', clock = Date.now() - 3600_000, asked = 0;
 const real = Date.now, at = () => (clock += 7);
 const chance = (p: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 < p; };
 const one = <X>(all: readonly X[]): X => all.find((_, i) => chance(1 / (all.length - i)))!;
+/** 보고마다 다른 표. 긴 숫자는 카드 번호처럼 보여 가려지기도 한다 */
+const tag = (t: number) => String(t).replace(/\d/g, (d) => '영일이삼사오육칠팔구'[Number(d)]);
 const no = (s: string) => Number(/#(\d+)#/.exec(s)![1]), marks = (word: string, s: string) => [...s.matchAll(new RegExp(`${word}#(\\d+)#`, 'g'))].map((m) => Number(m[1]));
 
 /** 보고에서 물음 고르기: 「까요?」로 끝나는 줄 가운데 마쳤다고 적히지 않은 것 */
@@ -46,7 +48,7 @@ async function day(n: number): Promise<void> {
   const me = (): Session => ({ sid, name: '세션', folder: '', terminal: 't', path: 'p', state: 'idle', pid: 1, waitingFor: '', since: 0 });
   const see = async () => { for (let i = 0; i < 9; i++) { const c = app.toCard(me(), g); await new Promise((ok) => setTimeout(ok, 1)); if (c.by !== 'pending' && i > 1) break; } return app.toCard(me(), g); };
   const human = (text: string) => { const h = { at: at(), text }; g = { ...g, human: h, humans: [...g.humans, h].slice(-12), before: [...g.before, ...g.reports].slice(-40), reports: [], halted: false }; };
-  const speak = (did: number[], qs: number[]) => { const t = at(); g = { ...g, reports: [...g.reports, { at: t, text: [`정리 ${t} 입니다.`, ...did.map((q) => `마침#${q}# 했습니다.`), ...qs.map((q, i) => `${i + 1}. 물음 ${'가나다라마바사'[q % 7]}#${q}# 할까요?`)].join('\n') }] }; };
+  const speak = (did: number[], qs: number[]) => { const t = at(); g = { ...g, reports: [...g.reports, { at: t, text: [`정리 ${tag(t)} 입니다.`, ...did.map((q) => `마침#${q}# 했습니다.`), ...qs.map((q, i) => `${i + 1}. 물음 ${'가나다라마바사'[q % 7]}#${q}# 할까요?`)].join('\n') }] }; };
   /** 새로 물을 수도 있는 보고. did 는 정하신 대로 마친 일이고, 가끔은 정하지 않으신 일을 스스로 해 버린다 */
   const report = (did: number[] = []) => {
     const own = [...open].filter(() => chance(.05)), qs = one([[], [0], [0, 0]]).map(() => ++asked);
@@ -59,7 +61,7 @@ async function day(n: number): Promise<void> {
   const settle = (p: number, or: string) => { const qs = [...open].filter(() => chance(p)); qs.forEach((q) => open.delete(q)); human(qs.map((q) => `정함#${q}#`).join(' ') || or); return qs; };
   /** 카드에서 보내신다 */
   const send = (items: Item[], text: string) => { answered.set(answers(items, text).map((i) => `${sid}|${i}`), { how: 'sent', why: '', t: at() }); human(text.includes('\n') ? `${LEAD}\n\n<pasted_content id="a">\n${text}\n</pasted_content id="a">` : text); };
-  const act = async (e: typeof DOING[number], { items, key }: Card): Promise<void> => {
+  const act = async (e: typeof DOING[number], { items, key, seen }: Card): Promise<void> => {
     let did: number[] = [];
     trail.push(e);
     if (e === '보고 더') return report();
@@ -69,11 +71,11 @@ async function day(n: number): Promise<void> {
     if (e === '다시 물음') { const qs = [...open].filter(() => chance(.6)); human('그게 뭐야'); speak([], qs); trail.push(`다시 ${qs}`); return; }
     if (e === '못 읽음' || e === '두 번 못 읽음') { for (let k = e === '못 읽음' ? 1 : 2; k; k--) { if (chance(.5)) report(); human('로그 봐 줘'); report(); } return; }
     if (e === '치움' || e === '치우고 보고 더') {
-      if (!items.length || !key) return;
-      put.set(app.putKeys({ key, items }), { why: '이미 처리함', t: at() });
+      if (!key || !(items.length || seen.length)) return;
+      put.set(app.putKeys({ key, items, seen }), { why: '이미 처리함', t: at() });
       await see();
-      // 말씀까지 이으셨으면 읽지 못한 보고도 함께 끝난 것이다. 새 보고만 왔으면 보여 드린 것만 끝난 것이다
-      if (e === '치움') { open.clear(); human('다음 일'); } else items.forEach((i) => open.delete(no(i.said)));
+      // 말씀까지 이으셨으면 읽지 못한 보고도 함께 끝난 것이다. 새 보고만 왔으면 보여 드린 것만 끝난 것이다. 요약하지 못한 보고는 원문을 보여 드렸다
+      if (e === '치움') { open.clear(); human('다음 일'); } else [...items.map((i) => no(i.said)), ...marks('물음 [가-힣]', [...g.before, ...g.reports].filter((r) => seen.includes(r.at)).map((r) => r.text).join('\n'))].forEach((q) => open.delete(q));
       return report();
     }
     if (e === '두 번 말씀') { human('첫 말'); did = settle(.5, '둘째 말'); }

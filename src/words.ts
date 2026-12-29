@@ -36,15 +36,16 @@ export const aged = (when: string) => AGED.join(when);
 /** said: 물음마다 하신 답(아래로 이어 쓰신 줄까지) · more: 어느 물음의 답도 아닌 줄 · held: 아직 답하지 않았다고 적힌 물음 */
 export function read(items: Ask[], text: string): { said: Map<string, string>; more: string[]; held: string[] } {
   const said = new Map<string, string>(), more: string[] = [], held: string[] = [];
-  /** 앞의 번호가 맞는 것을 먼저, 그다음 아직 나오지 않은 것을 본다. 같은 문장을 두 번 물었을 수 있다 */
-  const which = (l: string, mark: (i: Ask) => string) => { const n = /^(\d+)\. /.exec(l)?.[1], s = l.replace(/^\d+\. /, ''), hits = items.filter((i) => s.startsWith(mark(i))); return hits.find((i) => n && i.no === n) ?? hits.find((i) => !said.has(i.id) && !held.includes(i.id)) ?? hits[0]; };
+  /** 앞의 번호가 맞는 것을 먼저, 그다음 아직 나오지 않은 것을 본다. 같은 문장을 두 번 물었을 수 있다. 앞말을 붙여 적으신 뒤에 그 보고가 다시 읽히면, 같은 물음이 앞말 없이 온다 */
+  const forms = (i: Ask) => (i.loose || !i.hint ? [i] : [i, { ...i, loose: true }]);
+  const which = (l: string, mark: (i: Ask) => string) => { const n = /^(\d+)\. /.exec(l)?.[1], s = l.replace(/^\d+\. /, ''), hits = items.filter((i) => forms(i).some((x) => s.startsWith(mark(x)))); return hits.find((i) => n && i.no === n) ?? hits.find((i) => !said.has(i.id) && !held.includes(i.id)) ?? hits[0]; };
   let at: Ask | undefined, hold = false;
   for (const l of text.split('\n')) {
     if (l === HOLD) { hold = true; at = undefined; continue; }
     if (hold && /^(?:\d+\. )?「.*」$/.test(l)) { const i = which(l, (x) => `「${asked(x)}」`); if (i) held.push(i.id); continue; }
     if (l.startsWith(AGED[0]) && l.endsWith(AGED[1])) { at = undefined; continue; }
     const i = which(l, head);
-    if (i && !said.has(i.id)) { at = i; said.set(i.id, l.slice(l.indexOf(head(i)) + head(i).length).trim()); continue; }
+    if (i && !said.has(i.id)) { const h = forms(i).map(head).find((x) => l.includes(x))!; at = i; said.set(i.id, l.slice(l.indexOf(h) + h.length).trim()); continue; }
     if (at && l.trim()) { said.set(at.id, `${said.get(at.id)}\n${l}`); continue; }
     at = undefined;
     more.push(l);
@@ -52,3 +53,6 @@ export function read(items: Ask[], text: string): { said: Map<string, string>; m
   return { said, more: trim(more), held };
 }
 export const trim = (ls: string[]) => ls.join('\n').replace(/^\n+|\s+$/g, '').split('\n').filter((l, i, all) => l || (i > 0 && all[i - 1]));
+
+/** 물음 하나를 부르는 이름들. 다시 물은 물음(was)은 판정이 실패하면 앞 이름으로 보이고, 한 줄의 물음은 묶였다 갈렸다 한다(place). 치우실 때 모두 적어야 어떤 이름으로 와도 치우신 것인 줄 안다 */
+export const called = (i: Pick<Item, 'id' | 'place' | 'was'>): string[] => [i.id, i.place, i.was].flatMap((x) => x ?? []);
