@@ -52,6 +52,8 @@ export type Room = Desk & {
   close(id: string): Promise<void>;
   /** 목록의 줄. 닫힌 터미널이면 없다 */
   row(id: string): Pick<Row, 'state' | 'asks' | 'maybe' | 'unsure' | 'line' | 'since' | 'named' | 'sid' | 'twin'> | undefined;
+  /** 은석님이 이 칸에 마지막으로 치시거나 답하신 때(ms). 셸이 꺼져 list 에서 빠진 칸도 안다 */
+  used(id: string): number;
   /** 이 칸의 보고를 아직 읽지 못했으면 읽게 하고 기다린다(1분까지). 앱을 꺼 두셨어도 읽는다. 목록을 제대로 읽었는가(signal 이 끊기면 아니다). 기다리는 사이에 은석님이 손대셨을 수 있으니 뒤에 다시 살핀다 */
   read(id: string, signal?: AbortSignal): Promise<boolean>;
   /** 목록을 지금 다시 읽는다. 제대로 읽었는가. 못 읽은 것을 「닫혔다」로 알면 도는 워커를 실패로 적는다 */

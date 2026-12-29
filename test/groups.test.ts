@@ -98,6 +98,25 @@ test('terminal: 탭을 닫을 때는 한 칸이라도 걸리면 모두 두고, �
   s.room.close = async (x) => { await shut(x); if (x === kid) s.terms.splice(s.terms.findIndex((y) => y.id === more), 1); };
   assert.equal((await s.json(['terminal', 'close', '--terminal', kid, '--tab'])).ok, true);
   assert.deepEqual(s.seen.closed, [id, kid, last]);
+  // 다음 칸을 살피는 사이에 직접 닫으셨거나, 그 칸의 셸이 꺼져 목록에만 남았다
+  s.room.close = shut;
+  for (const how of ['닫으심', '꺼짐']) {
+    const a = (await s.ok(['terminal', 'create'])).terminal.handle, b = (await s.ok(['terminal', 'split', '--terminal', a])).split.handle, c = (await s.ok(['terminal', 'split', '--terminal', a])).split.handle, had: number = s.seen.closed.length;
+    s.seen.onRead = (x) => { if (x !== b || s.seen.closed.length === had) return; if (how === '꺼짐') s.seen.rows.set(b, { state: 'ended' }); else s.terms.splice(s.terms.findIndex((y) => y.id === b), 1); };
+    const r = await s.json(['terminal', 'close', '--terminal', a, '--tab']);
+    assert.deepEqual([r.error?.message, s.seen.closed.slice(had)], [undefined, how === '꺼짐' ? [a, b, c] : [a, c]], how);
+  }
+  s.seen.onRead = () => {};
+  // 앞 칸을 닫는 사이에 셸이 꺼졌어도 목록에 남은 칸은 닫는다
+  const a = (await s.ok(['terminal', 'create'])).terminal.handle, b = (await s.ok(['terminal', 'split', '--terminal', a])).split.handle;
+  s.room.close = async (x) => { await shut(x); if (x === a) s.seen.rows.set(b, { state: 'ended' }); };
+  assert.equal((await s.json(['terminal', 'close', '--terminal', a, '--tab'])).ok, true);
+  assert.deepEqual(s.seen.closed.slice(-2), [a, b]);
+  // 그 칸에 은석님이 치신 글이 있으면 꺼졌어도 둔다
+  const d = (await s.ok(['terminal', 'create'])).terminal.handle, e = (await s.ok(['terminal', 'split', '--terminal', d])).split.handle;
+  s.room.close = async (x) => { await shut(x); if (x !== d) return; s.terms.find((y) => y.id === e)!.used = 1; s.seen.rows.set(e, { state: 'ended' }); };
+  assert.match((await s.json(['terminal', 'close', '--terminal', d, '--tab'])).error.message, /직접 글을 치신 칸.*다른 칸 1개는 이미 닫았/);
+  assert.equal(s.seen.closed.at(-1), d);
 });
 
 test('terminal: 보고를 읽는 사이에 부른 쪽이 끊기면 닫지 않는다', async (t) => {

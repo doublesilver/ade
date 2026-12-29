@@ -32,6 +32,7 @@ export function fake(desk: Desk, terms: DeskTerm[]) {
     },
     close: async (id) => { seen.closed.push(id); const i = terms.findIndex((t) => t.id === id); if (i >= 0) terms.splice(i, 1); },
     row: (id) => (terms.some((t) => t.id === id) ? { state: 'idle', asks: 0, unsure: false, maybe: '', line: '', since: 0, named: false, sid: '', twin: false, ...seen.rows.get(id) } : undefined),
+    used: (id) => terms.find((t) => t.id === id)?.used ?? 0,
     read: async (id, signal) => { seen.read.push(id); await seen.onRead(id, signal); return seen.sure && !signal?.aborted; },
     sure: async () => seen.sure,
     name: (id, name) => { const t = terms.find((x) => x.id === id); if (t) t.title = name; },
@@ -72,7 +73,7 @@ export async function stage(t: TestContext) {
   const terms: DeskTerm[] = [A, B].map((id, i) => ({ id, title: '가나'[i], folder: dir, branch: '', tab: `tab${i}`, sid: `s${i}`, pid: 1, busy: false, out: 1, keyed: 0, used: 0 })), typed: { id: string; d: string }[] = [];
   /** 화면을 정해 둔 터미널 */
   const screens = new Map<string, string>();
-  const f = fake({ list: async () => terms.slice(), hold: async () => '', text: async (id) => screens.get(id) ?? '화면', type: async (id, d) => { typed.push({ id, d }); } }, terms);
+  const f = fake({ list: async () => terms.filter((t) => f.seen.rows.get(t.id)?.state !== 'ended'), hold: async () => '', text: async (id) => screens.get(id) ?? '화면', type: async (id, d) => { typed.push({ id, d }); } }, terms);
   const sock = join(state, 'cli.sock');
   let server = await serveCli(sock, f.room, { watchMs: 3600_000 });
   const c = caller({ cwd: dir, from: A, env: { ADE_SOCK: sock, ADE_REAL_ORCA: join(dir, 'none') } });

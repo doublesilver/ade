@@ -813,7 +813,7 @@ export class Hub {
   readonly desk: Room = {
     list: async () => this.view.rows.flatMap((r): DeskTerm[] => {
       const i = this.#infos.get(r.term), l = this.#liveOf(r.term);
-      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, used: this.#sending.has(r.term) ? Date.now() : this.#lately(r.term).typed ?? 0, keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
+      return i?.exit === null ? [{ id: r.term, title: r.name, folder: untilde(r.folder), branch: this.view.branches[r.folder] ?? '', tab: r.tab, sid: l?.sid ?? null, pid: l?.pid ?? null, busy: r.state === 'working', out: i.out, used: this.desk.used(r.term), keyed: Math.max(this.keyed.get(r.term) ?? 0, this.#lately(r.term).typed ?? 0), half: !!this.#lately(r.term).half, mine: !!this.tabs.terms[r.term]?.mine }] : [];
     }),
     text: (id, lines, solid) => this.terms.text(id, lines, solid),
     type: (id, d) => this.terms.type(id, d),
@@ -834,6 +834,7 @@ export class Hub {
     },
     close: async (id) => { await this.close(id, true); await this.latest(); },
     row: (id) => this.view.rows.find((r) => r.term === id),
+    used: (id) => (this.#sending.has(id) ? Date.now() : this.#lately(id).typed ?? 0),
     read: (id, signal) => this.read(id, signal),
     sure: async () => { await this.latest(); return !this.view.error; },
     name: (id, name) => this.name(id, name),
