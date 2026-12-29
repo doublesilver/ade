@@ -1,4 +1,4 @@
-// npm install 뒤에 한 번 돈다. 오르카(MIT, patches/LICENSE-orca.txt)가 고친 터미널 부품을 입히고, npm 이 빼먹는 실행 권한을 넣는다.
+// npm install 뒤에 한 번 돈다. 오르카(MIT, patches/LICENSE-orca.txt)가 고친 터미널 부품을 입히고, npm 이 빼먹는 실행 권한과 Electron 본체를 넣는다.
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -18,3 +18,5 @@ for (const f of readdirSync(`${root}patches`).filter((x) => x.endsWith('.patch')
   console.log(`고침을 입혔습니다: ${name}@${version}`);
 }
 chmodSync(`${mods}node-pty/prebuilds/darwin-arm64/spawn-helper`, 0o755);
+// Electron 은 이제 깔 때가 아니라 처음 부를 때 본체를 받는다. 앱은 부르지 않고 본체를 베껴 만들므로 여기서 받는다
+execFileSync(process.execPath, [`${mods}electron/install.js`], { stdio: 'inherit' });

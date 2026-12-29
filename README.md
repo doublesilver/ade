@@ -5,7 +5,7 @@
 
 ## 켜기
 
-    npm install                        # 처음 한 번. 고친 터미널 부품을 입히고 화면을 묶는다
+    npm install                        # 처음 한 번. Electron 을 받고, 고친 터미널 부품을 입히고, 화면을 묶는다
     npm start                          # 앱 없이 브라우저로 연다(127.0.0.1:4417). 켜져 있으면 화면만 연다
     node scripts/app.mjs build --sign "Developer ID Application: INGSTORY Inc. (A8SRW7DLBJ)"
                                        # ~/.cache/ade/app 에 앱 셋을 만든다(ADE, ADE Host, ADE Computer Use)
