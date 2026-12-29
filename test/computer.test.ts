@@ -1,16 +1,17 @@
 // `orca computer` 를 진짜 프로세스(bin/orca)로 돌린다. 도우미는 규약만 흉내 낸 가짜이고, 화면은 건드리지 않는다.
-// dist/ 에 진짜 도우미가 있으면(node scripts/app.mjs computer) 토큰 검사와 스스로 꺼짐도 때려 본다.
+// 만들어 둔(dist/, ~/.cache/ade/app) 도우미나 ~/Applications 에 넣은 도우미가 있으면 그것으로 토큰 검사와 스스로 꺼짐도 때려 본다.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { scratch } from './scratch.ts';
 
 const BIN = new URL('../bin/orca', import.meta.url).pathname;
-const REAL = new URL('../dist/ADE Computer Use.app', import.meta.url).pathname.replaceAll('%20', ' ');
+const REAL = [new URL('../dist', import.meta.url).pathname, join(homedir(), '.cache/ade/app'), join(homedir(), 'Applications')].map((d) => join(d, 'ADE Computer Use.app')).find((p) => existsSync(p)) ?? '';
 
 // 가짜 도우미. 곁의 mode.json 대로 답하고, 받은 것은 log 에 한 줄씩 남긴다
 const FAKE = `#!${process.execPath}
@@ -247,10 +248,10 @@ test('도우미 앱이 없으면 만드는 법을 알린다', async (t) => {
   c.env.HOME = c.root;
   const r = await c.run(['list-apps', '--json']);
   assert.equal(r.code, 1);
-  assert.match(r.json.error.message, /scripts\/app\.mjs computer/);
+  assert.match(r.json.error.message, /README 「켜기」/);
 });
 
-test('진짜 도우미는 토큰이 틀리면 받지 않고, 조용하면 스스로 꺼지며 치운다', { skip: !existsSync(REAL) && 'dist 에 도우미가 없습니다' }, async (t) => {
+test('진짜 도우미는 토큰이 틀리면 받지 않고, 조용하면 스스로 꺼지며 치운다', { skip: !REAL && '만들거나 넣은 도우미가 없습니다' }, async (t) => {
   const c = setup(t);
   c.env.ADE_COMPUTER_APP = REAL;
   c.env.ADE_COMPUTER_IDLE = '2';
@@ -274,7 +275,7 @@ test('진짜 도우미는 토큰이 틀리면 받지 않고, 조용하면 스스
 });
 
 // 손쉬운 사용·화면 기록을 허락받을 앱이다. 아무 프로그램이나 제 코드를 끼워 띄우면 그 허락을 빌리게 된다
-test('진짜 도우미에는 남의 라이브러리가 끼어들지 않는다', { skip: !existsSync(REAL) && 'dist 에 도우미가 없습니다' }, () => {
+test('진짜 도우미에는 남의 라이브러리가 끼어들지 않는다', { skip: !REAL && '만들거나 넣은 도우미가 없습니다' }, () => {
   const dir = scratch('inj-'), lib = join(dir, 'in.dylib'), mark = join(dir, 'mark'), plain = join(dir, 'plain');
   writeFileSync(join(dir, 'in.c'), '#include <stdio.h>\n#include <stdlib.h>\n__attribute__((constructor)) static void in(void){FILE*f=fopen(getenv("INJ_MARK"),"a"); fprintf(f,"%s\\n",getprogname()); fclose(f);}\n');
   writeFileSync(join(dir, 'plain.c'), 'int main(void){return 0;}\n');

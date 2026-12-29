@@ -153,20 +153,20 @@ test('받은 node 가 SHASUMS256 과 다르면 앱을 내놓지 않는다', asyn
 
 test('넣기: 켜져 있으면 거절하고, 이전 것은 휴지통으로 보내고, 같은 Host 는 건드리지 않는다', async () => {
   const at = { HOME: home }, apps = join(home, 'Applications'), trash = () => (existsSync(join(home, '.Trash')) ? readdirSync(join(home, '.Trash')) : []);
-  await script(['install', '--out', out], at);
+  await script(['install', '--adhoc', '--out', out], at);
   assert.equal(sign(join(apps, 'ADE.app')), 'kr.ingstory.ade');
   assert.deepEqual(trash(), []);
   // 켜진 앱 흉내: 앱 실행 파일을 창 없이 node 처럼 돌린다
   const p = spawn(join(apps, 'ADE.app/Contents/MacOS/ADE'), ['-e', 'setTimeout(() => {}, 60000)'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
   try {
     await nap(300);
-    await assert.rejects(script(['install', '--out', out], at), /ADE 가 켜져 있습니다/);
+    await assert.rejects(script(['install', '--adhoc', '--out', out], at), /ADE 가 켜져 있습니다/);
     assert.deepEqual(trash(), []);
   } finally { const gone = new Promise((r) => p.once('exit', r)); p.kill(); await gone; }
   const h = spawn(join(apps, 'ADE Host.app/Contents/MacOS/ADE Host'), ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {
     await nap(300);
-    await script(['install', '--out', out], at);
+    await script(['install', '--adhoc', '--out', out], at);
     assert.equal(trash().length, 1, '창 앱만 바뀌고 같은 Host 는 그대로다');
     assert.match(trash()[0], /^ADE \d+\.app$/);
   } finally { const gone = new Promise((r) => h.once('exit', r)); h.kill(); await gone; }
@@ -178,7 +178,7 @@ const copy = (from: string, to: string) => execFileSync('/bin/cp', ['-Rc', from,
 test('넣기: 복사나 확인이나 이름 바꾸기가 실패하면 쓰던 앱이 그대로 남는다', async () => {
   const h = join(tmp, 'home2'), at = { HOME: h }, apps = join(h, 'Applications');
   const trash = () => (existsSync(join(h, '.Trash')) ? readdirSync(join(h, '.Trash')) : []);
-  await script(['install', '--out', out], at);
+  await script(['install', '--adhoc', '--out', out], at);
   const intact = () => {
     verified(join(apps, 'ADE.app'));
     assert.deepEqual(readdirSync(apps).sort(), ['ADE Computer Use.app', 'ADE Host.app', 'ADE.app']);
@@ -192,10 +192,10 @@ test('넣기: 복사나 확인이나 이름 바꾸기가 실패하면 쓰던 앱
     return dir;
   };
   const unreadable = broken('unreadable', (app) => chmodSync(join(app, 'Contents/Resources/app/main.mjs'), 0));
-  await assert.rejects(script(['install', '--out', unreadable], at));
+  await assert.rejects(script(['install', '--adhoc', '--out', unreadable], at));
   intact();
   const half = broken('half', (app) => rmSync(join(app, 'Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework')));
-  await assert.rejects(script(['install', '--out', half], at));
+  await assert.rejects(script(['install', '--adhoc', '--out', half], at));
   intact();
   // 새 앱을 제자리에 놓는 순간의 실패
   const hook = join(tmp, 'no-rename.mjs');
@@ -203,13 +203,53 @@ test('넣기: 복사나 확인이나 이름 바꾸기가 실패하면 쓰던 앱
 const real = fs.renameSync;
 fs.renameSync = (a, b) => { if (a.includes('.ade-new-')) throw new Error('이름 바꾸기 실패'); return real(a, b); };
 syncBuiltinESMExports();`);
-  await assert.rejects(script(['install', '--out', out], { ...at, NODE_OPTIONS: `--import=${hook}` }), /이름 바꾸기 실패/);
+  await assert.rejects(script(['install', '--adhoc', '--out', out], { ...at, NODE_OPTIONS: `--import=${hook}` }), /이름 바꾸기 실패/);
   intact();
+});
+
+test('넣기: 서명이 달라지는 앱은 넣지 않는다', async () => {
+  const h = join(tmp, 'home4'), at = { HOME: h }, apps = join(h, 'Applications');
+  await script(['install', '--adhoc', '--out', out], at);
+  // 시험에서는 회사 인증서를 쓰지 않는다. 그 자리의 앱만 팀이 서명한 것으로 보이게 한다
+  const teamed = (where: string, leaf = 'OU') => {
+    const hook = join(tmp, `team-${leaf}-${Date.now()}.mjs`);
+    writeFileSync(hook, `import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (f, args, o) => { const r = real(f, args, o); return args.at(-1).startsWith(${JSON.stringify(where)}) ? { ...r, stdout: r.stdout.replace(/^# designated => .*/m, 'designated => identifier "x" and anchor apple generic and certificate leaf[subject.${leaf}] = TEAM123456') } : r; };
+syncBuiltinESMExports();`);
+    return { ...at, NODE_OPTIONS: `--import=${hook}` };
+  };
+  await assert.rejects(script(['install', '--adhoc', '--out', out], teamed(apps)), /깔려 있는 앱과 서명이 다릅니다/);
+  await assert.rejects(script(['install', '--adhoc', '--out', out], teamed(join(out, 'ADE Host.app'))), /세 앱의 서명이 서로 다릅니다/);
+  assert.ok(!existsSync(join(h, '.Trash')), '쓰던 앱은 그대로다');
+  // 서명 없던 앱을 서명한 앱으로 바꾸는 것은 된다. 서명 없는 앱은 알고 넣으실 때만 들어간다
+  await assert.rejects(script(['install', '--out', out], at), /인증서로 서명하지 않은 앱입니다/);
+  await script(['install', '--out', out], teamed(out));
+  assert.equal(readdirSync(join(h, '.Trash')).length, 1);
+  // 팀이 같아도 인증서의 종류가 다르면 허락이 풀린다
+  const both = teamed(apps), other = teamed(out, 'CN');
+  await assert.rejects(script(['install', '--out', out], { ...at, NODE_OPTIONS: `${both.NODE_OPTIONS} ${other.NODE_OPTIONS}` }), /깔려 있는 앱과 서명이 다릅니다/);
+});
+
+test('넣기: 기본 자리에 만든 것은 넣은 뒤 치운다', async () => {
+  const h = join(tmp, 'home5'), built = join(h, '.cache/ade/app'), names = ['ADE Computer Use.app', 'ADE Host.app', 'ADE.app'];
+  mkdirSync(built, { recursive: true });
+  for (const b of names) copy(join(out, b), join(built, b));
+  const go = () => script(['install', '--adhoc'], { HOME: h }), start = (b: string) => spawn(join(built, `${b}.app/Contents/MacOS/${b}`), ['-e', 'setTimeout(() => {}, 60000)'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+  const during = async (b: string, f: () => Promise<void>) => { const p = start(b); try { await nap(300); await f(); } finally { const gone = new Promise((r) => p.once('exit', r)); p.kill(); await gone; } };
+  // 만든 자리에서 바로 열어 쓰고 계시면 지우지 않는다
+  await during('ADE', async () => { await assert.rejects(go(), /ADE 가 켜져 있습니다/); await assert.rejects(script(['build'], { HOME: h }), /켜져 있는 앱이라 새로 만들지 않았습니다\(.*ADE\.app\)/); });
+  assert.deepEqual([existsSync(join(h, 'Applications')), readdirSync(built).sort()], [false, names]);
+  await during('ADE Host', async () => { assert.match((await go()).stdout, /돌고 있어 남겨 두었습니다: .*ADE Host\.app\n {2}꺼진 뒤에 지워 주세요/); });
+  assert.deepEqual([readdirSync(join(h, 'Applications')).sort(), readdirSync(built)], [names, ['ADE Host.app']]);
+  for (const b of names) if (b !== 'ADE Host.app') copy(join(out, b), join(built, b));
+  await go();
+  assert.deepEqual([readdirSync(join(h, 'Applications')).sort(), readdirSync(built), readdirSync(out).sort()], [names, [], names]);
 });
 
 test('넣기: 켜진 Host 가 다르면 Host 만 두고 창 앱은 바꾼다', async () => {
   const h = join(tmp, 'home3'), at = { HOME: h }, apps = join(h, 'Applications'), newer = join(tmp, 'newer');
-  await script(['install', '--out', out], at);
+  await script(['install', '--adhoc', '--out', out], at);
   mkdirSync(newer);
   for (const b of ['ADE.app', 'ADE Host.app', 'ADE Computer Use.app']) copy(join(out, b), join(newer, b));
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', '0.0.1', join(newer, 'ADE Host.app/Contents/Info.plist')]);
@@ -217,8 +257,8 @@ test('넣기: 켜진 Host 가 다르면 Host 만 두고 창 앱은 바꾼다', a
   const host = spawn(join(apps, 'ADE Host.app/Contents/MacOS/ADE Host'), ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {
     await nap(300);
-    const { stdout } = await script(['install', '--out', newer], at);
-    assert.match(stdout, /ADE Host 는 그대로 두었습니다/);
+    const { stdout } = await script(['install', '--adhoc', '--out', newer], at);
+    assert.ok(stdout.includes(`ADE Host 는 그대로 두었습니다. 지금 돌고 있어 바꾸지 않았습니다. 만든 앱 셋은 ${newer} 에 남겨 두었습니다.`), stdout);
     assert.match(stdout, /launchctl bootout gui\/\d+\/kr\.ingstory\.ade\.server/);
     assert.deepEqual(readdirSync(join(h, '.Trash')).map((n) => n.replace(/ \d+\.app$/, '')), ['ADE']);
     assert.match(readFileSync(join(apps, 'ADE Host.app/Contents/Info.plist'), 'utf8'), new RegExp(process.versions.node));

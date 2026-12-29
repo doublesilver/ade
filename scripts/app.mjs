@@ -2,7 +2,7 @@
 // ADE Computer Use.app 은 `orca computer` 가 앱을 읽고 누를 때 쓰는 도우미(vendor/orca 의 Swift)다.
 //   node scripts/app.mjs build    [--out 폴더] [--sign "서명 이름"]   (서명 이름이 없으면 ad-hoc)
 //   node scripts/app.mjs computer [--out 폴더] [--sign "서명 이름"]   (도우미만. 기본 폴더는 dist/)
-//   node scripts/app.mjs install [--out 폴더]                        (~/Applications 로 바꿔 넣는다)
+//   node scripts/app.mjs install [--out 폴더]                        (~/Applications 로 바꿔 넣는다. --out 이 없으면 만든 자리는 비운다)
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -137,7 +137,13 @@ function computerBundle(to, identity) {
   sign(identity, to, '--options', 'runtime');
 }
 
+/** 켜져 있는 앱을 갈아치우면 그 앱은 아직 읽지 않은 제 파일을 잃는다 */
+function off(out, ...apps) {
+  const on = apps.map(({ name }) => join(out, `${name}.app`)).find(running);
+  if (on) throw new Error(`켜져 있는 앱이라 새로 만들지 않았습니다(${on}). 끄거나 --out 으로 다른 폴더에 만들어 주세요`);
+}
 function computer(out, identity) {
+  off(out, COMPUTER);
   const work = mkdtempSync(join(tmpdir(), 'ade-build-'));
   try {
     const app = join(work, `${COMPUTER.name}.app`);
@@ -150,6 +156,7 @@ function computer(out, identity) {
 }
 
 async function build(out, identity) {
+  off(out, APP, HOST, COMPUTER);
   const work = mkdtempSync(join(tmpdir(), 'ade-build-'));
   try {
     const node = await officialNode(work);
@@ -178,6 +185,8 @@ async function build(out, identity) {
 
 const running = (bundle) => run('/bin/ps', '-axo', 'comm=').split('\n').some((p) => p.startsWith(`${bundle}/`));
 const cdhash = (bundle) => /^CDHash=(.*)$/m.exec(signature(bundle, '-d', '-vvv'))?.[1];
+/** 맥의 허락이 묶이는 서명 조건에서 식별자를 뺀 것. 같은 팀이라도 인증서의 종류가 다르면 다르다. 인증서로 서명하지 않았으면 '' */
+const rule = (bundle) => /^designated => identifier \S+ and (.+)$/m.exec(signature(bundle, '-d', '-r-'))?.[1] ?? '';
 /** 옮긴 자리를 돌려준다. /usr/bin/trash 로 버리면 자리를 모른다 */
 function trash(path, name) {
   try {
@@ -204,12 +213,18 @@ function replace(items, identity, discard) {
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 
-function install(out) {
+/** built: 만든 자리가 기본 자리인가 */
+function install(out, built, adhoc) {
   const dest = join(homedir(), 'Applications');
   const pairs = [APP, HOST, COMPUTER].map(({ name, id }) => ({ name, id, from: join(out, `${name}.app`), to: join(dest, `${name}.app`) }));
   for (const p of pairs) if (!existsSync(p.from)) throw new Error(`${p.from} 이(가) 없습니다. 먼저 build 를 돌려 주세요`);
-  const [app, host, helper] = pairs;
-  if (running(app.to)) throw new Error('ADE 가 켜져 있습니다. 끄고 다시 해 주세요');
+  // 맥의 허락은 서명에 묶인다. 서명이 바뀐 앱을 말없이 넣으면 손쉬운 사용·화면 기록이 풀리고, 셋이 다르면 도우미가 상대를 받지 않는다
+  const now = rule(pairs[0].from);
+  if (pairs.some((p) => rule(p.from) !== now)) throw new Error('세 앱의 서명이 서로 다릅니다. build 를 다시 해 주세요');
+  if (pairs.some((p) => existsSync(p.to) && ![now, ''].includes(rule(p.to)))) throw new Error('깔려 있는 앱과 서명이 다릅니다. 같은 이름으로 build --sign 을 다시 해 주세요');
+  if (!now && !adhoc) throw new Error('인증서로 서명하지 않은 앱입니다. 다시 만들 때마다 맥의 허락이 풀립니다. build --sign 으로 만들어 주세요. 그래도 넣으시려면 install --adhoc');
+  const [app, host, helper] = pairs, on = [app.to, ...(built ? [app.from] : [])].find(running);
+  if (on) throw new Error(`ADE 가 켜져 있습니다(${on}). 끄고 다시 해 주세요`);
   // Host 는 세션을 붙들고 늘 돌 수 있다. 같은 것이면 건드리지 않고, 다를 때만 꺼져 있기를 요구한다
   const sameHost = existsSync(host.to) && cdhash(host.to) === cdhash(host.from);
   const keepHost = !sameHost && running(host.to);
@@ -220,18 +235,20 @@ function install(out) {
   // 넣을 때는 서명 이름을 모른다. 온전한지와 식별자만 본다
   replace(put, '-', trash);
   for (const p of put) console.log(`넣었습니다: ${p.to}`);
-  if (keepHost) console.log(`ADE Host 는 그대로 두었습니다. 지금 돌고 있어 바꾸지 않았습니다.
+  // 식별자가 같은 앱이 두 곳에 있으면 맥이 어느 것을 열지 모른다. 두고 온 Host 는 나중에 넣어야 하므로 남긴다
+  if (built && !keepHost) for (const p of pairs) if (running(p.from)) console.log(`돌고 있어 남겨 두었습니다: ${p.from}\n  꺼진 뒤에 지워 주세요. 같은 앱이 두 곳에 있으면 맥이 어느 것을 열지 모릅니다`); else rmSync(p.from, { recursive: true, force: true });
+  if (keepHost) console.log(`ADE Host 는 그대로 두었습니다. 지금 돌고 있어 바꾸지 않았습니다. 만든 앱 셋은 ${out} 에 남겨 두었습니다.
 Host 까지 바꾸려면 세션을 모두 끝내고 다시 install 해 주세요. launchd 를 켜 두었으면 그 전에 서버도 내려 주세요:
   launchctl bootout gui/${process.getuid()}/kr.ingstory.ade.server`);
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' }, sign: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' }, sign: { type: 'string' }, adhoc: { type: 'boolean' } } });
   const out = resolve(values.out ?? join(homedir(), '.cache', 'ade', 'app'));
   if (positionals[0] === 'build') await build(out, values.sign ?? '-');
   else if (positionals[0] === 'computer') computer(resolve(values.out ?? join(repo, 'dist')), values.sign ?? '-');
-  else if (positionals[0] === 'install') install(out);
-  else throw new Error('쓰는 법: node scripts/app.mjs build|computer [--out 폴더] [--sign "이름"] | install [--out 폴더]');
+  else if (positionals[0] === 'install') install(out, !values.out, !!values.adhoc);
+  else throw new Error('쓰는 법: node scripts/app.mjs build|computer [--out 폴더] [--sign "이름"] | install [--out 폴더] [--adhoc]');
 } catch (e) {
   console.error(e.stderr ? `${e.message.split('\n')[0]}\n${e.stderr}` : e.message);
   process.exit(1);

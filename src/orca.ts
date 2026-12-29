@@ -33,11 +33,11 @@ async function panes(pids: number[]): Promise<Map<number, { key: string; term: s
 type Split = { type: 'leaf'; leafId: string } | { type: 'split'; direction: string; ratio?: number; first: Split; second: Split };
 type Tab = { id: string; customTitle?: string | null; generatedTitle?: string | null };
 type Asleep = { paneKey: string; agent: string; providerSession?: { id?: string; cwd?: string }; updatedAt?: number };
-type Book = { tabs: Map<string, Tab & { at: number }>; roots: Map<string, Split>; asleep: Asleep[] };
+type Book = { tabs: Map<string, Tab & { at: number }>; roots: Map<string, Split>; asleep: Asleep[]; bad: boolean };
 /** 오르카가 적어 둔 탭과 나눔, 칸마다 마지막 대화. 읽지 못하면 비어 있다. 그래도 떠 있는 세션은 옮길 수 있다 */
 function book(): Book {
-  const path = join(sys.home, 'Library/Application Support/Orca/profiles/local-default/profile-state.db'), b: Book = { tabs: new Map(), roots: new Map(), asleep: [] };
-  if (!existsSync(path)) return b;
+  const path = join(sys.home, 'Library/Application Support/Orca/profiles/local-default/profile-state.db'), b: Book = { tabs: new Map(), roots: new Map(), asleep: [], bad: !existsSync(path) };
+  if (b.bad) return b;
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path, { readOnly: true });
@@ -47,9 +47,11 @@ function book(): Book {
       if (kind === 'terminalLayoutsByTabId') { const { root } = JSON.parse(r.payload) as { root?: Split }; if (root) b.roots.set(id, root); }
       if (kind === 'sleepingAgentSessionsByPaneKey') b.asleep.push(JSON.parse(r.payload) as Asleep);
     }
-  } catch { /* 오르카가 새 판에서 모양을 바꿨다 */ } finally { db?.close(); }
+  } catch { b.bad = true; /* 오르카가 새 판에서 모양을 바꿨다 */ } finally { db?.close(); }
   return b;
 }
+/** 그 기록을 읽지 못하는가. 그러면 꺼져 있는 대화가 없는 것이 아니라 모르는 것이다 */
+export const unread = (): boolean => book().bad;
 const tabOf = (key: string) => key.split(':')[0];
 
 /** 옮겨 올 수 있는 것: 오르카에 떠 있는 세션과, 탭은 있는데 꺼져 있는 대화 */

@@ -22,7 +22,7 @@ export function findApp(): string {
     join(homedir(), '.cache', 'ade', 'app', `${APP_NAME}.app`),
   ].find((p) => p && existsSync(join(p, 'Contents', 'MacOS', EXECUTABLE)));
   if (!found) {
-    throw new RuntimeClientError('accessibility_error', `${APP_NAME}.app 을 찾지 못했습니다. ADE 저장소에서 \`node scripts/app.mjs computer\` 로 만든 뒤 다시 해 주십시오.`);
+    throw new RuntimeClientError('accessibility_error', `${APP_NAME}.app 을 찾지 못했습니다. ADE 저장소의 README 「켜기」대로 앱을 다시 만들어 넣어 주십시오.`);
   }
   return found;
 }
