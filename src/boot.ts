@@ -111,7 +111,8 @@ export async function startHost(path: string): Promise<void> {
   const bin = hostApp(), job = hostJob(bin ?? process.execPath, path);
   let gone = () => '';
   if (bin) await launchd(job); else gone = detach(job.args.slice(1), job.env, job.log);
-  await until(() => listening(path), gone, '터미널을 붙들 프로세스가 뜨지 않았습니다', job.log, 10_000);
+  // launchd 는 뜬 지 10초 안에 죽은 것을 10초를 채운 뒤에야 다시 띄운다. 그보다 짧게 기다리면 뜨는 중인데 실패라고 말한다
+  await until(() => listening(path), gone, '터미널을 붙들 프로세스가 뜨지 않았습니다', job.log, 20_000);
 }
 
 type Seen = 'ours' | 'other' | 'silent' | 'none';
