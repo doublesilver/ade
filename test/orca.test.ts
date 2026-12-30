@@ -8,7 +8,7 @@ import { fakeOrca, leaf, split } from './fake-orca.ts';
 import { rig } from './rig.ts';
 
 const r = await rig(), { hub, terms, wait, row } = r, o = await fakeOrca(r);
-const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { openInOrca, theirs } = await import('../src/orca.ts');
+const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), { openInOrca, theirs } = await import('../src/orca.ts'), { stays } = await import('../src/desk.ts');
 const folder = join(r.home, 'projects/가나'), other = join(r.home, 'projects/다라'), file = (sid: string) => join(r.home, '.claude/projects/x', `${sid}.jsonl`);
 const T = (n: number) => `term_0000000${n}-0000-0000-0000-000000000000`;
 /** 그 대화를 열고 있는 산 프로세스의 수 */
@@ -67,7 +67,7 @@ test('옮기면 저쪽은 꺼지고, 대화·이름·번호·추론 강도·나�
   await hub.latest();
   // 두 번 누르셔도 하나만 온다
   const [a, b] = await Promise.allSettled([hub.bring('a1:11', one.sid), hub.bring('a1:11', one.sid)]);
-  assert.deepEqual([a.status === 'fulfilled' && a.value, b.status], [{ term: T(1), note: '', up: true }, 'rejected']);
+  assert.deepEqual([a.status === 'fulfilled' && a.value, b.status], [{ term: T(1), note: '', up: true, tick: 0 }, 'rejected']);
   assert.deepEqual([sys.alive(one.pid), count(one.sid), closed()], [false, 1, [T(1)]]);
   assert.deepEqual([row(T(1))?.name, row(T(1))?.named, row(T(1))?.folder, row(T(1))?.sid], ['크롤러 작업', true, '~/projects/가나', one.sid]);
   await hub.bring('a1:12', two.sid);
@@ -77,6 +77,26 @@ test('옮기면 저쪽은 꺼지고, 대화·이름·번호·추론 강도·나�
   assert.equal(JSON.parse(readFileSync(file(one.sid), 'utf8').trim().split('\n').at(-1)!).effort, 'high');
   // 「닫은 세션」에 또 올라가지 않는다
   assert.deepEqual([hub.view.closed, (await hub.theirs()).map((t) => t.key)], [[], ['c3:31', 'a1:14']]);
+});
+
+test('때를 정해 걸어 둔 예약은 옮겨도 이어지고 스스로 깨우기만 사라진다. 곧 울릴 것이 있으면 옮기지 않는다', async () => {
+  const w = await o.claude('d4:47', T(7), folder), say = async (t: string) => { await w.say(t); await wait(() => readFileSync(file(w.sid), 'utf8').includes(`다 했습니다: ${t}`) && w.status() === 'idle', t); };
+  await say('예약 0.5');
+  await assert.rejects(hub.bring('d4:47', w.sid), /곧 울릴 때라 옮기지 않았습니다/);
+  assert.ok(sys.alive(w.pid));
+  for (const t of ['예약 거둬', '예약 90', '깨우기 30']) await say(t);
+  const t = (await hub.theirs()).find((x) => x.sid === w.sid)!, [wakeup, set] = t.wakes;
+  assert.deepEqual([t.status, t.wakes.length, ...[wakeup, set].map((x) => [x.tick, Math.round((x.at - Date.now()) / 60_000)])], ['idle', 2, [true, 30], [false, 90]]);
+  const { term, up, tick } = await hub.bring(t.key, w.sid);
+  assert.deepEqual([up, tick], [true, wakeup.at], '무엇이 끊겼는지 말한다');
+  await wait(() => row(term)?.state === 'idle' && row(term)!.wakes.length > 0 && hub.board.cards.find((c) => c.terminal === term)?.lane === '끝남', '이어 띄움');
+  assert.deepEqual(row(term)!.wakes, [set]);
+  // 물음도 도는 일도 없지만, 한꺼번에 정리하실 때도 묻지 않고 닫지는 않는다. 다른 세션도 닫지 못한다
+  const a = await hub.close(term, false, true);
+  assert.deepEqual([a?.wakes, a?.working, a?.asks], [[set], false, []]);
+  assert.match(stays(hub.desk.row(term)), /^그 세션이 걸어 둔 예약이 1개 남아 있고 닫으면 울리지 않습니다\(다음 \d/);
+  await hub.close(term, true);
+  hub.tabs.take(term);
 });
 
 test('살피는 사이에 끝난 세션이 있어도 목록은 열리고, 읽지 못한 것은 오류로 알린다', async () => {
@@ -104,7 +124,7 @@ test('여기서 뜨지 않으면 오르카의 칸을 닫지 않고, 못 띄웠�
   const x = await o.claude('d4:41', T(4), folder), y = await o.claude('d4:42', T(5), folder), bare = shell.claude, { open } = terms, up = sys.upFor, was = closed().length;
   [shell.claude, sys.upFor] = ['true', 800];
   const { note, ...rest } = await hub.bring('d4:41', x.sid);
-  assert.deepEqual(rest, { term: T(4), up: false });
+  assert.deepEqual(rest, { term: T(4), up: false, tick: 0 });
   assert.match(note, /^여기서 뜨지 않았습니다\. 오르카의 칸은 그대로 두었습니다\. .*직접 닫아 주세요/);
   [shell.claude, sys.upFor] = [bare, up];
   terms.open = async () => { throw new Error('자리가 없음'); };

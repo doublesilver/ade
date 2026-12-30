@@ -2,7 +2,7 @@
 import type { CloseAsk, Coming, Row } from '../src/hub.ts';
 import { botChoices } from './bots.ts';
 import { mine } from './card.ts';
-import { ago, before, el, onPhone, post } from './dom.ts';
+import { ago, before, el, onPhone, post, when } from './dom.ts';
 import { request } from './key.ts';
 import { ask, cardOf, MARK, nav, note, rowOf, S } from './model.ts';
 
@@ -37,13 +37,15 @@ export async function close(term: string, sure = false): Promise<void> {
   const r = await ask<{ ask: CloseAsk | null }>('close', { term, sure }), a = r?.ask;
   if (!r || a) shutting.delete(term);
   if (!a) return void asking.delete(term);
-  const busy = a.working || a.running.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid, bot = !!rowOf(term)?.bot;
+  const busy = a.working || a.running.length > 0 || a.wakes.length > 0 || !!a.blind, talk = !!rowOf(term)?.sid, bot = !!rowOf(term)?.bot, set = a.wakes.filter((w) => !w.tick), tick = a.wakes.find((w) => w.tick);
   const yes = el('button', { type: 'button', class: busy ? '' : 'go', onclick: () => { asking.delete(term); d.close(); void close(term, true); } }, '세션 닫기'), no = el('button', { type: 'button', class: busy ? 'go' : '', onclick: () => d.close() }, '그대로 두기');
   const d = dialog(`「${a.name}」 세션을 닫을까요?`,
     a.line ? el('p', {}, `마지막 보고: ${a.line}`) : null,
     el('ul', { class: 'facts' }, a.blind ? el('li', { class: 'warn' }, '세션 목록을 읽지 못해 지금 일하는 중인지 모릅니다.') : null,
       a.working ? el('li', { class: 'warn' }, '지금 일하는 중입니다. 닫으면 하던 일이 끊깁니다.') : null,
       a.running.length ? el('li', { class: 'warn' }, `도는 것: ${a.running.join(', ')}. 닫으면 함께 끊깁니다.`) : null,
+      set.length ? el('li', { class: 'warn' }, `세션이 걸어 둔 예약 ${set.length}개(다음 ${when(set[0].at)}). 닫아 두신 동안에는 울리지 않고, 그사이 때가 지난 것은 되살리셔도 울리지 않습니다.`) : null,
+      tick ? el('li', { class: 'warn' }, `스스로 깨어나 이어서 할 세션입니다(${when(tick.at)}). 닫으면 되살리셔도 깨어나지 않습니다.`) : null,
       ...a.asks.map((x) => el('li', {}, `답을 기다리는 물음: ${x}`)), a.maybe ? el('li', { class: 'warn' }, `답을 기다리는 물음이 있을 수 있습니다: ${a.maybe}`) : a.unsure ? el('li', { class: 'warn' }, '마지막 보고를 아직 읽지 못해 물음이 있는지 모릅니다.') : null, !busy && !a.asks.length && !a.maybe && !a.unsure ? el('li', {}, '도는 일도, 답을 기다리는 물음도 없습니다.') : null),
     el('p', { class: 'bar' }, ...(busy ? [no, yes] : [yes, no]), el('span', {}, bot ? `대화는 남아 ${onPhone ? '' : '왼쪽 '}「봇」에서 누르시면 이어집니다.` : talk ? `대화는 남아 ${onPhone ? '「닫은 세션」에서' : '⇧⌘T 로'} 되살릴 수 있습니다.` : '셸에서 하던 것은 되살릴 수 없습니다.')));
   d.addEventListener('close', () => asking.delete(term));
@@ -126,8 +128,9 @@ export function sweep(): void {
   const rows = S.view.rows.map((r) => ({ r, c: cardOf(r.term), box: el('input', { type: 'checkbox', 'aria-label': r.name }) }));
   type Line = (typeof rows)[number];
   // 요약하지 못했거나 읽는 중이면 물음이 있는지 모른다. 끊긴 세션도 하던 일이 있었는지 모른다
-  const safe = ({ r, c }: Line) => !(c && mine(c)) && (r.state === 'shell' || r.state === 'ended' || (r.state === 'idle' && c?.lane === '끝남' && !r.unsure && !r.maybe));
-  const word = ({ r, c }: Line) => (r.asks ? `물음 ${r.asks}` : c?.by === 'failed' ? '요약 못 함' : c?.by === 'pending' ? '읽는 중' : r.maybe ? '앞 보고 요약 못 함' : MARK[r.state][1]);
+  const safe = ({ r, c }: Line) => !(c && mine(c)) && !r.wakes.length && (r.state === 'shell' || r.state === 'ended' || (r.state === 'idle' && c?.lane === '끝남' && !r.unsure && !r.maybe));
+  // 예약이 있어도 일하는 중인 것을 가리지 않는다. 여기서 고르시면 다시 묻지 않고 닫는다
+  const word = ({ r, c }: Line) => [r.asks ? `물음 ${r.asks}` : c?.by === 'failed' ? '요약 못 함' : c?.by === 'pending' ? '읽는 중' : r.maybe ? '앞 보고 요약 못 함' : r.wakes.length && r.state === 'idle' ? '' : MARK[r.state][1], r.wakes.length ? `예약 ${when(r.wakes[0].at)}` : ''].filter(Boolean).join(' · ');
   const go = el('button', { type: 'button', class: 'go', disabled: true, onclick: async () => {
     const picked = rows.filter((x) => x.box.checked), left: string[] = [];
     d.close();
@@ -143,7 +146,7 @@ export function sweep(): void {
   } }, '고른 것 닫기');
   const count = () => { const n = rows.filter((x) => x.box.checked).length; go.disabled = !n; go.textContent = n ? `${n}개 닫기` : '고른 것 닫기'; };
   const d = dialog('세션 정리', el('div', { class: 'sweep' }, ...rows.map((x) => el('label', {}, x.box, el('b', {}, x.r.name), el('span', { class: safe(x) ? '' : 'warn' }, word(x)), el('small', {}, x.c?.done || x.r.line), el('time', {}, before(x.r.since))))),
-    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => { for (const x of rows) x.box.checked = safe(x); count(); } }, '물음도 도는 일도 없는 것 고르기'), el('span', {}, '닫은 대화는 30일 동안 되살릴 수 있습니다.')));
+    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => { for (const x of rows) x.box.checked = safe(x); count(); } }, '물음도 도는 일도 예약도 없는 것 고르기'), el('span', {}, '닫은 대화는 30일 동안 되살릴 수 있습니다.')));
   d.classList.add('wide');
   d.addEventListener('change', count);
 }
@@ -154,19 +157,23 @@ export let moving = '';
 export async function theirs(changed: () => void): Promise<void> {
   if (moving) return note('이미 옮기는 중입니다.');
   const STATE: Record<Coming['status'], string> = { idle: '쉬는 중', shell: '뒤에서 도는 것이 끊김', busy: '일하는 중', waiting: '고르는 창이 떠 있음', off: '꺼져 있음', gone: '기록이 지워져 이을 수 없음' };
+  const set = (t: Coming) => t.wakes.filter((w) => !w.tick), tick = (t: Coming) => t.wakes.find((w) => w.tick)?.at;
+  // 물음이 있어도 끊기는 것을 가리지 않는다
+  const word = (t: Coming) => [t.asks ? `물음 ${t.asks}` : '', t.status === 'idle' && (t.asks || t.wakes.length) ? '' : STATE[t.status], tick(t) ? `스스로 깨우기 끊김(${when(tick(t)!)})` : '', set(t).length ? `예약 ${set(t).length}개(다음 ${when(set(t)[0].at)})` : ''].filter(Boolean).join(' · ');
+  const clean = (t: Coming) => t.status === 'idle' && !tick(t);
   let rows: { t: Coming; box: HTMLInputElement }[] = [];
   const list = el('div', { class: 'sweep' }, el('p', { class: 'empty' }, '오르카를 살피는 중입니다…')), picked = () => rows.filter((x) => x.box.checked);
   const count = () => { const n = picked().length; go.disabled = !n; go.textContent = n ? `${n}개 옮겨 오기` : '고른 것 옮겨 오기'; };
   const choose = (on: (t: Coming) => boolean) => { for (const x of rows) x.box.checked = !x.box.disabled && on(x.t); count(); };
   const go = el('button', { type: 'button', class: 'go', disabled: true, onclick: () => { const all = picked().map((x) => x.t); d.close(); void bringAll(all, changed); } }, '고른 것 옮겨 오기');
   const d = dialog('오르카에서 옮겨 오기',
-    el('p', {}, '고르신 세션을 오르카에서 끄고 여기서 이어 띄웁니다. 대화와 이름, 나눠 두신 칸은 그대로이고, 오르카의 그 칸은 닫힙니다.'), list,
-    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => choose((t) => t.status === 'idle') }, '쉬는 것 모두 고르기'), el('button', { type: 'button', onclick: () => choose(() => false) }, '모두 풀기')));
+    el('p', {}, '고르신 세션을 오르카에서 끄고 여기서 이어 띄웁니다. 대화와 이름, 나눠 두신 칸, 때를 정해 걸어 둔 예약은 그대로이고, 오르카의 그 칸은 닫힙니다. 뒤에서 도는 것과 스스로 깨우기는 끊깁니다.'), list,
+    el('p', { class: 'bar' }, go, el('button', { type: 'button', onclick: () => choose(clean) }, '끊길 것이 없는 것 모두 고르기'), el('button', { type: 'button', onclick: () => choose(() => false) }, '모두 풀기')));
   d.classList.add('wide');
   d.addEventListener('change', count);
   const r = await request('/api/theirs').then((x) => x.json() as Promise<{ theirs?: Coming[]; error?: string }>).catch(() => ({ theirs: undefined, error: '서버와 이어지지 않습니다' }));
-  rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: ['busy', 'waiting', 'gone'].includes(t.status), checked: t.status === 'idle' }) }));
-  list.replaceChildren(...(rows.length ? rows.map(({ t, box }) => el('label', { class: box.disabled ? 'off' : '' }, box, el('b', {}, t.name), el('span', { class: t.status === 'shell' ? 'warn' : '' }, t.asks ? `물음 ${t.asks}` : STATE[t.status]), el('small', {}, t.line || t.folder), el('time', {}, before(t.since))))
+  rows = (r.theirs ?? []).map((t) => ({ t, box: el('input', { type: 'checkbox', 'aria-label': t.name, disabled: ['busy', 'waiting', 'gone'].includes(t.status), checked: clean(t) }) }));
+  list.replaceChildren(...(rows.length ? rows.map(({ t, box }) => el('label', { class: box.disabled ? 'off' : '' }, box, el('b', {}, t.name), el('span', { class: t.status === 'shell' || tick(t) ? 'warn' : '' }, word(t)), el('small', {}, t.line || t.folder), el('time', {}, before(t.since))))
     : [el('p', { class: 'empty' }, r.error ?? '오르카에 옮겨 올 세션이 없습니다.')]));
   count();
 }
@@ -177,9 +184,10 @@ async function bringAll(all: Coming[], changed: () => void): Promise<void> {
     moving = `옮겨 오는 중 ${n + 1}/${all.length}`;
     changed();
     note(`${moving}: ${t.name}`);
-    const r = await post<{ term: string; note: string; up: boolean }>('bring', { key: t.key, sid: t.sid });
+    const r = await post<{ term: string; note: string; up: boolean; tick: number }>('bring', { key: t.key, sid: t.sid });
     if (!r.error && r.up) done++;
-    if (r.error || r.note) bad.push(`「${t.name}」 ${r.error ?? r.note}`);
+    const lost = r.tick ? `스스로 깨우기(${when(r.tick)})가 끊겼습니다. 하던 것을 이어 가라고 해 주세요.` : '';
+    if (r.error || r.note || lost) bad.push(`「${t.name}」 ${r.error ?? [r.note, lost].filter(Boolean).join(' ')}`);
     // 하나가 뜨지 않으면 나머지도 뜨지 않을 때가 많다. 오르카에 두는 편이 낫다
     if (r.up === false) { stop = n + 1 < all.length ? `나머지 ${all.length - n - 1}개는 오르카에 그대로 두었습니다.` : ''; break; }
   }

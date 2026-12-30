@@ -40,7 +40,7 @@ orca orchestration worker-start --worktree current --agent claude --spec-file <�
 
 끝난 뒤:
 
-- 끝난 워커의 칸은 저절로 닫히지 않습니다. 결과를 확인했으면 \`orca orchestration worker-release --dispatch <ctx_…>\` 로 닫습니다. 사용자가 이어 쓰고 있으면 남겨 두고 \`retained\` 로 답합니다.
+- 끝난 워커의 칸은 저절로 닫히지 않습니다. 결과를 확인했으면 \`orca orchestration worker-release --dispatch <ctx_…>\` 로 닫습니다. 사용자가 이어 쓰고 있거나 걸어 둔 예약이 남아 있으면 남겨 두고 \`retained\` 로 답합니다.
 - 더 시킬 것은 닫기 전에 \`send --to dispatch:<ctx_…>\` 로 보냅니다. 같은 대화에서 이어 하고, 새 번호로 다시 보고합니다. 닫은 뒤에는 새로 맡기십시오.
 - 멈추려면 \`worker-stop\`(칸을 닫음), 맡긴 것만 거두려면 \`worker-abandon\`(칸은 그대로) 입니다.
 - 새 작업 폴더는 결과를 합친 뒤 \`orca worktree rm --worktree path:<경로>\` 로 치웁니다. 커밋하지 않은 변경이 있으면 지우지 않습니다.
@@ -94,7 +94,7 @@ orca terminal send --terminal <term_…> --text 'npm test' --enter
 orca terminal close --terminal <term_…>
 \`\`\`
 
-- 닫기·이름 바꾸기·나누기는 자기 자신과 자기가 연 터미널만 됩니다. 일하는 중이거나, 사용자의 답을 기다리거나, 사용자가 글을 친 칸은 닫지 않습니다.
+- 닫기·이름 바꾸기·나누기는 자기 자신과 자기가 연 터미널만 됩니다. 일하는 중이거나, 걸어 둔 예약이 남았거나, 사용자의 답을 기다리거나, 사용자가 글을 친 칸은 닫지 않습니다.
 - \`send\` 는 자기가 연 셸에는 그대로 치고, Claude 세션에는 「다른 세션이 보냄」 표식을 붙입니다. 세션에 말을 걸 때는 \`orca orchestration send\` 가 낫습니다.
 - \`switch\` 는 사용자의 화면을 바꾸지 않고 알림만 띄웁니다. 사용자가 보여 달라고 했을 때만 쓰십시오.
 

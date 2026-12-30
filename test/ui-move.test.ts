@@ -90,12 +90,17 @@ test('요약하지 못했거나 그사이 일을 시작한 세션을 「물음�
   await p.say(x, '요약하지 못할 보고');
   await wait(() => card(x)?.by === 'failed' && row(x)?.state === 'idle', '요약 실패');
   broken = false;
-  const y = await p.rested();
+  const y = await p.rested(), z = await p.rested();
   hub.name(y, '쉬는 세션');
+  // 다시 깨기로 한 세션은 쉬는 것처럼 보여도, 닫아 두시면 그때 깨지 못한다
+  hub.name(z, '예약 둔 세션');
+  await p.say(z, '예약 90');
+  await wait(() => row(z)?.state === 'idle' && row(z)!.wakes.length === 1 && card(z)?.lane === '끝남', '예약을 검');
   await go();
   await sweep();
   await press('물음도 도는 일도', 'dialog');
   assert.deepEqual((await chosen()).filter((n) => /세션$/.test(n)), ['쉬는 세션']);
+  assert.match(await c.js(`[...document.querySelectorAll('.sweep label')].find((l) => l.textContent.includes('예약 둔 세션')).querySelector('.warn').textContent`), /^예약 .*\d\d:\d\d$/);
   // 창 안쪽 빈 곳을 누르셔도 고르신 것이 사라지지 않는다
   const edge = await c.js(`(() => { const q = document.querySelector('dialog').getBoundingClientRect(); return [q.left + 9, q.top + q.height / 2]; })()`) as number[];
   await p.mouse('Pressed', edge);
@@ -110,7 +115,25 @@ test('요약하지 못했거나 그사이 일을 시작한 세션을 「물음�
   assert.ok(row(y), '일을 시작한 세션은 남는다');
   await c.js(`document.querySelectorAll('dialog').forEach((d) => d.close())`);
   s = row(s) ? s : await hub.open({ folder: join(p.home, 'projects/다라'), claude: false });
-  for (const t of [x, y]) await hub.close(t, true);
+  await tab(z);
+  await key('KeyW', 'meta');
+  await c.until(`!!document.querySelector('dialog .facts')`);
+  assert.match(await c.js(`document.querySelector('dialog .facts').textContent`), /^세션이 걸어 둔 예약 1개\(다음 .*\)\. 닫아 두신 동안에는 울리지 않고, 그사이 때가 지난 것은 되살리셔도 울리지 않습니다\.$/);
+  assert.equal(await c.js(`document.querySelector('dialog .go').textContent`), '그대로 두기');
+  await key('Escape');
+  // 예약이 있다고만 적으면, 일하는 중인 줄 모르고 고르셔서 하던 일이 끊긴다
+  await p.say(z, '깨우기 40');
+  await wait(() => row(z)?.state === 'idle' && row(z)!.wakes.length === 2, '스스로 깨우기를 검');
+  await p.say(z, '오래 걸리는 일');
+  await wait(() => row(z)?.state === 'working', '일하는 중');
+  await sweep();
+  assert.match(await c.js(`[...document.querySelectorAll('.sweep label')].find((l) => l.textContent.includes('예약 둔 세션')).querySelector('.warn').textContent`), /^일하는 중 · 예약 .*\d\d:\d\d$/);
+  await key('Escape');
+  await key('KeyW', 'meta');
+  await c.until(`!!document.querySelector('dialog .facts')`);
+  assert.match(await c.js(`document.querySelector('dialog .facts').textContent`), /지금 일하는 중입니다.*세션이 걸어 둔 예약 1개.*스스로 깨어나 이어서 할 세션입니다\(.*\d\d:\d\d\)\. 닫으면 되살리셔도 깨어나지 않습니다\.$/);
+  await key('Escape');
+  for (const t of [x, y, z]) await hub.close(t, true);
 });
 
 test('앞 보고를 요약하지 못한 채 다음 일을 마친 세션은, 물음이 있었을 수 있다고 알리고 한꺼번에 닫지 않는다', async () => {

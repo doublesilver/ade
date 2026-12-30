@@ -35,8 +35,9 @@ export async function rig(o: { ask?: (text: string) => Promise<Verdict>; fates?:
   const token = 'ab'.repeat(24);
   let port = 0, web: ReturnType<typeof app> | null = null;
   const serve = async () => {
-    const { createServer } = await import('node:http');
-    const free = (p: number) => new Promise<boolean>((ok) => { const s = createServer().once('error', () => ok(false)).listen(p, '127.0.0.1', () => s.close(() => ok(true))); });
+    const { createConnection } = await import('node:net');
+    // 남이 모든 주소(*)로 듣는 번호도 맥은 127.0.0.1 로 또 열어 준다. 열리는지가 아니라 붙는지를 본다
+    const free = (p: number) => new Promise<boolean>((ok) => { const s = createConnection(p, '127.0.0.1', () => { s.destroy(); ok(false); }).on('error', () => ok(true)); });
     // 폰 문이 바로 다음 번호를 쓴다. 맥이 나눠 주는 번호(49152~)에서 고르면 다음 번호를 크롬의 연결이 먼저 가져간다
     do port = 20_000 + Math.floor(Math.random() * 20_000); while (!await free(port) || !await free(port + 1));
     web = app(port, hub, token);

@@ -27,7 +27,7 @@ test('맥에서 켜고, QR 을 찍고, 허락하시면 폰이 연결된다', asy
   await see('답하실 것이 없습니다');
   await c.until(`document.querySelector('.device small').textContent.includes('지금 보고 계심')`);
   await p.press('끊기', '.device');
-  await see('맥에서 이 폰의 연결을 끊으셨습니다');
+  await see('이 폰의 연결이 끊겼습니다');
   assert.equal(await w.js(`localStorage.getItem('device')`), null);
   // 다시 연결
   await p.press('QR 띄우기', 'dialog');

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { apply, digest, effortOf, empty, humanText, within } from '../src/transcript.ts';
+import { apply, digest, effortOf, empty, humanText, pending, within } from '../src/transcript.ts';
 import { said } from '../src/talk.ts';
 import { autoMark, HOLD, relay } from '../src/words.ts';
 import { scratch } from './scratch.ts';
@@ -76,6 +76,47 @@ test('고르지 않고 닫으신 창에는 답이 없다', () => {
   apply(d, { type: 'assistant', timestamp: ts, message: { content: [ask] } });
   apply(d, { type: 'user', timestamp: ts, message: { content: [{ type: 'tool_result', tool_use_id: 't2' }] }, toolUseResult: 'User rejected tool use' });
   assert.deepEqual([d.ask, d.picked?.id, d.picked?.answers], [null, 't2', null]);
+});
+
+test('세션이 걸어 둔 예약의 다음 때를 알고, 이어 띄우면 돌아오는 것과 사라지는 것을 가른다', () => {
+  const T0 = Date.parse(ts), MIN = 60_000, at = (m: number) => new Date(T0 + m * MIN).toISOString(), d = empty();
+  const call = (m: number, id: string, name: string, input: object) => ({ type: 'assistant', timestamp: at(m), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+  const back = (m: number, id: string, toolUseResult: object | string) => ({ type: 'user', timestamp: at(m), message: { content: [{ type: 'tool_result', tool_use_id: id }] }, toolUseResult }) as Parameters<typeof apply>[1];
+  const fire = (m: number, taskId: string, content = 'Running scheduled task (Dec 24 2:30pm)') => ({ type: 'system', subtype: 'scheduled_task_fire', timestamp: at(m), taskId, content });
+  const carry = (m: number, o: object) => ({ type: 'attachment', timestamp: at(m), attachment: { type: 'session_cron_carry', ...o } });
+  const put = (...ls: object[]) => ls.forEach((l) => apply(d, l)), due = (m: number, born = -1, busy = false) => pending(d, T0 + born * MIN, busy, T0 + m * MIN).map((w) => (w.at - T0) / MIN);
+  put(call(1, 'a', 'CronCreate', { cron: '30 14 * * *', recurring: false }), back(1, 'a', { id: 'one', recurring: false, nextFireAt: T0 + 90 * MIN }));
+  put(call(2, 'b', 'CronCreate', { cron: '*/20 * * * *' }), back(2, 'b', { id: 'many', recurring: true, nextFireAt: T0 + 27 * MIN }));
+  assert.deepEqual(due(3), [27, 90], '이른 것부터');
+  assert.deepEqual([due(45), due(50)], [[47, 90], [67, 90]], '되풀이하는 것은 늘 같은 만큼 늦게 울린다');
+  assert.deepEqual(due(95), [107], '한 번 울리는 것은 울리고 나면 없다');
+  assert.deepEqual([due(3, 2.5), due(95, 92)], [[27, 90], [107]], '이어 띄워도 돌아온다. 꺼져 있는 사이에 때가 지난 것만 없다');
+  // 일하는 중에는 울리지 못하고 줄 서 있다. 울리면 그렇게 적힌다
+  assert.deepEqual([due(95, -1, true), due(95, 92, true)], [[90, 107], [107]]);
+  put(fire(96, 'one'), fire(96, 'many'));
+  assert.deepEqual(due(96, -1, true), [107]);
+  // 걸지 못했으면 없는 것이고, 거두지 못했으면 있는 것이다
+  put(call(4, 'c', 'CronCreate', { cron: '0 9 * * *' }), back(4, 'c', 'Error: Too many scheduled jobs'), call(4, 'c2', 'CronDelete', { id: 'many' }), back(4, 'c2', 'Permission denied'));
+  assert.deepEqual([due(5), d.rules], [[27], {}]);
+  // 스스로 깨우기는 하나뿐이고, 다시 걸면 앞의 것을 대신한다. 이것은 이어 띄워도 돌아오지 않는다
+  put(call(6, 'd', 'ScheduleWakeup', { delaySeconds: 600 }), back(6, 'd', { scheduledFor: T0 + 16 * MIN }), call(7, 'e', 'ScheduleWakeup', { delaySeconds: 1200 }), back(7, 'e', { scheduledFor: T0 + 25 * MIN }));
+  assert.deepEqual([due(8), pending(d, T0, false, T0 + 8 * MIN)[0].tick, due(8, 7.5)], [[25, 27], true, [27]]);
+  put(fire(26, 'x', 'Claude resuming /loop wakeup (Dec 24 1:25pm)'));
+  assert.deepEqual(due(26, -1, true), [27], '깨어나 일하는 중이면 그 깨우기는 이미 쓴 것이다');
+  put(call(26, 'f', 'ScheduleWakeup', { delaySeconds: 600 }), back(26, 'f', { scheduledFor: T0 + 36 * MIN }));
+  assert.deepEqual(due(26), [27, 36]);
+  put(call(26, 'g', 'ScheduleWakeup', { stop: true }), back(26, 'g', { scheduledFor: 0, stopped: true, cancelledWakeups: 1 }), call(26, 'g2', 'CronDelete', { id: 'many' }), back(26, 'g2', { id: 'many' }));
+  assert.deepEqual(due(26), []);
+  // 이 앱이 모르는 규칙이어도 울릴 때가 적혀 있으면 놓치지 않는다
+  put(call(27, 'h', 'CronCreate', { cron: '0 9 L * *' }), back(27, 'h', { id: 'odd', recurring: true, nextFireAt: T0 + 40 * MIN }));
+  assert.deepEqual(due(28), [40]);
+  // 압축하면 그때 살아 있는 것을 통째로 다시 적는다. 아는 것이면 늦게 울리는 만큼도 그대로 안다
+  put(call(28, 'i', 'CronCreate', { cron: '0 * * * *' }), back(28, 'i', { id: 'hour', recurring: true, nextFireAt: T0 + 68 * MIN }));
+  put(carry(29, { tasks: [{ id: 'hour', cron: '0 * * * *', prompt: 'x', createdAt: T0 + 28 * MIN, recurring: true }, { id: 'new', cron: '30 * * * *', prompt: 'x', createdAt: T0 + 29 * MIN, recurring: false }], wakeup: { scheduledFor: T0 + 50 * MIN } }));
+  assert.deepEqual([due(29.5), due(70)], [[30, 50, 68], [128]]);
+  // 끄실 때 함께 거두신 것은 번호만 적힌다. 산 것의 목록에 같이 적혀 있기도 하다
+  put(carry(30, { tasks: [{ id: 'hour', cron: '0 * * * *', prompt: 'x', createdAt: T0 + 28 * MIN, recurring: true }], ended: ['hour', 'new'] }));
+  assert.deepEqual([due(31), pending(null, 0, true)], [[], []]);
 });
 
 test('늘어난 부분만 이어 읽어도 한글과 줄이 깨지지 않고, 파일이 다시 쓰이면 처음부터 읽는다', async () => {

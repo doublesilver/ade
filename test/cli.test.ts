@@ -9,8 +9,11 @@ import { serveCli } from '../src/cli.ts';
 import type { Desk, DeskTerm, Room } from '../src/desk.ts';
 import { humanText } from '../src/transcript.ts';
 import { RELAYED, relay } from '../src/words.ts';
-import { A, B, BIN, caller, fake } from './room.ts';
+import { A, B, BIN, caller, fake, type Ran } from './room.ts';
 import { scratch } from './scratch.ts';
+
+/** 기다리는 명령이 서버에 붙어 기다리기 시작했다. 맥이 바쁘면 뜨는 데만 몇 초가 걸린다. setup 의 keepaliveMs 를 짧게 준다 */
+const waiting = (w: Ran) => new Promise<void>((ok) => { w.child.stderr!.on('data', (d) => { if (String(d).includes('_keepalive')) ok(); }); });
 
 async function setup(t: TestContext, opts: { keepaliveMs?: number } = {}) {
   const dir = scratch('cli-');
@@ -149,11 +152,11 @@ test('--types 는 그 종류만 꺼내고 나머지는 남긴다. 모르는 종�
 });
 
 test('--wait 는 편지가 오면 바로 끝나고 알림을 넣지 않으며, 25개를 함께 걸어도 받아 준다', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { keepaliveMs: 100 });
   const waits = Array.from({ length: 25 }, () => s.start(check(['--wait', '--timeout-ms', '30000', '--json']), { from: B }));
-  await sleep(1500);
-  const at = Date.now();
+  await Promise.all(waits.map(waiting));
   await s.json(send(B));
+  const at = Date.now();
   const got = await Promise.all(waits.map((w) => w.done));
   assert.ok(Date.now() - at < 2000);
   for (const r of got) { assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).result.messages.length, 1); }
@@ -170,10 +173,10 @@ test('시간이 다 되면 빈 목록이고, 기다리는 동안 _keepalive 가 
 });
 
 test('기다리던 쪽이 끊기면 편지를 읽은 것으로 치지 않는다', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { keepaliveMs: 100 });
   s.state.why = '붙듦';
   const w = s.start(check(['--wait']), { from: B });
-  await sleep(700);
+  await waiting(w);
   w.child.kill('SIGKILL');
   await w.done;
   await sleep(200);
@@ -182,9 +185,9 @@ test('기다리던 쪽이 끊기면 편지를 읽은 것으로 치지 않는다'
 });
 
 test('기다리는 중에 서버가 다시 켜지면 남은 시간만큼 이어서 기다린다', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { keepaliveMs: 100 });
   const w = s.start(check(['--wait', '--timeout-ms', '20000', '--json']), { from: B });
-  await sleep(700);
+  await waiting(w);
   s.stop();
   await sleep(1200);
   assert.equal(w.child.exitCode, null);

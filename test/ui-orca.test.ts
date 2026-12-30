@@ -51,6 +51,30 @@ test('오르카의 세션에 창이 떠도 무엇이 떴는지가 앞에 보이�
   await hub.latest();
 });
 
+test('물음이 있어도 끊기는 것이 가려지지 않고, 스스로 깨어날 세션은 직접 고르셔야 옮긴다', async () => {
+  const z = await o.claude('e7:71', T(8), folder), at = () => c.js(`[...document.querySelectorAll('.sweep label')].filter((l) => /예약/.test(l.textContent)).map((l) => [l.querySelector('span').textContent, l.querySelector('span').className, l.querySelector('input').checked])`) as Promise<[string, string, boolean][]>;
+  for (const t of ['예약 90', '깨우기 40']) {
+    await z.say(t);
+    await wait(() => readFileSync(join(p.home, '.claude/projects/x', `${z.sid}.jsonl`), 'utf8').includes(`다 했습니다: ${t}`) && z.status() === 'idle', t);
+  }
+  await z.say('물어봐');
+  await wait(() => hub.board.cards.some((x) => x.pid === z.pid && x.items.length === 2) && z.status() === 'idle', '물음');
+  await go();
+  await click('#theirs button');
+  await c.until(`document.querySelectorAll('.sweep label').length > 3`);
+  const [[text, cls, on], ...more] = await at();
+  assert.match(text, /^물음 2 · 스스로 깨우기 끊김\((\d+\. \d+\. )?\d\d:\d\d\) · 예약 1개\(다음 (\d+\. \d+\. )?\d\d:\d\d\)$/);
+  assert.deepEqual([cls, on, more], ['warn', false, []]);
+  await press('끊길 것이 없는 것 모두 고르기', 'dialog');
+  assert.deepEqual([(await at())[0][2], (await lines()).filter((l) => (l as unknown[])[2]).length], [false, 2]);
+  await press('모두 풀기', 'dialog');
+  await c.js(`[...document.querySelectorAll('.sweep label')].find((l) => /예약/.test(l.textContent)).querySelector('input').click()`);
+  await press('1개 옮겨 오기', 'dialog');
+  await c.until(`document.getElementById('toast').textContent.startsWith('1개를 옮겨 왔습니다')`, 30_000);
+  assert.match(await toast(), /스스로 깨우기\(.*\d\d:\d\d\)가 끊겼습니다\. 하던 것을 이어 가라고 해 주세요/);
+  await hub.close(T(8), true);
+});
+
 test('첫 세션이 여기서 뜨지 않으면 나머지는 오르카에 둔다', async () => {
   const { sys } = await import('../src/live.ts'), { shell } = await import('../src/launch.ts'), bare = shell.claude, up = sys.upFor;
   const six = await o.claude('d4:42', T(6), folder);

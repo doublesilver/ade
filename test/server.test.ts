@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createConnection, type AddressInfo } from 'node:net';
+import { createConnection, createServer as createSocket, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { WebSocket } from 'ws';
@@ -173,12 +173,13 @@ test('열쇠 없이 물으면 열쇠를 안다는 증명만 하고, 다른 포�
 // ── 서버를 따로 띄워 본다. 집과 상태 폴더는 임시이고, open 은 받은 인자만 적는 가짜다 ──
 const TOKEN = 'cd'.repeat(24);
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
-function alone(at: number, args: string[] = [], env: Record<string, string> = {}) {
+function alone(at: number, args: string[] = [], env: Record<string, string> = {}, before = (_state: string) => {}) {
   const home = scratch('srv-'), state = join(home, 'state'), bin = join(home, 'bin'), opened = join(home, 'opened');
   for (const d of [state, bin, join(home, '.claude/sessions'), join(home, '.claude/projects')]) mkdirSync(d, { recursive: true, mode: 0o700 });
   writeFileSync(join(state, 'token'), TOKEN, { mode: 0o600 });
   writeFileSync(join(bin, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${opened}'\n`);
   chmodSync(join(bin, 'open'), 0o755);
+  before(state);
   const p = spawn(process.execPath, [new URL('../src/server.ts', import.meta.url).pathname, ...args], { env: { HOME: home, PATH: bin, GYEOLJAE_STATE: state, PORT: String(at), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let said = '';
   for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { said += d; });
@@ -256,6 +257,19 @@ test('포트를 잡지 못하면 돌지 않고 끝난다', async () => {
     assert.ok(!up, `${bad}번: ${a.said()}`);
     assert.match(a.said(), /EACCES|ERR_SOCKET_BAD_PORT/);
   }
+});
+
+test('포트만 잡고 나머지를 켜지 못한 서버는 남지 않는다. 남으면 앱은 붙는데 자동 처리도 세션들의 명령도 돌지 않는다', async () => {
+  const other = createSocket();
+  try {
+    for (const [why, before] of [[/EISDIR/, (s: string) => mkdirSync(join(s, 'conn.json.tmp'))], [/이미 대역 명령을 받고/, (s: string) => void other.listen(join(s, 'cli.sock'))]] as const) {
+      const a = alone(await free(), [], {}, before), code = await Promise.race([a.gone, sleep(15_000)]);
+      await a.stop();
+      assert.equal(code, 1, a.said());
+      assert.match(a.said(), why);
+      assert.match(a.said(), /켜지 못해 끝냅니다/, '앱은 한글이 있는 줄을 까닭으로 옮긴다');
+    }
+  } finally { other.close(); }
 });
 
 test('포트를 차지한 프로그램에는 열쇠를 보내지 않고, 돌려받은 주소를 그대로 열지 않는다', async () => {

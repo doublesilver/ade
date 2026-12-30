@@ -15,12 +15,13 @@ import { checked, push, vapid, type Sub, type Vapid } from './push.ts';
 import type { Sent } from './send.ts';
 import { folders } from './sources.ts';
 import { log, readState, writeState, type Reason } from './state.ts';
-import { me, nodeAt, serve, serving, unserve } from './tail.ts';
+import { BIN, me, nodeAt, serve, serving, unserve } from './tail.ts';
 import { screenText } from './talk.ts';
 
 /** hash: 열쇠의 지문. 열쇠 자체는 폰에만 있다 · ips: 연결하실 때 그 기기가 쓰던 Tailscale 주소. 열쇠가 새도 다른 기기에서는 쓸 수 없다 */
 type Device = { id: string; hash: string; name: string; os: string; ips: string[]; born: number; seen: number; push?: Sub };
-type Saved = { on: boolean; devices: Device[]; vapid?: Vapid };
+/** host: 문을 켤 때의 맥 이름. 이름이 바뀌면 Tailscale 에 건 설정은 옛 이름으로 남는다 */
+type Saved = { on: boolean; devices: Device[]; vapid?: Vapid; host?: string };
 /** 맥 화면의 「폰」 창에 보일 것 */
 export type PhoneView = {
   on: boolean; url: string;
@@ -84,7 +85,7 @@ export class Phone {
     [this.#hub, this.#port, this.#first, this.#changed] = [hub, port, first, changed];
     // 깨진 파일이면 연결된 기기가 없는 것으로 시작한다. 옛 사본으로 되돌리면 끊으신 기기가 되살아난다
     const s = readState<Partial<Saved>>('phone.json', {});
-    this.#s = { on: s.on === true, devices: Array.isArray(s.devices) ? s.devices.filter((d) => /^[0-9a-f]{64}$/.test(d?.hash) && Array.isArray(d.ips)) : [], vapid: s.vapid };
+    this.#s = { on: s.on === true, devices: Array.isArray(s.devices) ? s.devices.filter((d) => /^[0-9a-f]{64}$/.test(d?.hash) && Array.isArray(d.ips)) : [], vapid: s.vapid, host: s.host };
   }
   /** 켜 두셨던 문이면 다시 연다. 맥 문이 포트를 잡은 뒤에 부른다. 이미 떠 있는 서버 옆에서 잠깐 뜬 것이 문을 빼앗으면 안 된다 */
   start(): void { if (this.#s.on) void this.#resume(); }
@@ -105,12 +106,12 @@ export class Phone {
     return this.#turn(async () => {
       if (this.#server) return this.view;
       const { host, login } = await me(), now = await serving(host, this.#port);
-      if (now === 'other') throw new Error('이 맥의 443 번에 이미 다른 것이 걸려 있어 덮지 않았습니다. 터미널에서 tailscale serve status 로 무엇인지 봐 주세요');
+      if (now === 'other') throw new Error(await this.#taken(host));
       await this.#listen(host, login);
       try {
         if (now === 'free') await serve(this.#port);
-        if (await serving(host, this.#port) !== 'ours') throw new Error('Tailscale 에 건 설정이 뜻한 것과 달라 열지 않았습니다. 터미널에서 tailscale serve status 로 봐 주세요');
-        this.#save({ on: true });
+        if (await serving(host, this.#port) !== 'ours') throw new Error(`Tailscale 에 건 설정이 뜻한 것과 달라 열지 않았습니다. 터미널에서 ${BIN} serve status 로 봐 주세요`);
+        this.#save({ on: true, host });
       } catch (e) {
         this.#shut();
         // 우리가 건 것만 되돌린다
@@ -145,9 +146,10 @@ export class Phone {
       const was = this.#why;
       try {
         const { host, login } = await me(), now = await serving(host, this.#port);
-        if (now !== 'ours') throw new Error(now === 'free' ? 'Tailscale 에 걸어 둔 설정이 사라져 닫혀 있습니다. 다시 켜 주세요' : '443 번에 다른 것이 걸려 있어 닫혀 있습니다');
+        if (now !== 'ours') throw new Error(now === 'free' ? 'Tailscale 에 걸어 둔 설정이 사라져 닫혀 있습니다. 다시 켜 주세요' : await this.#taken(host));
         await this.#listen(host, login);
         this.#why = '';
+        if (this.#s.host !== host) try { this.#save({ host }); } catch { /* 이름이 바뀌었을 때의 안내만 덜 자세해진다 */ }
       } catch (e) {
         this.#why = (e as Error).message;
         // 맥을 켠 직후에는 Tailscale 이 아직 안 떠 있다
@@ -156,6 +158,20 @@ export class Phone {
       }
       if (this.#server || was !== this.#why) this.#tell();
     });
+  }
+  /** 443 이 우리 것이 아닌 까닭. 옛 이름으로 건 것은 `serve --https=443 off` 로는 지워지지 않는다(지금 이름의 것만 찾는다) */
+  async #taken(host: string): Promise<string> {
+    const was = this.#s.host;
+    return was && was !== host && await serving(was, this.#port) === 'ours'
+      ? `맥의 Tailscale 이름이 바뀌었는데 옛 이름(${was})으로 건 설정이 남아 있어 폰에서 열 수 없습니다. 터미널에서 ${BIN} serve reset 으로 지우고, 스위치를 ${this.#server ? '껐다 켜' : '다시 켜'} 주세요(따로 걸어 두신 serve 설정이 있으면 함께 지워집니다). 주소가 바뀌었으니 폰도 새로 연결하셔야 합니다`
+      : `이 맥의 443 번에 다른 것이 걸려 있어 열지 않았습니다. 터미널에서 ${BIN} serve status 로 무엇인지 봐 주세요`;
+  }
+  /** QR 을 띄우기 전에. 앞의 Tailscale 이 꺼졌거나 맥의 이름이 바뀌면, 문은 열려 있어도 폰에서는 열리지 않는다 */
+  async check(): Promise<void> {
+    if (!this.#server) return; // 켜시라고 ticket() 이 말한다
+    const { host } = await me(), now = await serving(host, this.#port);
+    if (now === 'other') throw new Error(await this.#taken(host));
+    if (host !== this.#host || now !== 'ours') throw new Error('Tailscale 에 걸어 둔 설정이 사라졌거나 맥의 이름이 바뀌었습니다. 스위치를 껐다 켜 주세요');
   }
   /** QR 에 실을 주소. 표는 # 뒤에 싣는다. 브라우저가 서버로 보내지 않는 자리라 어디의 기록에도 남지 않는다 */
   ticket(): { url: string; until: number } {
@@ -233,10 +249,13 @@ export class Phone {
     const { reply, json } = replier(() => `style-src 'self'; connect-src 'self' wss://${this.#host}; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'`);
     // 짝짓기의 답(열쇠)만 그대로 나간다
     const give = (code: number, v: unknown) => json(res, code, veil(v) as object);
+    let mate = false;
     try {
       const from = this.#from(req);
       if (!from) return json(res, 403, { error: '허용되지 않은 주소' });
-      const { pathname, searchParams } = new URL(req.url ?? '/', `https://${this.#host}`), get = req.method === 'GET';
+      const u = URL.parse(req.url ?? '/', `https://${this.#host}`), get = req.method === 'GET';
+      if (u?.host !== this.#host) return json(res, 400, { error: '읽을 수 없는 주소' });
+      const { pathname, searchParams } = u;
       const s = get && STATIC[pathname.startsWith('/s/') ? '/' : pathname];
       if (s) return reply(res, 200, s[1], file(s[0]));
       if (!get && req.method !== 'POST') return json(res, 405, { error: '없는 기능' });
@@ -247,6 +266,7 @@ export class Phone {
       if (!get && pathname === '/pair/wait') return json(res, 200, this.#waited(from, await read(2048)));
       const d = this.#device(req, from);
       if (!d) return json(res, 401, { error: '연결되지 않은 기기입니다. 맥의 「폰」 창에서 다시 연결해 주세요' });
+      mate = true;
       if (get) {
         if (pathname === '/api/me') return give(200, { name: d.name, push: !!d.push, vapid: this.#vapid().pub });
         if (pathname === '/api/folders') return give(200, { folders: await folders() });
@@ -262,20 +282,20 @@ export class Phone {
       if (!this.#s.devices.includes(d)) return json(res, 401, { error: '연결이 끊긴 기기입니다' });
       return give(200, await act(b, d));
     } catch (e) {
-      if (!res.headersSent) give(e instanceof Refuse ? e.code : 500, { error: (e as Error).message });
+      // 맥이 낸 오류에는 폴더 이름이 들어 있기도 하다. 열쇠를 보인 폰에만 그대로 말한다
+      const say = e instanceof Refuse || mate ? (e as Error).message : '처리하지 못했습니다';
+      if (say !== (e as Error).message) console.error(`${new Date().toISOString()} 폰 문: ${(e as Error).stack}`);
+      if (!res.headersSent) give(e instanceof Refuse ? e.code : 500, { error: say });
       else res.end();
     }
   }
 
   // ── 짝짓기
   async #pair(ip: string, b: Record<string, unknown>): Promise<object> {
-    const now = Date.now(), t = this.#ticket, bad = this.#wrong.get(ip);
-    if (bad && bad.until < now) this.#wrong.delete(ip);
-    else if (bad && bad.n >= WRONG) throw new Refuse(429, '틀린 주소로 여러 번 와서 이 기기의 연결을 10분 동안 받지 않습니다');
+    const now = Date.now(), t = this.#ticket;
+    if (this.#misses(ip, now) >= WRONG) throw new Refuse(429, '틀린 주소로 여러 번 와서 이 기기의 연결을 10분 동안 받지 않습니다');
     if (t.until < now || !same(text(b.k, 100), t.k)) {
-      // 한 기계는 IPv4 와 IPv6 로 온다. 기계의 모든 주소에 같은 횟수를 적는다
-      const ips = (await nodeAt(ip).catch(() => null))?.ips ?? [ip], n = Math.max(...ips.map((i) => this.#wrong.get(i)?.n ?? 0)) + 1;
-      for (const i of ips) this.#wrong.set(i, { n, until: now + pace.block });
+      await this.#missed(ip, now);
       throw new Refuse(403, '이미 쓰였거나 시간이 지난 QR 입니다. 맥의 「폰」 창에서 새로 띄워 주세요');
     }
     // 묻는 사이에 같은 표로 또 들어오지 못하게 먼저 버린다
@@ -288,14 +308,34 @@ export class Phone {
     this.#tell();
     return { wait, code: this.#asking.code };
   }
+  /** 이 주소에서 틀린 횟수. 막는 시간이 지났으면 처음부터 다시 센다 */
+  #misses(ip: string, now: number): number { const w = this.#wrong.get(ip); return w && w.until >= now ? w.n : 0; }
+  /** 틀린 표를 넣은 기계를 센다. 누구인지 묻기 전에 세어야 한다. 물은 뒤에 세면, 한꺼번에 들이민 것이 모두 지나가 그 수만큼 Tailscale 명령이 뜬다 */
+  async #missed(ip: string, now: number): Promise<void> {
+    const n = this.#misses(ip, now) + 1, until = now + pace.block;
+    this.#wrong.set(ip, { n, until });
+    const who = await nodeAt(ip).catch(() => null), ips = who?.ips ?? [], most = Math.max(n, ...ips.map((i) => this.#misses(i, now)));
+    // 한 기계는 IPv4 와 IPv6 로 온다. 기계의 모든 주소에 같은 횟수를 적는다
+    for (const i of ips) this.#wrong.set(i, { n: most, until });
+    if (n !== WRONG) return;
+    log(`폰 문 막음: ${who?.name ?? ip}`, '');
+    this.#hub.on({ ev: 'notify', id: `phone:wrong:${who?.name ?? ip}`, title: `폰 연결을 여러 번 틀린 기기를 막았습니다: ${who?.name ?? ip}`, body: '10분 동안 받지 않습니다. 은석님의 폰이면 그 뒤에 QR 을 새로 띄워 주세요', path: '/' });
+  }
   /** 폰이 허락을 기다리며 되묻는다. 답이 가다 끊길 수 있어, 폰이 열쇠를 써 볼 때까지는 다시 물으면 새 열쇠를 준다 */
   #waited(ip: string, b: Record<string, unknown>): object {
     const a = this.#asking;
     if (!a || a.ip !== ip || !same(text(b.wait, 100), a.wait) || a.until < Date.now()) throw new Refuse(403, '연결 요청이 지나갔습니다. 맥에서 QR 을 새로 띄워 주세요');
     if (a.said === 'wait') return { state: 'wait' };
     if (a.said === 'no') { this.#asking = null; throw new Refuse(403, '맥에서 연결하지 않겠다고 하셨습니다'); }
-    const id = a.device || randomBytes(8).toString('hex'), key = id + randomBytes(24).toString('hex'), now = Date.now();
-    this.#save({ devices: [...this.#s.devices.filter((d) => d.id !== id), { id, hash: print(key), name: a.name, os: a.os, ips: a.ips, born: now, seen: now }] });
+    const id = a.device || randomBytes(8).toString('hex'), key = id + randomBytes(24).toString('hex'), now = Date.now(), { devices } = this.#s;
+    try { this.#save({ devices: [...devices.filter((d) => d.id !== id), { id, hash: print(key), name: a.name, os: a.os, ips: a.ips, born: now, seen: now }] }); } catch (e) {
+      // 폰은 열쇠를 받지 못했다. 목록에 두면 연결된 것으로 보인다
+      this.#s.devices = devices;
+      this.#why = `디스크에 적지 못해 「${a.name}」을 연결하지 못했습니다 (${(e as Error).message})`;
+      this.#tell();
+      throw new Refuse(500, '맥이 디스크에 적지 못해 연결하지 못했습니다. 맥의 「폰」 창에 까닭이 적혀 있습니다');
+    }
+    this.#why = '';
     if (!a.device) {
       log('폰 연결', id);
       // 같은 계정의 프로그램이 혼자 짝짓기를 마칠 수 있어, 적어도 아셔야 한다

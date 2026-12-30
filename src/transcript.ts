@@ -2,6 +2,7 @@
 // 기록은 100MB 를 넘기도 해서, 한 번 읽은 뒤에는 늘어난 부분만 이어 읽는다.
 import { open, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { next } from './cron.ts';
 import { heard, strange } from './hands.ts';
 import { mask } from './mask.ts';
 import { transcriptOf } from './sources.ts';
@@ -9,6 +10,11 @@ import { COMMANDS, RELAYED } from './words.ts';
 
 export type Report = { at: number; text: string };
 export type Question = { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] };
+/** 세션이 CronCreate 로 걸어 둔 예약. 꺼져 있는 동안에는 울리지 않지만, 때가 지나기 전에 이어 띄우면 돌아온다.
+ *  at: 울릴 때 · cron: 되풀이하는 것이면 그 규칙 · late: 규칙보다 늦게 울리는 만큼. Claude 가 예약마다 정해 둔다 */
+export type Wake = { id: string; at: number; cron: string; late: number };
+/** 앞으로 울릴 때. tick 은 스스로 깨우기(ScheduleWakeup)라, 꺼지면 이어 띄워도 돌아오지 않는다 */
+export type Due = { at: number; tick: boolean };
 export type Digest = {
   human: { at: number; text: string } | null;
   /** 은석님 글 최근 것들. 앞서 여쭌 물음을 정하셨는지 보는 데 쓴다 */
@@ -32,6 +38,11 @@ export type Digest = {
   link: string;
   /** 무엇을 하는 세션인지 알 만한 첫 지시 */
   first: string;
+  wakes: Wake[];
+  /** 스스로 깨어나기로 한 때와, 그것이 살아 있다고 적힌 때 */
+  tick: { at: number; seen: number } | null;
+  /** 부르고 답을 기다리는 예약 도구 → 거는 것이면 그 규칙, 거두는 것이면 ''. 규칙은 부를 때만, 번호는 답에만 적힌다 */
+  rules: Record<string, string>;
 };
 type Entry = {
   offset: number; rest: Buffer; ino: number; digest: Digest;
@@ -43,17 +54,17 @@ type Entry = {
   begun: boolean;
 };
 
-export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, picked: null, stuck: null, open: false, halted: false, link: '', first: '' });
+export const empty = (): Digest => ({ human: null, humans: [], reports: [], now: null, before: [], ask: null, picked: null, stuck: null, open: false, halted: false, link: '', first: '', wakes: [], tick: null, rules: {} });
 const KEEP = 200, KEEP_BEFORE = 40, KEEP_HUMANS = 12;
 
-type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[] } };
+type Block = { type?: string; text?: string; name?: string; id?: string; tool_use_id?: string; input?: { questions?: Question[]; cron?: string; id?: string; stop?: boolean } };
 export type Line = {
   type?: string; subtype?: string; uuid?: string; content?: string; forkedFrom?: { sessionId?: string; messageUuid?: string }; compactMetadata?: { preservedMessages?: { allUuids?: string[] } };
-  timestamp?: string; isSidechain?: boolean; isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
+  taskId?: string; timestamp?: string; isSidechain?: boolean; isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
   promptSource?: string; origin?: { kind?: string } | string; effort?: string;
   message?: { content?: string | Block[]; stop_reason?: string };
-  attachment?: { type?: string; prompt?: string | Block[]; origin?: { kind?: string } | null; humanTurn?: boolean };
-  toolUseResult?: { questions?: unknown; answers?: Record<string, string> } | string;
+  attachment?: { type?: string; prompt?: string | Block[]; origin?: { kind?: string } | null; humanTurn?: boolean; tasks?: { id: string; cron: string; createdAt?: number; recurring?: boolean }[]; wakeup?: { scheduledFor?: number }; ended?: string[] };
+  toolUseResult?: { questions?: unknown; answers?: Record<string, string>; id?: string; nextFireAt?: number; recurring?: boolean; scheduledFor?: number; stopped?: boolean } | string;
 };
 
 /** 계정 전환과 우편 알림. 은석님이 치시던 글과 한 덩어리로 기록되기도 해서, 이 말만 떼어 내고 나머지를 본다 */
@@ -98,11 +109,46 @@ export function humanText(o: Line): string | null {
 /** 이 줄 뒤에 세션이 이어서 일하거나 답해야 하는가 */
 const opens = (o: Line, t: string) => o.type === 'attachment' ? o.attachment?.type === 'queued_command' : !o.isCompactSummary && !LOCAL.test(t) && !BUILTIN.test(t) && (!o.isMeta || !!o.promptSource);
 
+const CARRY = 'session_cron_carry', FIRE = 'scheduled_task_fire', ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** at 은 Claude 가 알려 준 울릴 때(모르면 0). 규칙을 못 읽으면(이 앱이 모르는 꼴) 한 번 울리는 것으로라도 남긴다. 없다고 하면 말없이 잃는다 */
+function wake(id: string, rule: string, again: boolean, from: number, at: number): Wake {
+  let plain = 0;
+  try { plain = next(rule, ZONE, from) ?? 0; } catch { /* 모르는 규칙 */ }
+  return { id, at: at || plain, cron: again && plain ? rule : '', late: at && plain ? at - plain : 0 };
+}
+/** 예약을 걸고, 거두고, 울린 자취를 따라간다. 압축한 뒤에는 Claude 가 그때 살아 있는 것을 통째로 다시 적는다. ended 는 끄실 때 함께 거두신 것이다 */
+function wakeUp(d: Digest, o: Line, at: number): void {
+  const a = o.attachment, r = typeof o.toolUseResult === 'object' ? o.toolUseResult : null, c = o.message?.content;
+  if (a?.type === CARRY) {
+    d.wakes = (a.tasks ?? []).filter((t) => !a.ended?.includes(t.id)).map((t) => d.wakes.find((w) => w.id === t.id) ?? wake(t.id, t.cron, !!t.recurring, t.createdAt ?? at, 0));
+    d.tick = a.wakeup?.scheduledFor ? { at: a.wakeup.scheduledFor, seen: at } : null;
+  } else if (o.subtype === FIRE) {
+    if (/\bwakeup\b/.test(o.content ?? '')) d.tick = null; else d.wakes = d.wakes.filter((w) => w.id !== o.taskId || w.cron);
+  } else if (o.type === 'assistant' && Array.isArray(c)) {
+    for (const { type, name, id = '', input } of c) if (type === 'tool_use' && (name === 'CronCreate' || name === 'CronDelete')) d.rules = { ...d.rules, [id]: input?.cron ?? '' };
+  } else if (o.type === 'user' && Array.isArray(c)) {
+    const by = c.find((b) => b?.type === 'tool_result' && b.tool_use_id && Object.hasOwn(d.rules, b.tool_use_id))?.tool_use_id;
+    if (by) {
+      const { [by]: rule, ...rest } = d.rules;
+      d.rules = rest;
+      // 걸지도 거두지도 못했으면 답에 번호가 없다
+      if (r?.id) d.wakes = [...d.wakes.filter((w) => w.id !== r.id), ...(rule ? [wake(r.id, rule, !!r.recurring, at, r.nextFireAt ?? 0)] : [])];
+    } else if (typeof r?.scheduledFor === 'number') d.tick = r.stopped ? null : { at: r.scheduledFor, seen: at };
+  }
+}
+/** 앞으로 울릴 때(이른 것부터). born 은 지금 Claude 가 뜬 때다. 일하는 중(busy)에는 울리지 않고 줄 서 있으므로, 때가 지난 것도 아직 있는 것이다 */
+export function pending(d: Digest | null, born: number, busy: boolean, now = Date.now()): Due[] {
+  const at = (w: Wake) => (w.cron && w.at <= now ? (next(w.cron, ZONE, now - w.late) ?? 0) + w.late : w.at);
+  return [...(d?.wakes ?? []).map((w) => ({ at: at(w), tick: false })), ...(d?.tick && d.tick.seen > born ? [{ at: d.tick.at, tick: true }] : [])]
+    .filter((w) => w.at > now || (busy && w.at > born)).sort((a, b) => a.at - b.at);
+}
+
 /** sid 는 이 기록의 대화 번호다. 다른 세션이 셸에 쳐서 띄운 대화면 그 명령에 실린 말을 가려낸다 */
 export function apply(d: Digest, o: Line, sid = ''): void {
   if (o.isSidechain) return;
   const at = Date.parse(o.timestamp ?? '') || 0;
   const c = o.message?.content;
+  wakeUp(d, o, at);
   if (o.type === 'assistant' && Array.isArray(c)) {
     d.stuck = o.isApiErrorMessage ? { at, text: textOf(c) } : null;
     d.halted = false;
@@ -142,7 +188,7 @@ export function apply(d: Digest, o: Line, sid = ''): void {
 
 const cache = new Map<string, Entry>();
 /** 볼 줄만 골라 푼다. 큰 기록을 줄마다 풀면 몇 초씩 걸린다 */
-const KINDS = ['"type":"assistant"', '"type":"user"', '"queued_command"', '"compact_boundary"', '"local_command"'];
+const KINDS = ['"type":"assistant"', '"type":"user"', '"queued_command"', '"compact_boundary"', '"local_command"', `"${CARRY}"`, `"${FIRE}"`];
 const reading = new Map<string, Promise<Digest>>();
 
 /** 같은 대화가 두 곳에 떠 있으면 겹쳐 부른다. 둘이 한 항목을 함께 고치면 같은 줄이 두 번 들어가므로 하나로 묶는다 */
@@ -152,10 +198,12 @@ export function digest(path: string): Promise<Digest> {
   return p;
 }
 
+/** 이미 읽어 둔 만큼. 기다리지 않는다 */
+export const known = (path: string): Digest | null => cache.get(path)?.digest ?? null;
 /** ms 안에 다 읽지 못하면 그때까지 읽어 둔 것(처음이면 null)을 주고 late 라 한다. 읽기는 뒤에서 이어져 다음에 부를 때 받는다 */
 export async function within(path: string, ms: number): Promise<{ d: Digest | null; late: boolean }> {
   const late = Symbol(), d = await Promise.race([digest(path), new Promise<typeof late>((ok) => { setTimeout(ok, ms, late).unref(); })]);
-  return typeof d === 'symbol' ? { d: cache.get(path)?.digest ?? null, late: true } : { d, late: false };
+  return typeof d === 'symbol' ? { d: known(path), late: true } : { d, late: false };
 }
 
 /** 마지막으로 답할 때의 추론 강도. 모델과 달리 --resume 이 되살려 주지 않는다. 큰 기록을 처음부터 읽지 않고 끝에서부터 찾는다 */
@@ -215,7 +263,7 @@ async function read(path: string): Promise<Digest> {
             try {
               const o = JSON.parse(line.toString('utf8')) as Line;
               if (o.subtype === 'compact_boundary') await pass(path, e, o);
-              else if (!o.uuid || !e.skip.has(o.uuid)) { e.begun ||= !o.isSidechain; apply(e.digest, o, basename(path, '.jsonl')); }
+              else if (!o.uuid || !e.skip.has(o.uuid)) { e.begun ||= !o.isSidechain && o.attachment?.type !== CARRY && o.subtype !== FIRE; apply(e.digest, o, basename(path, '.jsonl')); }
             } catch { /* 깨진 줄은 건너뛴다 */ }
           }
         }

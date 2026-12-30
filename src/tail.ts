@@ -1,7 +1,8 @@
 // Tailscale 에 묻고 시키는 곳. 폰은 tailnet 안에서만 이 맥에 닿고(serve), 인터넷에는 열지 않는다(funnel 은 쓰지 않는다).
 import { execFile } from 'node:child_process';
 
-const BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+/** 앱만 깔면 터미널에 tailscale 이라는 명령은 없다. 안내할 때도 이 자리를 적는다 */
+export const BIN = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 /** 시험에서 바꿔 끼우는 자리 */
 export const tail = {
   run: (args: string[]): Promise<string> => new Promise((ok, no) => {

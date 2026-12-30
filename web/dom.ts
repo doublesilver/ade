@@ -30,6 +30,8 @@ export const isOutside = (url: string) => /^(https?|ingstory):\/\//i.test(url);
 export const link = (href: string, text: string) => el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
 
 export const kst = (t: number) => new Date(t).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+/** 앞으로 올 때. 오늘이면 시각만 */
+export const when = (t: number) => { const s = kst(t); return s.slice(0, -5) === kst(Date.now()).slice(0, -5) ? s.slice(-5) : s; };
 export const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 /** 좁은 자리에 쓰는 지난 시간 */
 export const ago = (t: number) => {

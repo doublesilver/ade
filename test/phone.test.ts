@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
@@ -55,7 +55,7 @@ test('폰 문이 켜져 있거나 브라우저가 붙어 있으면 카드를 볼
   await phone.off();
   assert.equal(seen(), false);
   const w = new WebSocket(`${r.at().replace('http', 'ws')}/ws`, { headers: { authorization: `Bearer ${r.token}`, origin: r.at() } });
-  await wait(seen, '브라우저가 붙음');
+  await Promise.all([wait(seen, '브라우저가 붙음'), new Promise((ok) => w.on('open', ok))]);
   w.close();
   await wait(() => !seen(), '브라우저를 닫음');
 });
@@ -189,11 +189,59 @@ test('짝짓기: 표는 한 번, 맥에서 누르셔야 열쇠가 나가고, 가
   assert.equal(phone.view.asking, null);
 });
 
+test('열쇠를 보이지 않은 쪽에는 맥이 낸 오류를 옮기지 않고, 읽을 수 없는 주소는 거절한다', async () => {
+  for (const path of ['//', '//evil.example/api/me', '/\\evil.example/']) assert.deepEqual([(await call(path)).status, (await call(path)).body], [400, { error: '읽을 수 없는 주소' }], path);
+  const a = await say('/pair', { k: ticket() }), block = join(r.home, 'state/phone.json.tmp');
+  phone.answer(phone.view.asking!.id, true);
+  const n = phone.view.devices.length;
+  mkdirSync(block);
+  const { status, body } = await say('/pair/wait', { wait: a.body.wait });
+  rmdirSync(block);
+  assert.deepEqual([status, body], [500, { error: '맥이 디스크에 적지 못해 연결하지 못했습니다. 맥의 「폰」 창에 까닭이 적혀 있습니다' }]);
+  assert.match(phone.view.why, /^디스크에 적지 못해 「galaxy」을 연결하지 못했습니다 \(.+\)$/);
+  assert.equal(phone.view.devices.length, n, '열쇠를 받지 못한 폰이 연결된 것으로 보이지 않는다');
+  assert.match((await say('/pair/wait', { wait: a.body.wait })).body.key, /^[0-9a-f]{64}$/, '적을 수 있게 되면 이어서 된다');
+  assert.deepEqual([phone.view.devices.length, phone.view.why], [n + 1, '']);
+});
+
+test('QR 을 띄우기 전에 Tailscale 이 켜져 있고 이름과 설정이 그대로인지 본다', async () => {
+  const ask = async () => { const { status, body } = await r.post('phone-ticket', {}); return status === 200 ? String(body.url) : String(body.error); };
+  assert.match(await ask(), /#k=/);
+  for (const [set, why] of [[{ up: false }, /꺼져/], [{ serve: ours(3000) }, /다른 것이 걸려/], [{ serve: {} }, /사라졌거나 .*껐다 켜 주세요/]] as const) {
+    const was = { up: net.up, host: net.host, serve: net.serve };
+    Object.assign(net, set);
+    assert.match(await ask(), why);
+    Object.assign(net, was);
+  }
+  // 이름이 바뀌었으면 껐다 켜는 것으로는 풀리지 않는다. 처음부터 풀리는 길을 말한다
+  net.host = 'newmac.tail0000.ts.net';
+  assert.match(await ask(), /이름이 바뀌었는데 .*serve reset 으로 지우고, 스위치를 껐다 켜 주세요/);
+  await assert.rejects(phone.off(), /지우지 못했습니다/);
+  await assert.rejects(phone.on(), /serve reset 으로 지우고, 스위치를 다시 켜 주세요/);
+  net.serve = {};
+  assert.equal((await phone.on()).url, 'https://newmac.tail0000.ts.net/');
+  await phone.off();
+  net.host = HOST;
+  await phone.on();
+});
+
 test('표를 자꾸 틀리면 그 기계만 막는다. 남이 틀려도 떠 있는 QR 은 살아 있다', async () => {
-  const k = ticket(), at = (ip: string) => ({ 'x-forwarded-for': ip });
-  // 한 기계가 IPv4 와 IPv6 를 번갈아 써도 한 기계다
-  for (let i = 0; i < 5; i++) assert.equal((await say('/pair', { k: `x${i}` }, at(STORE[i % 2]))).status, 403);
+  const k = ticket(), at = (ip: string) => ({ 'x-forwarded-for': ip }), told: string[] = [], on = hub.on;
+  hub.on = (e) => { if (e.ev === 'notify') told.push(e.title); on(e); };
+  // 한 기계가 IPv4 와 IPv6 를 번갈아 써도 한 기계다. 막음이 풀리면 처음부터 다시 세고, 또 막히면 또 알린다
+  const { block } = pace, miss = async (i: number) => assert.equal((await say('/pair', { k: `x${i}` }, at(STORE[i % 2]))).status, 403);
+  for (let i = 0; i < 4; i++) await miss(i);
+  pace.block = -1;
+  await miss(4);
+  pace.block = block;
+  for (let i = 0; i < 5; i++) await miss(i);
   for (const ip of STORE) assert.equal((await say('/pair', { k }, at(ip))).status, 429, '막힌 기계는 맞는 표를 넣어도 안 된다');
+  assert.deepEqual(told, Array(2).fill('폰 연결을 여러 번 틀린 기기를 막았습니다: store'), '막히는 순간마다 한 번만 알린다');
+  // 한꺼번에 들이밀어도 다섯 번까지만 받는다. 누구인지는 Tailscale 에 묻는데, 물을 때마다 프로그램이 하나씩 뜬다
+  net.ran = [];
+  const all = (await Promise.all(Array.from({ length: 40 }, (_, i) => say('/pair', { k: `y${i}` }, at('100.64.3.3'))))).map((x) => x.status);
+  assert.deepEqual([all.filter((x) => x === 403).length, all.filter((x) => x === 429).length, net.ran.length], [5, 35, 5]);
+  hub.on = on;
   // Tailscale 이 모르는 주소는 주소로 센다
   for (let i = 0; i < 5; i++) await say('/pair', { k: 'x' }, at('100.64.1.1'));
   assert.equal((await say('/pair', { k }, at('100.64.1.1'))).status, 429);
@@ -230,6 +278,12 @@ test('서버를 다시 켜면 켜 두신 문만, 설정이 그대로일 때만 �
     q.close();
   }
   net.serve = ours(port);
+  // 맥의 이름을 바꾸셨다. 옛 이름으로 건 것이 남아 있어 「다른 것이 걸려 있다」고만 하면 무엇인지 모르신다
+  net.host = 'newmac.tail0000.ts.net';
+  const n = await again();
+  assert.match(n.view.why, new RegExp(`옛 이름\\(${HOST.replaceAll('.', '\\.')}\\)으로 건 설정이 남아 있어`));
+  n.close();
+  net.host = HOST;
   // 깨진 파일이면 연결된 기기가 없는 것으로 시작한다
   const was = readFileSync(join(r.home, 'state/phone.json'));
   writeFileSync(join(r.home, 'state/phone.json'), '{"on":tru');
@@ -488,9 +542,11 @@ test('맥이 알릴 때 폰에도 간다. 이미 보셨거나 답하셨으면 �
   const t = await r.claude();
   await act('name', { term: t, name: '크롤러' });
   await hub.answer({ term: t, sid: row(t)!.sid, ids: [], text: '물어봐' });
-  await wait(() => out.length, '폰에 알림');
-  assert.equal(out[0].url, b.sub.endpoint);
-  assert.deepEqual([out[0].body, out[0].path, out[0].tag, out[0].headers.urgency], ['물음 2개가 답을 기다립니다', `/s/${t}`, t, 'high']);
+  // 앞 시험이 멈춘 채로 남긴 세션의 알림이 먼저 올 수 있다
+  const first = () => out.find((x) => x.tag === t);
+  await wait(first, '폰에 알림');
+  assert.equal(first().url, b.sub.endpoint);
+  assert.deepEqual([first().body, first().path, first().headers.urgency], ['물음 2개가 답을 기다립니다', `/s/${t}`, 'high']);
   assert.ok(!JSON.stringify(out).includes('배포할까요'), '물음의 글은 싣지 않는다');
 
   // 틈 안에 답하시면 가지 않는다
@@ -563,10 +619,12 @@ test('폰 문에서 나가는 이름·소개·상태 글과 알림 제목도 가
   const { createBot } = await import('../src/bots.ts');
   createBot('소개봇', `소개 ${KEY}`);
   await hub.refresh();
-  await wait(() => got.some((m) => m.includes('소개봇')), '새 목록');
+  const latest = () => JSON.parse(got.findLast((m) => m.startsWith('{"ev":"view"'))!).view, named = () => latest().rows.find((x: any) => x.term === t);
+  // 이름을 바꾸기 전에 시작된 갱신이 새 봇을 싣고 먼저 올 수 있다
+  await wait(() => got.some((m) => m.includes('소개봇')) && named()?.name.startsWith('키 '), '새 목록');
   assert.ok(JSON.stringify(hub.view).includes(KEY), '맥 화면이 받는 것에는 원문이 있다');
   assert.ok(!got.join().includes(KEY), '폰에는 가지 않는다');
-  const view = JSON.parse(got.findLast((m) => m.startsWith('{"ev":"view"'))!).view, mine = view.rows.find((x: any) => x.term === t);
+  const view = latest(), mine = named();
   assert.deepEqual([mine.folder, mine.term, mine.state, view.tabs], [row(t)!.folder, t, 'shell', JSON.parse(JSON.stringify(hub.view.tabs))]);
   assert.ok(mine.name.includes('가림') && row(t)!.folder.includes('01012345678'));
   assert.ok(Object.keys(view.branches).every((f) => view.rows.some((x: any) => x.folder === f)));

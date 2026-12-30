@@ -277,7 +277,7 @@ dialog .facts { margin-top: 8px; }
 .choices [aria-selected="true"], .choices button:hover { background: var(--pick); }
 .choices .empty { padding: 16px 0; }
 .sweep { max-height: 56vh; overflow-y: auto; }
-.sweep label { display: grid; grid-template-columns: 18px minmax(0, 1.3fr) 130px minmax(0, 2fr) 70px; gap: 10px; align-items: baseline; padding: 6px 4px; border-top: 1px solid var(--line); }
+.sweep label { display: grid; grid-template-columns: 18px minmax(0, 1.2fr) minmax(130px, 1.4fr) minmax(0, 1.5fr) 70px; gap: 10px; align-items: baseline; padding: 6px 4px; border-top: 1px solid var(--line); }
 .sweep b { font-weight: 500; }
 .sweep small, .sweep time, .sweep span:not(.warn) { color: var(--soft); font-size: 13px; }
 .sweep time { text-align: right; }

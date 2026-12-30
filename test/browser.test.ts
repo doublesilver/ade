@@ -81,7 +81,7 @@ async function refuse(who: string, code: string, ...args: string[]): Promise<any
 const js = async (who: string, expression: string, ...more: string[]) => (await json(who, 'eval', '--expression', expression, ...more)).result;
 
 /** 이 시험이 띄운 것. 상태 폴더 경로가 명령줄에 실린 프로세스다 */
-const processes = () => execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(state));
+const processes = () => execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 }).split('\n').filter((l) => l.includes(state));
 const sockets = `/tmp/ade-ab-${process.getuid!()}-${shortHash(browser)}`;
 const daemons = () => {
   // 옆에서 도는 다른 시험의 것까지 세면, 다 치웠는데도 남은 것으로 보인다

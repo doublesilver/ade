@@ -87,7 +87,7 @@ export function app(port: number, hub: Hub, token: string): App {
     web: (b: { term: string; go: string; page?: string; text?: string }) => steer(listed(b.term), String(b.go), String(b.page ?? ''), String(b.text ?? '')),
     hand: (b: { term: string; page: string; acts: Act[] }) => hand(listed(b.term), String(b.page), Array.isArray(b.acts) ? b.acts.slice(0, 200) : []),
     phone: (b: { on: boolean }) => (b.on === true ? phone.on() : phone.off()),
-    'phone-ticket': (b: { off?: boolean }) => (b.off ? phone.forget() : phone.ticket()),
+    'phone-ticket': async (b: { off?: boolean }) => { if (b.off) return phone.forget(); await phone.check(); return phone.ticket(); },
     'phone-answer': (b: { id: string; ok: boolean }) => phone.answer(b.id, b.ok === true),
     'phone-drop': (b: { id: string }) => phone.drop(b.id),
   };
@@ -217,11 +217,13 @@ if (process.argv[1] === import.meta.filename) {
     show(`${at}/?k=${k}`);
   });
   server.listen(port, '127.0.0.1', async () => {
-    // 포트를 잡은 뒤에만. 시작하지 못한 서버는 남아 있지 말고 끝나야 한다
+    // 포트만 잡고 나머지를 켜지 못한 서버가 남으면, 앱은 붙는데 자동 처리도 세션들의 orca 명령도 돌지 않는다. 끝내면 맥이 다시 띄운다
+    try {
+      writeState('conn.json', { url: at, token });
+      hub.start();
+      await serveCli(join(stateDir(), 'cli.sock'), hub.desk);
+    } catch (e) { note(new Error(`켜지 못해 끝냅니다: ${(e as Error).message}`)); process.exit(1); }
     process.on('uncaughtException', note);
-    writeState('conn.json', { url: at, token });
-    hub.start();
-    await serveCli(join(stateDir(), 'cli.sock'), hub.desk);
     // 처음 켰을 때 한 번, 오르카에 걸어 두신 자동화를 꺼진 채로 옮겨 적는다. 적은 것이 있으면 다 지우셨더라도 다시 적지 않는다
     if (!process.env.GYEOLJAE_STATE && !existsSync(join(stateDir(), 'autos.json')) && hub.autos.orca()) void hub.autos.bring().catch((e: Error) => console.error(e.message));
     console.log(`ADE: ${at}/`);

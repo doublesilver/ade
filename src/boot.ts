@@ -2,7 +2,7 @@
 // launchd 로 띄우면 맥의 권한이 창 앱이 아니라 ADE Host.app 에 붙고, 앱을 꺼도 주인이 바뀌지 않는다.
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -63,13 +63,16 @@ const serverEnv = (node: string): Record<string, string> => ({
 export const serverJob = (bin: string, script = SERVER): Job =>
   ({ label: 'kr.ingstory.ade.server', args: [bin, script], env: serverEnv(bin), keep: true, log: join(stateDir(), 'server.log') });
 
-async function launchd(j: Job): Promise<void> {
-  const file = join(stateDir('agents'), `${j.label}.plist`), domain = `gui/${process.getuid!()}`;
+/** 이 이름표로 지금 도는 프로세스가 있는가. 그런 이름표가 없다(113)는 답 말고는, 묻지 못했으면 도는 것으로 친다 */
+const runs = (at: string) => run('/bin/launchctl', ['print', at]).then((r) => /^\s*pid = \d+/m.test(r.stdout), (e: { code?: unknown }) => e.code !== 113);
+/** 이미 등록된 이름표면 올리기(bootstrap)가 실패한다. 등록은 옛 작업 파일의 것이라, 다시 돌리기(kickstart)만 하면 옮기시기 전 폴더의 코드가 돈다.
+ *  내리고 새로 올리면 새 파일을 읽고, 뜬 지 10초 안에 죽은 것을 10초 기다리게 하는 제동도 풀린다(2026-12-30 에 잼).
+ *  도는 것은 내리지 않는다. 상주면 그 아래 세션이 모두 끊긴다 */
+export async function launchd(j: Job): Promise<void> {
+  const file = join(stateDir('agents'), `${j.label}.plist`), domain = `gui/${process.getuid!()}`, at = `${domain}/${j.label}`, up = () => run('/bin/launchctl', ['bootstrap', domain, file]);
   writeFileSync(file, plist(j), { mode: 0o600 });
-  // 이미 등록된 이름표면 bootstrap 이 실패한다. 그때는 다시 돌리기만 한다
-  await run('/bin/launchctl', ['bootstrap', domain, file])
-    .catch(() => run('/bin/launchctl', ['kickstart', `${domain}/${j.label}`]))
-    .catch(() => { throw new Error(`launchd 에 ${j.label} 을(를) 올리지 못했습니다`); });
+  await up().catch(async () => { if (!await runs(at)) { await run('/bin/launchctl', ['bootout', at]).catch(() => {}); await up(); } })
+    .catch((e: Error & { stderr?: string }) => { throw new Error(`launchd 에 ${j.label} 을(를) 올리지 못했습니다 (${(e.stderr?.trim() || e.message).split('\n')[0]})`); });
 }
 
 /** 떼어 놓고 띄운다. 돌려주는 함수는 꺼졌으면 그 까닭, 돌고 있으면 '' */
@@ -84,6 +87,8 @@ function detach(args: string[], env: Record<string, string>, log: string): () =>
   return () => gone;
 }
 
+/** 디스크가 가득 차면 까닭을 기록에 적지도 못한다 */
+const full = () => { try { const s = statfsSync(stateDir()); return s.bavail * s.bsize < 50 * 1024 * 1024; } catch { return false; } };
 async function until(up: () => Promise<boolean>, gone: () => string, what: string, log: string, ms: number): Promise<void> {
   const from = existsSync(log) ? statSync(log).size : 0;
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
@@ -97,7 +102,7 @@ async function until(up: () => Promise<boolean>, gone: () => string, what: strin
   }
   // 영어 오류 뭉치는 옮기지 않고, 이번에 새로 적힌 한국어 줄만 까닭으로 삼는다
   const said = existsSync(log) ? readFileSync(log).subarray(from).toString().split('\n').filter((l) => /[가-힣]/.test(l) && !/^\s+at /.test(l)).at(-1) : '';
-  throw new Error(`${what}: ${said || gone() || '제때 응답이 없습니다'} (기록: ${log})`);
+  throw new Error(`${what}: ${full() ? '디스크가 가득 찼습니다. 자리를 비우고 다시 켜 주세요' : said || gone() || '제때 응답이 없습니다'} (기록: ${log})`);
 }
 
 const listening = (path: string) => new Promise<boolean>((ok) => {
@@ -111,7 +116,6 @@ export async function startHost(path: string): Promise<void> {
   const bin = hostApp(), job = hostJob(bin ?? process.execPath, path);
   let gone = () => '';
   if (bin) await launchd(job); else gone = detach(job.args.slice(1), job.env, job.log);
-  // launchd 는 뜬 지 10초 안에 죽은 것을 10초를 채운 뒤에야 다시 띄운다. 그보다 짧게 기다리면 뜨는 중인데 실패라고 말한다
   await until(() => listening(path), gone, '터미널을 붙들 프로세스가 뜨지 않았습니다', job.log, 20_000);
 }
 
@@ -167,5 +171,6 @@ export async function startServer(script = SERVER): Promise<void> {
 
 if (process.argv[1] === import.meta.filename) {
   if (process.argv[2] !== 'server') { console.error('쓰는 법: node src/boot.ts server'); process.exit(2); }
-  await startServer().catch((e: Error) => { console.error(e.message); process.exit(1); });
+  // 앱은 한글이 있는 줄만 까닭으로 옮긴다. 맥이 낸 영어 오류만 적으면 까닭을 모른다고 나온다
+  await startServer().catch((e: NodeJS.ErrnoException) => { console.error(/[가-힣]/.test(e.message) ? e.message : `화면 서버를 띄우지 못했습니다${e.code === 'ENOSPC' ? '. 디스크가 가득 찼습니다' : ''}: ${e.message}`); process.exit(1); });
 }

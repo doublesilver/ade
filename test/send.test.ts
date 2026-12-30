@@ -27,6 +27,10 @@ test('입력 칸을 화면에서 알아본다: 세션 이름이 적힌 줄금, �
   assert.match(prompt(`⏺ ok done\n─── ↑ 2 more ${rule}\n  건드리지 마세요. 이번 배포는\n  알려 주세\n${rule}\n  ⏵⏵ auto mode on`).draft ?? '', /^건드리지[\s\S]*알려 주세$/);
   assert.match(prompt(`${rule}\n❯ 위\n  ${'─'.repeat(20)}\n  아래\n${rule}\n  ⏵⏵ auto mode on`).draft ?? '', /^위[\s\S]*아래$/, '쓴 글 속의 줄금은 테두리가 아니다');
   assert.equal(prompt(`${'─'.repeat(30)} sub work ─\n❯\n${rule}\n  ⏸ manual mode on · esc to stop\n  ◯ main\n  ⏺ general-purpose  sub work    6s`).draft, null, '하위 일꾼 화면의 칸은 본 세션의 칸이 아니다');
+  // 칸이 좁고 이름이 길면 이름이 위 줄금을 다 채운다. 앞의 ─ 가 하나만 남거나 아예 없다(진짜 2.1.358 을 폭 48·30 으로 띄워 잰 모양)
+  for (const top of ['─ 픽코앱 결제 화면 전면 검수와 고침 마무리… ─', ' [코디네이터] 픽코앱 결제 화면… ─']) assert.deepEqual([box(`답\n${top}\n❯ 쓰던 글\n${rule}\n  ⏵⏵ auto`), box(`답\n${top}\n❯\n${rule}`)], [['쓰던 글', false, false], ['', false, false]], top);
+  assert.match(prompt(`답\n─── ↑ 12 more ─ 픽코앱 결제 화면… ─\n  둘째 줄\n  셋째 줄\n${rule}`).draft ?? '', /^둘째 줄[\s\S]*셋째 줄$/);
+  assert.equal(prompt(` 표의 끝 ─\n다음 줄\n${rule}`).draft, null, '아래가 입력 칸이 아니면 위 줄금이 아니다');
   // 창이 뜬 채 글이 남은 화면. 선택지의 ❯ 는 입력 칸이 아니다
   const ask = ` Do you want to proceed?\n ❯ 1. Yes\n   2. No\n`;
   assert.deepEqual([prompt(`${rule}\n${ask}\n tab to amend`).draft, prompt(`${ask}\n  Send or clear your message to answer · ctrl+s to stash\n     ctrl+g to edit in Vim\n${rule}\n❯ 남은 글\n${rule}\n  ⏸ manual`).blocked], [null, true]);

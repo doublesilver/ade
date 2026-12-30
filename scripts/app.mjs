@@ -238,8 +238,10 @@ function install(out, built, adhoc) {
   // 식별자가 같은 앱이 두 곳에 있으면 맥이 어느 것을 열지 모른다. 두고 온 Host 는 나중에 넣어야 하므로 남긴다
   if (built && !keepHost) for (const p of pairs) if (running(p.from)) console.log(`돌고 있어 남겨 두었습니다: ${p.from}\n  꺼진 뒤에 지워 주세요. 같은 앱이 두 곳에 있으면 맥이 어느 것을 열지 모릅니다`); else rmSync(p.from, { recursive: true, force: true });
   if (keepHost) console.log(`ADE Host 는 그대로 두었습니다. 지금 돌고 있어 바꾸지 않았습니다. 만든 앱 셋은 ${out} 에 남겨 두었습니다.
-Host 까지 바꾸려면 세션을 모두 끝내고 다시 install 해 주세요. launchd 를 켜 두었으면 그 전에 서버도 내려 주세요:
-  launchctl bootout gui/${process.getuid()}/kr.ingstory.ade.server`);
+Host 까지 바꾸려면 이 차례로 해 주세요.
+  1. 세션을 모두 닫고 ADE 를 끕니다.
+  2. launchd 를 켜 두었으면 서버를 내립니다: launchctl bootout gui/${process.getuid()}/kr.ingstory.ade.server
+  3. 10분쯤 뒤에 다시 install 합니다. 세션을 붙들던 프로세스는 빈 채로 10분이 지나야 스스로 내려갑니다.`);
 }
 
 try {

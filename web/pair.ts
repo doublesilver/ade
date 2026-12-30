@@ -21,7 +21,7 @@ export function heard(v: PhoneView): void {
   redraw?.();
 }
 function allow(a: NonNullable<PhoneView['asking']>): void {
-  const phone = /^(android|ios)$/i.test(a.os), say = async (ok: boolean) => { for (const b of [yes, no]) b.disabled = true; if (await ask('phone-answer', { id: a.id, ok })) note(ok ? `「${a.name}」을 연결했습니다.` : '연결하지 않았습니다.'); box.close(); };
+  const phone = /^(android|ios)$/i.test(a.os), say = async (ok: boolean) => { for (const b of [yes, no]) b.disabled = true; if (await ask('phone-answer', { id: a.id, ok })) note(ok ? `「${a.name}」의 연결을 허락했습니다.` : '연결하지 않았습니다.'); box.close(); };
   const yes = el('button', { type: 'button', class: phone ? 'go' : '', onclick: () => void say(true) }, '연결하기'), no = el('button', { type: 'button', class: phone ? '' : 'go', onclick: () => void say(false) }, '연결하지 않기');
   const box = dialog('이 기기를 연결할까요?',
     el('p', { class: 'code', 'aria-label': `확인 숫자 ${a.code}` }, a.code),

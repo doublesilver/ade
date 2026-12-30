@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Ask } from './fake-ask.mjs';
 const born = Date.now(), home = process.argv[2], again = process.argv.indexOf('--resume'), out = process.stdout;
 const strong = process.argv.indexOf('--effort');
-let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', doing = 0, history = false, queue = [], loading = false, images = 0;
+let effort = strong > 0 ? process.argv[strong + 1] : 'medium', sid = again > 0 ? process.argv[again + 1] : randomUUID(), text = '', stash = '', pasting = false, pasted = '', status = 'idle', doing = 0, history = false, queue = [], loading = false, images = 0, cron = '';
 const reg = `${home}/.claude/sessions/${process.pid}.json`, dir = `${home}/.claude/projects/x`, shown = [];
 mkdirSync(dir, { recursive: true });
 if (again > 0 && !existsSync(`${dir}/${sid}.jsonl`)) { console.log(`No conversation found with session ID: ${sid}`); process.exit(1); }
@@ -79,6 +79,16 @@ function submit(t) {
       return mark('waiting');
     }
     if (t.includes('창 띄워')) { osc(`state=blocked:kind=question:msg=${Buffer.from('무엇으로 할까요?').toString('base64')}`); return mark('waiting'); }
+    // 「예약 90」: 90분 뒤에 한 번 울릴 것을 건다. 「예약 거둬」: 그것을 거둔다. 「깨우기 90」: 90분 뒤에 스스로 깨어난다. 진짜처럼 규칙은 부를 때, 번호와 울릴 때는 답에만 적힌다
+    const [, what, min] = /^(예약|깨우기) (\S+)/.exec(t) ?? [], due = Date.now() + Number(min) * 60_000;
+    const use = (name, input, toolUseResult) => {
+      const id = `toolu_${randomUUID()}`;
+      line({ type: 'assistant', effort, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] } });
+      line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, toolUseResult });
+    };
+    if (min === '거둬') use('CronDelete', { id: cron }, { id: cron });
+    else if (what === '예약') use('CronCreate', { cron: '0 0 1 1 *', prompt: '깨움', recurring: false }, { id: cron = randomUUID().slice(0, 8), humanSchedule: '', recurring: false, durable: false, nextFireAt: due });
+    else if (what) use('ScheduleWakeup', { delaySeconds: min * 60, prompt: '깨움', reason: '지켜봄' }, { scheduledFor: due, clampedDelaySeconds: min * 60, wasClamped: false });
     if (t.includes('뒤에서')) { osc(`id=bg:state=working:title=${Buffer.from('긴 시험').toString('base64')}`); say('뒤에서 시험을 돌립니다.'); return mark('shell'); }
     if (t.includes('오래')) return;
     if (t.includes('끊길')) return mark('idle'); // 답을 적지 못하고 쉬는 상태로 돌아간다

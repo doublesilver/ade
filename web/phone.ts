@@ -210,7 +210,7 @@ wire.on = (e) => {
 /** 줄이 끊기면 까닭이 신호인지, 맥에서 끊으신 것인지 본다 */
 async function check(again = false): Promise<void> {
   const m = await me();
-  if (m === false) { localStorage.removeItem('device'); wire.end(); document.querySelector<HTMLDialogElement>('dialog[open]')?.close(); return gate(el('h1', {}, '맥에서 이 폰의 연결을 끊으셨습니다'), how()); }
+  if (m === false) { localStorage.removeItem('device'); wire.end(); document.querySelector<HTMLDialogElement>('dialog[open]')?.close(); return gate(el('h1', {}, '이 폰의 연결이 끊겼습니다'), el('p', {}, '맥에서 끊으셨거나 이 폰의 Tailscale 주소가 바뀌었습니다.'), how()); }
   // 묻는 말이 안 돌아오면 붙어 있는 듯 보여도 죽은 줄이다. 거꾸로 말은 통하는데 줄이 안 붙으면 잇다가 멈춘 것이다
   // 신호 없이 여셨으면 이제야 안다
   if (m) { if (!who) void rejoin(m).catch(() => {}); who = m; }

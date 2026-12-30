@@ -15,7 +15,7 @@ process.env.GYEOLJAE_STATE = state;
 // 이 맥에서 켜져 있을 수 있는 진짜 서버(4417)를 건드리지 않게 빈 번호를 쓴다
 const freePort = () => new Promise<number>((ok) => { const s = createNetServer().listen(0, '127.0.0.1', () => { const { port } = s.address() as AddressInfo; s.close(() => ok(port)); }); });
 process.env.PORT = String(await freePort());
-const { hostApp, hostJob, plist, serverJob, startHost, startServer } = await import('../src/boot.ts');
+const { hostApp, hostJob, launchd, plist, serverJob, startHost, startServer } = await import('../src/boot.ts');
 const { secret } = await import('../src/state.ts');
 
 const tmp = scratch('boot-');
@@ -91,6 +91,31 @@ test('launchd 는 켜 두었고 ADE Host 가 있을 때만 쓴다', () => {
     rmSync(join(state, 'launchd'));
     assert.equal(hostApp(), null, '켜 두지 않으면 쓰지 않는다');
   } finally { process.env.HOME = home; }
+});
+
+test('이미 등록된 이름표라도 도는 것이 없으면 새 작업 파일로 바로 뜨고, 도는 것이 있으면 건드리지 않는다', async () => {
+  const label = `kr.ingstory.ade.test-${process.pid}`, said = join(tmp, 'said'), sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const job = (word: string, then: string) => ({ label, args: ['/bin/sh', '-c', `echo ${word} $$ >> '${said}'; ${then}`], env: {}, keep: 'on-crash' as const, log: join(tmp, 'job.log') });
+  const words = () => (existsSync(said) ? readFileSync(said, 'utf8').trim().split('\n').map((l) => l.split(' ')) : []);
+  const until = async (f: () => boolean, what: string) => { for (const end = Date.now() + 8000; !f(); await sleep(20)) if (Date.now() > end) throw new Error(`기다리다 그만둠: ${what} ${JSON.stringify(words())}`); };
+  try {
+    // 죽으면 맥이 10초를 채운 뒤에야, 그것도 옛 작업 파일로 다시 띄운다
+    await launchd(job('옛것', 'exit 1'));
+    await until(() => words().length === 1 && !alive(Number(words()[0][1])), '죽음');
+    await launchd(job('새것', 'exec sleep 60'));
+    await until(() => words().length === 2, '10초를 기다리지 않고 뜸');
+    const [word, pid] = words()[1];
+    assert.equal(word, '새것');
+    await launchd(job('더 새것', 'exec sleep 60'));
+    await sleep(500);
+    assert.deepEqual([words().length, alive(Number(pid))], [2, true], '산 상주를 내리면 세션이 모두 끊긴다');
+  } finally { await promisify(execFile)('/bin/launchctl', ['bootout', `gui/${process.getuid!()}/${label}`]).catch(() => {}); }
+});
+
+test('맥이 작업을 받아 주지 않으면 launchctl 이 말한 까닭을 함께 알린다', async () => {
+  const label = `kr.ingstory.ade.test-bad-${process.pid}`;
+  await assert.rejects(launchd({ label, args: [], env: {}, keep: false, log: join(tmp, 'job.log') }), new RegExp(`^Error: launchd 에 ${label.replaceAll('.', '\\.')} 을\\(를\\) 올리지 못했습니다 \\(Bootstrap failed: .+\\)$`));
+  await promisify(execFile)('/bin/launchctl', ['bootout', `gui/${process.getuid!()}/${label}`]).catch(() => {});
 });
 
 test('launchd 작업 파일은 plutil 을 통과하고, 상주는 코드마다 이름표가 다르다', () => {
